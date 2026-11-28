@@ -3,6 +3,8 @@
 #include "ffcl/common/math/heuristics/Distances.hpp"
 
 #include <cmath>
+#include <cstddef>
+#include <vector>
 
 namespace {
 
@@ -54,6 +56,66 @@ TEST(DistancesTest, CosineSimilarityOfOrthogonalVectorsIsZero) {
     const auto y = std::vector<float>{0.0f, 1.0f};
 
     EXPECT_NEAR(heuristics::cosine_similarity(x.begin(), x.end(), y.begin(), y.end()), 0.0f, 1e-5f);
+}
+
+// The templated unrolled sum and the run-time generic one have to agree for every feature count the
+// library uses, one to seven. Above four the switch falls back to the generic reduction, so the two
+// forms are the same code there; below it the unrolled form is compared against the reduction.
+TEST(DistancesTest, TemplatedUnrolledSumMatchesTheGenericReduction) {
+    for (std::size_t n_features = 1; n_features <= 7; ++n_features) {
+        auto left  = std::vector<double>(n_features);
+        auto right = std::vector<double>(n_features);
+        for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
+            left[feature_index]  = 0.5 * static_cast<double>(feature_index) - 1.25;
+            right[feature_index] = 1.5 - 0.25 * static_cast<double>(feature_index);
+        }
+
+        // the reference: a plain loop with the same fma fold
+        auto expected = 0.0;
+        for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
+            const auto difference = left[feature_index] - right[feature_index];
+            expected              = std::fma(difference, difference, expected);
+        }
+
+        const auto generic = heuristics::squared_euclidean_distance_n<0>(
+            left.begin(), left.end(), right.begin(), right.end());
+        EXPECT_DOUBLE_EQ(generic, expected) << "n_features " << n_features;
+
+        const auto switched = heuristics::squared_euclidean_distance(left.begin(), left.end(), right.begin(), right.end());
+        EXPECT_DOUBLE_EQ(switched, expected) << "n_features " << n_features;
+
+        // the compile-time forms have to give the same value as the run-time one
+        switch (n_features) {
+            case 1:
+                EXPECT_DOUBLE_EQ(heuristics::squared_euclidean_distance_n<1>(
+                                     left.begin(), left.end(), right.begin(), right.end()),
+                                 expected);
+                break;
+            case 2:
+                EXPECT_DOUBLE_EQ(heuristics::squared_euclidean_distance_n<2>(
+                                     left.begin(), left.end(), right.begin(), right.end()),
+                                 expected);
+                break;
+            case 3:
+                EXPECT_DOUBLE_EQ(heuristics::squared_euclidean_distance_n<3>(
+                                     left.begin(), left.end(), right.begin(), right.end()),
+                                 expected);
+                break;
+            case 4:
+                // four features fold as two independent pairs, so the order differs from the plain
+                // left fold above; the value only has to agree to within rounding
+                EXPECT_NEAR(heuristics::squared_euclidean_distance_n<4>(
+                                left.begin(), left.end(), right.begin(), right.end()),
+                            expected,
+                            1e-12);
+                break;
+            default:
+                EXPECT_DOUBLE_EQ(heuristics::squared_euclidean_distance_n<0>(
+                                     left.begin(), left.end(), right.begin(), right.end()),
+                                 expected);
+                break;
+        }
+    }
 }
 
 }  // namespace
