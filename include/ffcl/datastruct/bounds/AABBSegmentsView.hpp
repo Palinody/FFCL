@@ -2,6 +2,7 @@
 
 #include "ffcl/common/Utils.hpp"
 
+#include "ffcl/datastruct/bounds/BoxDistances.hpp"
 #include "ffcl/datastruct/bounds/segment/StaticSegment.hpp"
 
 #include <cmath>
@@ -53,73 +54,23 @@ class AABBSegmentsView {
         return segments_[feature_index].upper_bound();
     }
 
-    // Length of the box diagonal, recomputed from the segments.
+    // Length of the box diagonal.
     auto diameter() const -> ValueType {
-        auto squared_extent = ValueType{};
-
-        for (std::size_t feature_index = 0; feature_index < n_features_; ++feature_index) {
-            const auto extent = upper_bound(feature_index) - lower_bound(feature_index);
-
-            squared_extent += extent * extent;
-        }
-        return std::sqrt(squared_extent);
+        return box_diameter(*this);
     }
 
     // Squared distance between the two boxes: zero where they overlap on a feature, the squared gap
     // otherwise. Squared because every caller only compares distances.
     template <typename OtherSegment>
     auto squared_min_distance(const AABBSegmentsView<OtherSegment>& other) const -> ValueType {
-        auto squared_distance = ValueType{};
-
-        for (std::size_t feature_index = 0; feature_index < n_features_; ++feature_index) {
-            const auto gap = segment_gap(segments_[feature_index], other.segment_at(feature_index));
-
-            squared_distance += gap * gap;
-        }
-        return squared_distance;
+        return box_squared_min_distance(*this, other);
     }
 
-    // Squared distance from a point to the box: zero inside it, the squared gap to the closest bound
-    // outside it.
+    // Squared distance from a point to the box.
     template <typename FeaturesIterator>
     auto squared_min_distance(const FeaturesIterator& features_range_first,
                               const FeaturesIterator& features_range_last) const -> ValueType {
-        auto squared_distance = ValueType{};
-
-        std::size_t feature_index = 0;
-        for (auto features_it = features_range_first; features_it != features_range_last;
-             ++features_it, ++feature_index) {
-            const auto feature_value = static_cast<ValueType>(*features_it);
-            const auto segment_lower = this->lower_bound(feature_index);
-            const auto segment_upper = this->upper_bound(feature_index);
-
-            if (feature_value < segment_lower) {
-                const auto gap = segment_lower - feature_value;
-                squared_distance += gap * gap;
-
-            } else if (segment_upper < feature_value) {
-                const auto gap = feature_value - segment_upper;
-                squared_distance += gap * gap;
-            }
-        }
-        return squared_distance;
-    }
-
-  private:
-    template <typename FirstSegment, typename SecondSegment>
-    static auto segment_gap(const FirstSegment& first_segment, const SecondSegment& second_segment) -> ValueType {
-        const auto first_lower  = static_cast<ValueType>(first_segment.lower_bound());
-        const auto first_upper  = static_cast<ValueType>(first_segment.upper_bound());
-        const auto second_lower = static_cast<ValueType>(second_segment.lower_bound());
-        const auto second_upper = static_cast<ValueType>(second_segment.upper_bound());
-
-        if (first_upper < second_lower) {
-            return second_lower - first_upper;
-        }
-        if (second_upper < first_lower) {
-            return first_lower - second_upper;
-        }
-        return ValueType{};
+        return box_squared_min_distance(features_range_first, features_range_last, *this);
     }
 
     const SegmentType* segments_   = nullptr;

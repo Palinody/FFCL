@@ -6,6 +6,7 @@
 #include "ffcl/search/buffer/StaticBuffer.hpp"
 
 #include "ffcl/datastruct/bounds/AABBSegmentsView.hpp"
+#include "ffcl/datastruct/bounds/BoxDistances.hpp"
 #include "ffcl/datastruct/bounds/segment/StaticSegment.hpp"
 
 #include <algorithm>
@@ -263,28 +264,12 @@ template <typename QueryBuffer>
 bool KDNodeView<IndicesIterator, Segment>::reaches_bound(const KDNodeView& node, const QueryBuffer& query_buffer) {
     const auto bound_of_query = query_buffer.bound().centroid_to_furthest_bound_distance();
 
-    const auto query_features_first = query_buffer.centroid_begin();
+    // The squared gap from the query's centroid to the node's box, the same primitive the Boruvka pass
+    // prunes with.
+    const auto squared_gap = datastruct::bounds::box_squared_min_distance(query_buffer.centroid_begin(),
+                                                                          query_buffer.centroid_end(),
+                                                                          node.bound_);
 
-    const auto n_features = node.bound_.n_features();
-
-    auto squared_gap = DataType{0};
-
-    for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
-        const auto& segment = node.bound_.segment_at(feature_index);
-
-        const auto query_value = query_features_first[feature_index];
-
-        const auto lower_bound = segment.lower_bound();
-        const auto upper_bound = segment.upper_bound();
-
-        // a query outside the segment is at least the length of the gap away from every sample the
-        // box can hold, a query inside it is within no distance at all
-        const auto gap = query_value < lower_bound
-                             ? lower_bound - query_value
-                             : (upper_bound < query_value ? query_value - upper_bound : DataType{0});
-
-        squared_gap += gap * gap;
-    }
     return squared_gap <= bound_of_query * bound_of_query;
 }
 

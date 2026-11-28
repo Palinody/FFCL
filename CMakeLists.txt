@@ -141,6 +141,7 @@ set(HEADER_FILES
     include/ffcl/datastruct/bounds/UnboundedBall.hpp
     include/ffcl/datastruct/bounds/StaticBound.hpp
     include/ffcl/datastruct/bounds/StaticBoundWithCentroid.hpp
+    include/ffcl/datastruct/bounds/BoxDistances.hpp
     include/ffcl/datastruct/bounds/distances/MinDistance.hpp
     include/ffcl/datastruct/bounds/segment/LowerBoundAndUpperBound.hpp
     include/ffcl/datastruct/bounds/segment/LowerBoundAndLength.hpp
