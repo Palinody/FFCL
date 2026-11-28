@@ -69,9 +69,9 @@ template <typename Segment, std::size_t NFeatures>
 constexpr AABBWithCentroid<Segment, NFeatures>::AABBWithCentroid(const SegmentsType& segments)
   : centroid_{[&segments]() {
       if constexpr (SegmentsType::NFeaturesSize::value == 0) {
-          return std::vector<ValueType>(segments.size());
+          return typename CentroidType::ContainerType(segments.size());
       } else {
-          return std::array<ValueType, SegmentsType::NFeaturesSize::value>{};
+          return typename CentroidType::ContainerType{};
       }
   }()}
   , segments_{segments} {
@@ -84,9 +84,9 @@ template <typename Segment, std::size_t NFeatures>
 constexpr AABBWithCentroid<Segment, NFeatures>::AABBWithCentroid(SegmentsType&& segments)
   : centroid_{[&segments]() {
       if constexpr (SegmentsType::NFeaturesSize::value == 0) {
-          return std::vector<ValueType>(segments.size());
+          return typename CentroidType::ContainerType(segments.size());
       } else {
-          return std::array<ValueType, SegmentsType::NFeaturesSize::value>{};
+          return typename CentroidType::ContainerType{};
       }
   }()}
   , segments_{std::move(segments)} {

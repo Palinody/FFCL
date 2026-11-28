@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ffcl/datastruct/vector/SmallVector.hpp"
+
 #include <array>
 #include <cstddef>  // std::size_t
 #include <initializer_list>
@@ -11,13 +13,17 @@ namespace ffcl::datastruct {
 template <typename ValueType, std::size_t NFeatures>
 class FeaturesVector;
 
+// Number of features a runtime-dimension feature vector holds without touching the heap. Every node
+// box of a tree is built out of these, so this is what keeps the build from allocating per node.
+inline constexpr std::size_t kInlineFeatures = 8;
+
 template <typename Value>
 class FeaturesVector<Value, 0> {
   public:
     using NFeaturesSize = std::integral_constant<std::size_t, 0>;
 
     using ValueType     = Value;
-    using ContainerType = std::vector<ValueType>;
+    using ContainerType = SmallVector<ValueType, kInlineFeatures>;
     using Iterator      = typename ContainerType::iterator;
     using ConstIterator = typename ContainerType::const_iterator;
 
@@ -30,8 +36,15 @@ class FeaturesVector<Value, 0> {
     FeaturesVector(ContainerType&& values) noexcept
       : values_{std::move(values)} {}
 
-    FeaturesVector(const Iterator& first, const Iterator& last)
-      : values_{ContainerType(first, last)} {}
+    FeaturesVector(const std::vector<ValueType>& values)
+      : values_{values} {}
+
+    FeaturesVector(std::vector<ValueType>&& values) noexcept
+      : values_{std::move(values)} {}
+
+    template <typename IteratorType>
+    FeaturesVector(const IteratorType& first, const IteratorType& last)
+      : values_{first, last} {}
 
     ValueType& operator[](std::size_t index) {
         return values_[index];
@@ -41,31 +54,31 @@ class FeaturesVector<Value, 0> {
         return values_[index];
     }
 
-    constexpr auto size() const {
+    auto size() const {
         return values_.size();
     }
 
-    constexpr auto begin() -> Iterator {
+    auto begin() -> Iterator {
         return values_.begin();
     }
 
-    constexpr auto end() -> Iterator {
+    auto end() -> Iterator {
         return values_.end();
     }
 
-    constexpr auto begin() const -> ConstIterator {
+    auto begin() const -> ConstIterator {
         return values_.begin();
     }
 
-    constexpr auto end() const -> ConstIterator {
+    auto end() const -> ConstIterator {
         return values_.end();
     }
 
-    constexpr auto cbegin() const -> ConstIterator {
+    auto cbegin() const -> ConstIterator {
         return values_.cbegin();
     }
 
-    constexpr auto cend() const -> ConstIterator {
+    auto cend() const -> ConstIterator {
         return values_.cend();
     }
 
@@ -116,31 +129,31 @@ class FeaturesVector {
         return values_[index];
     }
 
-    constexpr auto size() const {
+    auto size() const {
         return values_.size();
     }
 
-    constexpr auto begin() -> Iterator {
+    auto begin() -> Iterator {
         return values_.begin();
     }
 
-    constexpr auto end() -> Iterator {
+    auto end() -> Iterator {
         return values_.end();
     }
 
-    constexpr auto begin() const -> ConstIterator {
+    auto begin() const -> ConstIterator {
         return values_.begin();
     }
 
-    constexpr auto end() const -> ConstIterator {
+    auto end() const -> ConstIterator {
         return values_.end();
     }
 
-    constexpr auto cbegin() const -> ConstIterator {
+    auto cbegin() const -> ConstIterator {
         return values_.cbegin();
     }
 
-    constexpr auto cend() const -> ConstIterator {
+    auto cend() const -> ConstIterator {
         return values_.cend();
     }
 

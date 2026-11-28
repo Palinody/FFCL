@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cstddef>  // std::size_t
-#include <cstring>  // std::memcpy
 #include <initializer_list>
 #include <iterator>
 #include <new>  // ::operator new
@@ -16,14 +15,13 @@ namespace ffcl::datastruct {
 // them. The search buffers store their results in one of these, so a query asking for at most `N`
 // neighbours never allocates.
 //
-// The storage is raw bytes: values have to be trivially copyable and trivially destructible, which is
-// what the indices and distances of a buffer are. The bound segments are neither (they are not
-// default constructible and not trivially copyable), so a buffer's bound is not stored in one.
+// The storage is raw bytes and values are never destroyed, so they have to be trivially destructible.
+// They do not have to be trivially copyable: the bound segments are not, and a feature vector of
+// segments is stored in one of these.
 template <typename Value, std::size_t N>
 class SmallVector {
   public:
     static_assert(N > 0, "SmallVector needs at least one inline slot.");
-    static_assert(std::is_trivially_copyable_v<Value>, "Value must be trivially copyable.");
     static_assert(std::is_trivially_destructible_v<Value>, "Value must be trivially destructible.");
 
     using ValueType     = Value;
@@ -240,7 +238,9 @@ class SmallVector {
     void grow(std::size_t new_capacity) {
         auto* new_data = static_cast<ValueType*>(::operator new(sizeof(ValueType) * new_capacity));
 
-        std::memcpy(new_data, data_, sizeof(ValueType) * size_);
+        // The old elements are trivially destructible, so copying them over and dropping the old block
+        // is all there is to do.
+        std::copy(data_, data_ + size_, new_data);
 
         if (!is_inline()) {
             ::operator delete(data_);
@@ -251,7 +251,7 @@ class SmallVector {
 
     void move_from(SmallVector&& other) {
         if (other.is_inline()) {
-            std::memcpy(data_, other.data_, sizeof(ValueType) * other.size_);
+            std::copy(other.begin(), other.end(), data_);
             size_ = other.size_;
         } else {
             data_     = other.data_;
