@@ -6,6 +6,7 @@
 #include <cmath>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <numeric>
 #include <stdexcept>
 #include <vector>
@@ -30,6 +31,14 @@ auto squared_euclidean_distance_from_origin(const FeaturesIterator& features_ran
                                  [](const auto& feature_value) { return feature_value * feature_value; });
 }
 
+template <typename Iterator>
+constexpr bool is_random_access_iterator_v =
+    std::is_base_of_v<std::random_access_iterator_tag,
+                      typename std::iterator_traits<Iterator>::iterator_category>;
+
+// Squared Euclidean distance. The one to four feature cases are written out: a reduction over a
+// runtime length goes through a vector loop that every 2-D distance would otherwise pay for, and the
+// searches take one distance per candidate.
 template <typename LeftFeaturesIterator, typename RightFeaturesIterator>
 auto squared_euclidean_distance(const LeftFeaturesIterator&  left_features_range_first,
                                 const LeftFeaturesIterator&  left_features_range_last,
@@ -41,21 +50,63 @@ auto squared_euclidean_distance(const LeftFeaturesIterator&  left_features_range
                   "Input1 must be float.");
     static_assert(std::is_floating_point_v<typename std::iterator_traits<RightFeaturesIterator>::value_type>,
                   "Input2 must be float.");
+    static_assert(is_random_access_iterator_v<LeftFeaturesIterator>, "Input1 must be a random access iterator.");
+    static_assert(is_random_access_iterator_v<RightFeaturesIterator>, "Input2 must be a random access iterator.");
 
     using ResultType = decltype(std::declval<typename std::iterator_traits<LeftFeaturesIterator>::value_type>() *
                                 std::declval<typename std::iterator_traits<LeftFeaturesIterator>::value_type>());
 
     common::ignore_parameters(right_features_range_last);
 
-    return std::transform_reduce(left_features_range_first,
-                                 left_features_range_last,
-                                 right_features_range_first,
-                                 static_cast<ResultType>(0),
-                                 std::plus<>(),
-                                 [](const auto& lhs, const auto& rhs) {
-                                     const auto tmp = lhs - rhs;
-                                     return tmp * tmp;
-                                 });
+    // Each squared difference is folded in with `std::fma`, so it is added to the running sum with a
+    // single rounding instead of two.
+    const auto squared_difference = [](const auto& lhs, const auto& rhs) {
+        const auto difference = lhs - rhs;
+        return difference * difference;
+    };
+    const auto fold_in = [](const auto& lhs, const auto& rhs, const auto& sum) {
+        const auto difference = lhs - rhs;
+        return std::fma(difference, difference, sum);
+    };
+
+    switch (std::distance(left_features_range_first, left_features_range_last)) {
+        case 0:
+            return ResultType{0};
+        case 1:
+            return static_cast<ResultType>(squared_difference(left_features_range_first[0],
+                                                              right_features_range_first[0]));
+        case 2:
+            return static_cast<ResultType>(
+                fold_in(left_features_range_first[1],
+                        right_features_range_first[1],
+                        squared_difference(left_features_range_first[0], right_features_range_first[0])));
+        case 3:
+            return static_cast<ResultType>(
+                fold_in(left_features_range_first[2],
+                        right_features_range_first[2],
+                        fold_in(left_features_range_first[1],
+                                right_features_range_first[1],
+                                squared_difference(left_features_range_first[0], right_features_range_first[0]))));
+        case 4: {
+            // two pairs, each folded into itself, then the pair sums added
+            const auto first_pair = fold_in(left_features_range_first[1],
+                                            right_features_range_first[1],
+                                            squared_difference(left_features_range_first[0],
+                                                               right_features_range_first[0]));
+            const auto second_pair = fold_in(left_features_range_first[3],
+                                             right_features_range_first[3],
+                                             squared_difference(left_features_range_first[2],
+                                                                right_features_range_first[2]));
+            return static_cast<ResultType>(first_pair + second_pair);
+        }
+        default:
+            return std::transform_reduce(left_features_range_first,
+                                         left_features_range_last,
+                                         right_features_range_first,
+                                         static_cast<ResultType>(0),
+                                         std::plus<>(),
+                                         squared_difference);
+    }
 }
 
 template <typename FeaturesIterator>
@@ -232,6 +283,53 @@ auto levenshtein_distance(const LeftFeaturesIterator&  left_features_range_first
         std::swap(previous_buffer, current_buffer);
     }
     return previous_buffer[n_features_right];
+}
+
+// The squared form of `auto_distance`: what the search buffers rank candidates by. Squaring is
+// monotone, so a candidate can be rejected on this value before any square root is taken. For integral
+// features `auto_distance` is the Manhattan distance and this is its square.
+template <typename LeftFeaturesIterator, typename RightFeaturesIterator>
+auto squared_auto_distance(const LeftFeaturesIterator&  left_features_range_first,
+                           const LeftFeaturesIterator&  left_features_range_last,
+                           const RightFeaturesIterator& right_features_range_first,
+                           const RightFeaturesIterator& right_features_range_last) {
+    using FeatureType = typename std::iterator_traits<LeftFeaturesIterator>::value_type;
+
+    static_assert(std::is_same_v<FeatureType, typename std::iterator_traits<RightFeaturesIterator>::value_type>,
+                  "Both feature ranges must hold the same type.");
+
+    if constexpr (std::is_floating_point_v<FeatureType>) {
+        return squared_euclidean_distance(left_features_range_first,
+                                          left_features_range_last,
+                                          right_features_range_first,
+                                          right_features_range_last);
+
+    } else if constexpr (std::is_signed_v<FeatureType>) {
+        const auto distance = manhattan_distance(left_features_range_first,
+                                                 left_features_range_last,
+                                                 right_features_range_first,
+                                                 right_features_range_last);
+        return distance * distance;
+
+    } else {
+        const auto distance = unsigned_manhattan_distance(left_features_range_first,
+                                                          left_features_range_last,
+                                                          right_features_range_first,
+                                                          right_features_range_last);
+        return distance * distance;
+    }
+}
+
+// Inverse of `squared_auto_distance`: the distance a caller reports, which is the Euclidean one for
+// floating-point features.
+template <typename DistanceType>
+auto distance_from_squared(const DistanceType& squared_distance) {
+    if constexpr (std::is_floating_point_v<DistanceType>) {
+        return std::sqrt(squared_distance);
+
+    } else {
+        return static_cast<DistanceType>(std::sqrt(static_cast<double>(squared_distance)));
+    }
 }
 
 template <typename FeaturesIterator>

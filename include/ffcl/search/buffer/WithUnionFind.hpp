@@ -75,15 +75,28 @@ class WithUnionFind : public StaticBuffer<WithUnionFind<DistancesIterator, Bound
                                  core_distances_ptr_[static_cast<std::size_t>(index_candidate)]));
     }
 
-    void update_impl(const IndexType& index_candidate, const DistanceType& distance_candidate) {
+    // `squared_distance_candidate` is what the bound reported: the squared distance to the query.
+    void update_impl(const IndexType& index_candidate, const DistanceType& squared_distance_candidate) {
         const auto candidate_representative = this->candidate_representative(index_candidate);
 
         // consider an update only if the candidate is not in the same component as the representative of the component
         const bool not_in_same_component = query_representative_ != candidate_representative;
 
-        if (not_in_same_component) {
-            this->try_update_static_buffers(index_candidate, distance_candidate);
+        if (!not_in_same_component) {
+            return;
         }
+        if (!core_distances_ptr_) {
+            this->try_update_static_buffers(index_candidate, squared_distance_candidate);
+            return;
+        }
+        // The buffer ranks by the mutual reachability distance, which is Euclidean, so the candidate
+        // distance is needed before the admission test can run.
+        const auto candidate_distance =
+            common::math::heuristics::distance_from_squared(squared_distance_candidate);
+        const auto mutual_reachability =
+            mutual_reachability_distance(index_candidate, candidate_distance);
+
+        this->try_update_static_buffers(index_candidate, mutual_reachability, mutual_reachability);
     }
 
     template <typename OtherIndicesIterator, typename OtherSamplesIterator>
@@ -94,34 +107,20 @@ class WithUnionFind : public StaticBuffer<WithUnionFind<DistancesIterator, Bound
                              std::size_t                 n_features) {
         ffcl::common::ignore_parameters(samples_range_last);
 
-        // The core-distance branch is hoisted out of the loop: it is constant for the whole search and the
-        // plain distance path is the hot one.
-        if (!core_distances_ptr_) {
-            for (auto index_it = indices_range_first; index_it != indices_range_last; ++index_it) {
-                const auto optional_candidate_distance = this->bound_.compute_distance_to_centroid_if_within_bounds(
-                    samples_range_first + *index_it * n_features,
-                    samples_range_first + *index_it * n_features + n_features);
-
-                if (optional_candidate_distance) {
-                    update_impl(*index_it, *optional_candidate_distance);
-                }
-            }
-            return;
-        }
-        // The bound of this buffer is unbounded, so `compute_distance_to_centroid_if_within_bounds` can never
-        // reject a candidate: call the distance directly and skip the per-candidate std::optional.
+        // The bound of this buffer is unbounded, so it can never reject a candidate: read the squared
+        // distance directly and let `update_impl` decide.
         for (auto index_it = indices_range_first; index_it != indices_range_last; ++index_it) {
-            const auto candidate_distance =
-                this->bound_.distance_to_centroid(samples_range_first + *index_it * n_features,
-                                                  samples_range_first + *index_it * n_features + n_features);
+            const auto squared_candidate_distance = this->bound_.squared_distance_to_centroid(
+                samples_range_first + *index_it * n_features,
+                samples_range_first + *index_it * n_features + n_features);
 
-            update_impl(*index_it, mutual_reachability_distance(*index_it, candidate_distance));
+            update_impl(*index_it, squared_candidate_distance);
         }
     }
 
     template <typename OptionalType>
     void update_impl(const IndexType&             index_candidate,
-                     const DistanceType&          distance_candidate,
+                     const DistanceType&          squared_distance_candidate,
                      std::optional<OptionalType>& candidate_representative) {
         candidate_representative = this->candidate_representative(index_candidate);
 
@@ -129,7 +128,7 @@ class WithUnionFind : public StaticBuffer<WithUnionFind<DistancesIterator, Bound
         const bool not_in_same_component = query_representative_ != candidate_representative;
 
         if (not_in_same_component) {
-            this->try_update_static_buffers(index_candidate, distance_candidate);
+            update_impl(index_candidate, squared_distance_candidate);
         }
     }
 
@@ -143,16 +142,14 @@ class WithUnionFind : public StaticBuffer<WithUnionFind<DistancesIterator, Bound
         ffcl::common::ignore_parameters(samples_range_last);
 
         for (auto index_it = indices_range_first; index_it != indices_range_last; ++index_it) {
-            const auto optional_candidate_distance = this->bound_.compute_distance_to_centroid_if_within_bounds(
+            const auto squared_candidate_distance = this->bound_.squared_distance_to_centroid(
                 samples_range_first + *index_it * n_features,
                 samples_range_first + *index_it * n_features + n_features);
 
-            if (optional_candidate_distance) {
+            if (this->bound_.is_within_squared_bounds(squared_candidate_distance)) {
                 auto component_membership = std::optional<OptionalType>{std::nullopt};
 
-                update_impl(*index_it,
-                            mutual_reachability_distance(*index_it, *optional_candidate_distance),
-                            component_membership);
+                update_impl(*index_it, squared_candidate_distance, component_membership);
 
                 // Store the first encountered component membership if no value was saved yet.
                 if (index_it == indices_range_first) {
@@ -192,8 +189,8 @@ struct static_base_traits<WithUnionFind<DistancesIterator, Bound>> {
 
     static constexpr void call_update(WithUnionFind<DistancesIterator, Bound>* unsorted_buffer,
                                       const IndexType&                         index_candidate,
-                                      const DistanceType&                      distance_candidate) {
-        unsorted_buffer->update_impl(index_candidate, distance_candidate);
+                                      const DistanceType&                      squared_distance_candidate) {
+        unsorted_buffer->update_impl(index_candidate, squared_distance_candidate);
     }
 
     template <typename OtherIndicesIterator, typename OtherSamplesIterator>
@@ -213,9 +210,9 @@ struct static_base_traits<WithUnionFind<DistancesIterator, Bound>> {
     template <typename OptionalType>
     static constexpr void call_update(WithUnionFind<DistancesIterator, Bound>* unsorted_buffer,
                                       const IndexType&                         index_candidate,
-                                      const DistanceType&                      distance_candidate,
+                                      const DistanceType&                      squared_distance_candidate,
                                       std::optional<OptionalType>&             candidate_representative) {
-        unsorted_buffer->update_impl(index_candidate, distance_candidate, candidate_representative);
+        unsorted_buffer->update_impl(index_candidate, squared_distance_candidate, candidate_representative);
     }
 
     template <typename OtherIndicesIterator, typename OtherSamplesIterator, typename OptionalType>

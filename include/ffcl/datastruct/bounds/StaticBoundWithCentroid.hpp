@@ -28,6 +28,17 @@ struct StaticBoundWithCentroid {
     constexpr auto compute_distance_to_centroid_if_within_bounds(const FeaturesIterator& features_range_first,
                                                                  const FeaturesIterator& features_range_last) const;
 
+    // Squared distance to the centroid. The search buffers rank candidates by it, so that a candidate
+    // outside the bound is rejected before any square root is taken.
+    template <typename FeaturesIterator, typename DerivedType = DerivedClass>
+    constexpr auto squared_distance_to_centroid(const FeaturesIterator& features_range_first,
+                                                const FeaturesIterator& features_range_last) const;
+
+    // Whether a squared distance falls inside the bound. A bound that only carries a centroid (the
+    // unbounded balls of the k-nearest-neighbours queries) accepts everything.
+    template <typename SquaredType, typename DerivedType = DerivedClass>
+    constexpr bool is_within_squared_bounds(const SquaredType& squared_distance) const;
+
     template <typename DerivedType = DerivedClass>
     constexpr auto centroid_to_furthest_bound_distance() const;
 
@@ -69,6 +80,22 @@ constexpr auto StaticBoundWithCentroid<DerivedClass>::distance_to_centroid(
     const FeaturesIterator& features_range_first,
     const FeaturesIterator& features_range_last) const {
     return static_cast<const DerivedType*>(this)->distance_to_centroid_impl(features_range_first, features_range_last);
+}
+
+template <class DerivedClass>
+template <typename FeaturesIterator, typename DerivedType>
+constexpr auto StaticBoundWithCentroid<DerivedClass>::squared_distance_to_centroid(
+    const FeaturesIterator& features_range_first,
+    const FeaturesIterator& features_range_last) const {
+    return static_cast<const DerivedType*>(this)->squared_distance_to_centroid_impl(features_range_first,
+                                                                                   features_range_last);
+}
+
+template <class DerivedClass>
+template <typename SquaredType, typename DerivedType>
+constexpr bool StaticBoundWithCentroid<DerivedClass>::is_within_squared_bounds(
+    const SquaredType& squared_distance) const {
+    return static_cast<const DerivedType*>(this)->is_within_squared_bounds_impl(squared_distance);
 }
 
 template <class DerivedClass>

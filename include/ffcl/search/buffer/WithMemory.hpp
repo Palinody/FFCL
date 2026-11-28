@@ -88,13 +88,14 @@ class WithMemory : public StaticBuffer<WithMemory<DistancesIterator, Bound>> {
                    visited_indices_last,
                    max_capacity) {}
 
-    void update_impl(const IndexType& index_candidate, const DistanceType& distance_candidate) {
+    // `squared_distance_candidate` is what the bound reported: the squared distance to the query.
+    void update_impl(const IndexType& index_candidate, const DistanceType& squared_distance_candidate) {
         // consider an update only if the candidate hasnt been visited
         const bool is_not_visited =
             visited_indices_const_reference_.find(index_candidate) == visited_indices_const_reference_.end();
 
         if (is_not_visited) {
-            this->try_update_static_buffers(index_candidate, distance_candidate);
+            this->try_update_static_buffers(index_candidate, squared_distance_candidate);
         }
     }
 
@@ -107,26 +108,26 @@ class WithMemory : public StaticBuffer<WithMemory<DistancesIterator, Bound>> {
         ffcl::common::ignore_parameters(samples_range_last);
 
         for (auto index_it = indices_range_first; index_it != indices_range_last; ++index_it) {
-            const auto optional_candidate_distance = this->bound_.compute_distance_to_centroid_if_within_bounds(
+            const auto squared_candidate_distance = this->bound_.squared_distance_to_centroid(
                 samples_range_first + *index_it * n_features,
                 samples_range_first + *index_it * n_features + n_features);
 
-            if (optional_candidate_distance) {
-                update_impl(*index_it, *optional_candidate_distance);
+            if (this->bound_.is_within_squared_bounds(squared_candidate_distance)) {
+                update_impl(*index_it, squared_candidate_distance);
             }
         }
     }
 
     template <typename OptionalType>
     void update_impl(const IndexType&             index_candidate,
-                     const DistanceType&          distance_candidate,
+                     const DistanceType&          squared_distance_candidate,
                      std::optional<OptionalType>& candidate_representative) {
         // consider an update only if the candidate hasnt been visited
         const bool is_not_visited =
             visited_indices_const_reference_.find(index_candidate) == visited_indices_const_reference_.end();
 
         if (is_not_visited) {
-            this->try_update_static_buffers(index_candidate, distance_candidate);
+            this->try_update_static_buffers(index_candidate, squared_distance_candidate);
             candidate_representative = std::nullopt;
         } else {
             candidate_representative = 0;
@@ -146,14 +147,14 @@ class WithMemory : public StaticBuffer<WithMemory<DistancesIterator, Bound>> {
         current_is_visited = std::nullopt;
 
         for (auto index_it = indices_range_first; index_it != indices_range_last; ++index_it) {
-            const auto optional_candidate_distance = this->bound_.compute_distance_to_centroid_if_within_bounds(
+            const auto squared_candidate_distance = this->bound_.squared_distance_to_centroid(
                 samples_range_first + *index_it * n_features,
                 samples_range_first + *index_it * n_features + n_features);
 
-            if (optional_candidate_distance) {
+            if (this->bound_.is_within_squared_bounds(squared_candidate_distance)) {
                 auto is_visited = std::optional<IndexType>{std::nullopt};
 
-                update_impl(*index_it, *optional_candidate_distance, is_visited);
+                update_impl(*index_it, squared_candidate_distance, is_visited);
 
                 // Store the first encountered component membership if no value was saved yet.
                 if (index_it == indices_range_first) {
@@ -188,8 +189,8 @@ struct static_base_traits<WithMemory<DistancesIterator, Bound, VisitedIndices>> 
 
     static constexpr void call_update(WithMemory<DistancesIterator, Bound, VisitedIndices>* unsorted_buffer,
                                       const IndexType&                                      index_candidate,
-                                      const DistanceType&                                   distance_candidate) {
-        unsorted_buffer->update_impl(index_candidate, distance_candidate);
+                                      const DistanceType&                                   squared_distance_candidate) {
+        unsorted_buffer->update_impl(index_candidate, squared_distance_candidate);
     }
 
     template <typename OtherIndicesIterator, typename OtherSamplesIterator>
@@ -209,9 +210,9 @@ struct static_base_traits<WithMemory<DistancesIterator, Bound, VisitedIndices>> 
     template <typename OptionalType>
     static constexpr void call_update(WithMemory<DistancesIterator, Bound, VisitedIndices>* unsorted_buffer,
                                       const IndexType&                                      index_candidate,
-                                      const DistanceType&                                   distance_candidate,
+                                      const DistanceType&                                   squared_distance_candidate,
                                       std::optional<OptionalType>&                          candidate_representative) {
-        unsorted_buffer->update_impl(index_candidate, distance_candidate, candidate_representative);
+        unsorted_buffer->update_impl(index_candidate, squared_distance_candidate, candidate_representative);
     }
 
     template <typename OtherIndicesIterator, typename OtherSamplesIterator, typename OptionalType>
