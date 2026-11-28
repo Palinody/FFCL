@@ -118,9 +118,11 @@ class DBSCAN {
     static constexpr std::size_t kMaxGridFeatures = 3;
 
     // How the occupied neighbours of a cell are found. A table over every cell of the margin space is
-    // a single read per neighbour and is used while it is small enough; above that the frontier
-    // expansion takes over again.
+    // a single read per neighbour and is used while it is small enough; above that a table over the
+    // rows of the grid, with a two-pointer sweep along the last axis; and above that one forward-only
+    // cursor per row offset over the sorted cells. Both limits are in entries, not bytes.
     static constexpr std::size_t kMaxTableCellCount = 1 << 16;
+    static constexpr std::size_t kMaxTableRowCount  = 1 << 16;
 
     using CellType = std::uint32_t;
     // Cell indices are 32 bits wide, so this is the "no such cell" marker of the neighbour lookups.
@@ -142,29 +144,44 @@ class DBSCAN {
 // check. Each occupied cell then gets the list of its occupied neighbours, closest first, and the three
 // phases walk those short lists instead of every possible offset.
 //
-// The occupied neighbours of a cell are looked up in a table over every cell of the margin space, which
-// is one read per neighbour. A grid too large for that table falls back to the frontier expansion.
+// The neighbour lists are built in one of three ways, depending on how sparse the grid is: a table over
+// every cell of the margin space, a table over the rows of the grid, or a cursor walk over the sorted
+// keys. All three produce the same lists.
 
 template <typename Indexer>
 struct DBSCAN<Indexer>::Grid {
+    // One directed pair of neighbouring cells, collected before the lists are counted into place.
+    struct CellPair {
+        CellType cell;
+        CellType neighbour;
+        // squared gap between the two cells, in units of cell widths: the sum over the axes of
+        // max(0, |offset| - 1)^2
+        std::uint32_t gap;
+    };
+
     std::size_t              dim        = 0;
     std::size_t              reach      = 0;
     double                   cell_width = 0.0;
-    // largest squared gap, in units of squared cell widths, that can still hold a sample within the
-    // radius
+    // largest gap, in the same units as CellPair::gap, that can still hold a sample within the radius
     double                   gap_limit = 0.0;
     std::vector<DataType>    min_bound;
-    std::vector<std::size_t> cells;   // cells along each axis, without the margin
-    std::vector<std::size_t> stride;  // stride of each axis in the margin space
+    std::vector<std::size_t> cells;      // cells along each axis, without the margin
+    std::vector<std::size_t> stride;     // stride of each axis in the margin space
+    std::vector<std::size_t> row_stride; // the same for the row space, i.e. without the last axis
     std::size_t              last_cells = 1;
-    std::size_t              table_size = 1;  // cells of the margin space
+    std::size_t              n_rows     = 1;
 
     // cell neighbourhood, closest first
     std::vector<std::ptrdiff_t> offset_key;
     std::vector<int>            offset_gap;
+    // the same for the rows of the grid, i.e. the offsets of the first dim - 1 axes
+    std::vector<std::ptrdiff_t> row_offset_key;
+    std::vector<int>            row_offset_gap;
 
     // occupied cells
     std::vector<std::uint64_t> cell_key;    // margin key, strictly increasing
+    std::vector<std::uint32_t> cell_row;    // margin row of the cell
+    std::vector<std::uint32_t> cell_last;   // margin coordinate on the last axis
     std::vector<std::size_t>   cell_start;  // size() + 1 offsets into cell_items
     std::vector<std::size_t>   cell_items;  // sample indices, grouped by cell
     std::vector<std::size_t>   sample_cell; // cell of every sample
@@ -177,9 +194,13 @@ struct DBSCAN<Indexer>::Grid {
 
     auto cell_size(std::size_t cell) const -> std::size_t { return cell_start[cell + 1] - cell_start[cell]; }
 
-    auto table_cells() const -> std::size_t { return table_size; }
+    auto table_cells() const -> std::size_t { return n_rows * last_cells; }
 
     auto reachable(int gap) const -> bool { return static_cast<double>(gap) < gap_limit; }
+
+    // Squared gap between two cells of one row, in cell widths, or -1 when they are further apart
+    // than the reach on that axis.
+    auto last_axis_gap(std::uint32_t left, std::uint32_t right) const -> int;
 
     auto build(const search::Searcher<Indexer>& searcher, DataType radius) -> bool;
 
@@ -187,8 +208,35 @@ struct DBSCAN<Indexer>::Grid {
 
     void bucket_samples(const search::Searcher<Indexer>& searcher);
 
-    auto build_neighbours() -> bool;
+    void build_neighbours();
+
+    void build_neighbours_table();
+
+    void build_neighbours_rows();
+
+    void build_neighbours_cursors();
+
+    void sweep_rows(std::size_t          begin,
+                    std::size_t          end,
+                    std::size_t          other_begin,
+                    std::size_t          other_end,
+                    int                  row_gap,
+                    bool                 same_row,
+                    std::vector<CellPair>& pairs) const;
+
+    void sort_pairs(std::vector<CellPair>& pairs);
 };
+
+template <typename Indexer>
+auto DBSCAN<Indexer>::Grid::last_axis_gap(const std::uint32_t left, const std::uint32_t right) const -> int {
+    const auto difference = static_cast<std::ptrdiff_t>(left) - static_cast<std::ptrdiff_t>(right);
+    const auto distance   = difference < 0 ? -difference : difference;
+    if (distance > static_cast<std::ptrdiff_t>(reach)) {
+        return -1;
+    }
+    const auto outside = distance > 1 ? distance - 1 : 0;
+    return static_cast<int>(outside * outside);
+}
 
 template <typename Indexer>
 auto DBSCAN<Indexer>::Grid::build(const search::Searcher<Indexer>& searcher, const DataType radius) -> bool {
@@ -249,7 +297,18 @@ auto DBSCAN<Indexer>::Grid::build(const search::Searcher<Indexer>& searcher, con
         stride[axis - 1] = stride[axis] * (cells[axis] + 2 * reach);
     }
     last_cells = cells[dim - 1] + 2 * reach;
-    table_size = total;
+    n_rows     = total / last_cells;
+
+    if (n_rows > kNoCell) {
+        return false;
+    }
+
+    // A row is the cells that differ only in their last coordinate, so its strides are the cell
+    // strides without the last axis and a row index is a plain sum of the first dim - 1 coordinates.
+    row_stride.assign(dim > 1 ? dim - 1 : 0, 1);
+    for (std::size_t axis = row_stride.size(); axis-- > 1;) {
+        row_stride[axis - 1] = row_stride[axis] * (cells[axis] + 2 * reach);
+    }
 
     const auto span = 2 * reach + 1;
 
@@ -294,9 +353,48 @@ auto DBSCAN<Indexer>::Grid::build(const search::Searcher<Indexer>& searcher, con
         offset_key.push_back(offset.second);
     }
 
-    bucket_samples(searcher);
+    auto row_offsets = std::vector<std::pair<int, std::ptrdiff_t>>{};
+    if (dim == 1) {
+        // a grid of one row, whose only row offset is the row itself
+        row_offsets.emplace_back(0, 0);
+    } else {
+        std::size_t row_combinations = 1;
+        for (std::size_t axis = 0; axis + 1 < dim; ++axis) {
+            row_combinations *= span;
+        }
+        for (std::size_t combination = 0; combination < row_combinations; ++combination) {
+            auto           remainder = combination;
+            std::ptrdiff_t key_delta = 0;
+            int            gap       = 0;
+            for (std::size_t axis = 0; axis + 1 < dim; ++axis) {
+                const auto digit = static_cast<int>(remainder % span);
+                remainder /= span;
+                const auto value = digit - static_cast<int>(reach);
+                key_delta += static_cast<std::ptrdiff_t>(value) * static_cast<std::ptrdiff_t>(row_stride[axis]);
+                const auto outside = value > 1 ? value - 1 : (value < -1 ? -value - 1 : 0);
+                gap += outside * outside;
+            }
+            if (!reachable(gap)) {
+                continue;
+            }
+            row_offsets.emplace_back(gap, key_delta);
+        }
+        std::stable_sort(row_offsets.begin(),
+                         row_offsets.end(),
+                         [](const auto& left, const auto& right) { return left.first < right.first; });
+    }
 
-    return build_neighbours();
+    row_offset_key.reserve(row_offsets.size());
+    row_offset_gap.reserve(row_offsets.size());
+    for (const auto& offset : row_offsets) {
+        row_offset_gap.push_back(offset.first);
+        row_offset_key.push_back(offset.second);
+    }
+
+    bucket_samples(searcher);
+    build_neighbours();
+
+    return true;
 }
 
 template <typename Indexer>
@@ -343,6 +441,8 @@ void DBSCAN<Indexer>::Grid::bucket_samples(const search::Searcher<Indexer>& sear
 
         cell_key.reserve(n_samples);
         cell_start.reserve(n_samples + 1);
+        cell_row.reserve(n_samples);
+        cell_last.reserve(n_samples);
 
         for (std::size_t cell = 0; cell < table_cells(); ++cell) {
             if (counts[cell + 1] == counts[cell]) {
@@ -350,6 +450,8 @@ void DBSCAN<Indexer>::Grid::bucket_samples(const search::Searcher<Indexer>& sear
             }
             cell_key.push_back(cell);
             cell_start.push_back(counts[cell]);
+            cell_row.push_back(static_cast<std::uint32_t>(cell / last_cells));
+            cell_last.push_back(static_cast<std::uint32_t>(cell % last_cells));
             // the table index was the cell index; the compact one is what the phases use
             for (auto item = counts[cell]; item < counts[cell + 1]; ++item) {
                 sample_cell[cell_items[item]] = cell_key.size() - 1;
@@ -394,6 +496,8 @@ void DBSCAN<Indexer>::Grid::bucket_samples(const search::Searcher<Indexer>& sear
 
     cell_key.reserve(n_samples);
     cell_start.reserve(n_samples + 1);
+    cell_row.reserve(n_samples);
+    cell_last.reserve(n_samples);
 
     cell_start.push_back(0);
     for (std::size_t position = 0; position < n_samples; ++position) {
@@ -404,6 +508,8 @@ void DBSCAN<Indexer>::Grid::bucket_samples(const search::Searcher<Indexer>& sear
                 cell_start.push_back(position);
             }
             cell_key.push_back(key);
+            cell_row.push_back(static_cast<std::uint32_t>(key / last_cells));
+            cell_last.push_back(static_cast<std::uint32_t>(key % last_cells));
         }
         sample_cell[sample] = cell_key.size() - 1;
     }
@@ -415,11 +521,18 @@ void DBSCAN<Indexer>::Grid::bucket_samples(const search::Searcher<Indexer>& sear
 }
 
 template <typename Indexer>
-auto DBSCAN<Indexer>::Grid::build_neighbours() -> bool {
-    if (table_cells() > kMaxTableCellCount) {
-        return false;
+void DBSCAN<Indexer>::Grid::build_neighbours() {
+    if (table_cells() <= kMaxTableCellCount) {
+        build_neighbours_table();
+    } else if (n_rows <= kMaxTableRowCount) {
+        build_neighbours_rows();
+    } else {
+        build_neighbours_cursors();
     }
-    
+}
+
+template <typename Indexer>
+void DBSCAN<Indexer>::Grid::build_neighbours_table() {
     const auto n_cells = size();
 
     auto table = std::vector<CellType>(table_cells(), kNoCell);
@@ -444,8 +557,178 @@ auto DBSCAN<Indexer>::Grid::build_neighbours() -> bool {
     }
     neighbour_start[n_cells] = write;
     neighbour_cells.resize(write);
+}
 
-    return true;
+template <typename Indexer>
+void DBSCAN<Indexer>::Grid::sweep_rows(const std::size_t          begin,
+                                       const std::size_t          end,
+                                       const std::size_t          other_begin,
+                                       const std::size_t          other_end,
+                                       const int                  row_gap,
+                                       const bool                 same_row,
+                                       std::vector<CellPair>&     pairs) const {
+    // Both ranges are sorted along the last axis, so one forward pass pairs every cell of the first
+    // range with the cells of the second one that are within reach.
+    auto low  = other_begin;
+    auto high = other_begin;
+
+    for (auto cell = begin; cell < end; ++cell) {
+        const auto centre = static_cast<std::ptrdiff_t>(cell_last[cell]);
+        const auto limit  = static_cast<std::ptrdiff_t>(reach);
+
+        while (low < other_end && static_cast<std::ptrdiff_t>(cell_last[low]) < centre - limit) {
+            ++low;
+        }
+        if (high < low) {
+            high = low;
+        }
+        while (high < other_end && static_cast<std::ptrdiff_t>(cell_last[high]) <= centre + limit) {
+            ++high;
+        }
+
+        for (auto other = low; other < high; ++other) {
+            if (same_row && other <= cell) {
+                continue;
+            }
+            const auto gap = row_gap + last_axis_gap(cell_last[cell], cell_last[other]);
+            if (gap < 0 || !reachable(gap)) {
+                continue;
+            }
+            const auto cell_index      = static_cast<CellType>(cell);
+            const auto neighbour_index = static_cast<CellType>(other);
+            pairs.push_back({cell_index, neighbour_index, static_cast<std::uint32_t>(gap)});
+            if (same_row) {
+                // a row is swept against itself, so the mirrored pair has to be added here
+                pairs.push_back({neighbour_index, cell_index, static_cast<std::uint32_t>(gap)});
+            }
+        }
+    }
+}
+
+template <typename Indexer>
+void DBSCAN<Indexer>::Grid::build_neighbours_rows() {
+    const auto n_cells = size();
+
+    auto row_start = std::vector<std::uint32_t>(n_rows + 1, 0);
+    for (std::size_t cell = 0; cell < n_cells; ++cell) {
+        ++row_start[cell_row[cell] + 1];
+    }
+    for (std::size_t row = 0; row < n_rows; ++row) {
+        row_start[row + 1] += row_start[row];
+    }
+
+    auto pairs = std::vector<CellPair>{};
+    pairs.reserve(n_cells * 4);
+
+    for (std::size_t row = 0; row < n_rows; ++row) {
+        const auto begin = static_cast<std::size_t>(row_start[row]);
+        const auto finish = static_cast<std::size_t>(row_start[row + 1]);
+        if (begin == finish) {
+            continue;
+        }
+        // Each occupied row looks at its neighbouring rows once, instead of once per cell.
+        for (std::size_t offset_index = 0; offset_index < row_offset_key.size(); ++offset_index) {
+            const auto target      = static_cast<std::ptrdiff_t>(row) + row_offset_key[offset_index];
+            const auto other_begin = static_cast<std::size_t>(row_start[target]);
+            const auto other_end   = static_cast<std::size_t>(row_start[target + 1]);
+            if (other_begin == other_end) {
+                continue;
+            }
+            sweep_rows(begin,
+                       finish,
+                       other_begin,
+                       other_end,
+                       row_offset_gap[offset_index],
+                       target == static_cast<std::ptrdiff_t>(row),
+                       pairs);
+        }
+    }
+
+    sort_pairs(pairs);
+}
+
+template <typename Indexer>
+void DBSCAN<Indexer>::Grid::build_neighbours_cursors() {
+    const auto n_cells = size();
+
+    auto pairs = std::vector<CellPair>{};
+    pairs.reserve(n_cells * 4);
+
+    for (std::size_t offset_index = 0; offset_index < row_offset_key.size(); ++offset_index) {
+        const auto delta   = row_offset_key[offset_index];
+        const auto row_gap = row_offset_gap[offset_index];
+
+        if (delta == 0) {
+            // the row against itself
+            for (std::size_t cell = 0; cell < n_cells; ++cell) {
+                for (auto other = cell + 1; other < n_cells && cell_row[other] == cell_row[cell]; ++other) {
+                    const auto gap = row_gap + last_axis_gap(cell_last[cell], cell_last[other]);
+                    if (gap < 0 || !reachable(gap)) {
+                        continue;
+                    }
+                    pairs.push_back({static_cast<CellType>(cell),
+                                     static_cast<CellType>(other),
+                                     static_cast<std::uint32_t>(gap)});
+                    pairs.push_back({static_cast<CellType>(other),
+                                     static_cast<CellType>(cell),
+                                     static_cast<std::uint32_t>(gap)});
+                }
+            }
+            continue;
+        }
+
+        // One forward-only cursor per row offset: the target row only ever moves forward while the
+        // cells are walked in key order.
+        std::size_t cursor = 0;
+        for (std::size_t cell = 0; cell < n_cells; ++cell) {
+            const auto target = static_cast<std::ptrdiff_t>(cell_row[cell]) + delta;
+            while (cursor < n_cells && static_cast<std::ptrdiff_t>(cell_row[cursor]) < target) {
+                ++cursor;
+            }
+            for (auto other = cursor;
+                 other < n_cells && static_cast<std::ptrdiff_t>(cell_row[other]) == target;
+                 ++other) {
+                const auto gap = row_gap + last_axis_gap(cell_last[cell], cell_last[other]);
+                if (gap < 0 || !reachable(gap)) {
+                    continue;
+                }
+                pairs.push_back({static_cast<CellType>(cell),
+                                 static_cast<CellType>(other),
+                                 static_cast<std::uint32_t>(gap)});
+            }
+        }
+    }
+
+    sort_pairs(pairs);
+}
+
+template <typename Indexer>
+void DBSCAN<Indexer>::Grid::sort_pairs(std::vector<CellPair>& pairs) {
+    const auto n_cells = size();
+    const auto n_gaps  = static_cast<std::size_t>(dim * reach * reach) + 1;
+
+    // Counting sort by cell and by gap: the lists come out closest first without a comparison sort.
+    auto counts = std::vector<std::uint32_t>(n_cells * n_gaps, 0);
+    for (const auto& pair : pairs) {
+        ++counts[pair.cell * n_gaps + pair.gap];
+    }
+
+    neighbour_start.assign(n_cells + 1, 0);
+    std::size_t total = 0;
+    for (std::size_t cell = 0; cell < n_cells; ++cell) {
+        neighbour_start[cell] = total;
+        for (std::size_t gap = 0; gap < n_gaps; ++gap) {
+            const auto count                 = counts[cell * n_gaps + gap];
+            counts[cell * n_gaps + gap]      = static_cast<std::uint32_t>(total);
+            total += count;
+        }
+    }
+    neighbour_start[n_cells] = total;
+
+    neighbour_cells.resize(total);
+    for (const auto& pair : pairs) {
+        neighbour_cells[counts[pair.cell * n_gaps + pair.gap]++] = pair.neighbour;
+    }
 }
 
 // =================================================================================================
