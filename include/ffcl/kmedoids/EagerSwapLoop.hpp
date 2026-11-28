@@ -86,11 +86,18 @@ void eager_swap_loop(std::size_t   n_samples,
         if (batch_count > results.size()) {
             results.resize(batch_count);
         }
+        if (batch_count == 1) {
+            // a one-candidate batch is the sequential loop; entering a parallel region for it would cost
+            // more than the evaluation
+            results[0] = evaluate(candidates[0]);
+
+        } else {
 #if defined(_OPENMP) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(static)
 #endif
-        for (std::size_t batch_index = 0; batch_index < batch_count; ++batch_index) {
-            results[batch_index] = evaluate(candidates[batch_index]);
+            for (std::size_t batch_index = 0; batch_index < batch_count; ++batch_index) {
+                results[batch_index] = evaluate(candidates[batch_index]);
+            }
         }
 
         auto accepted_index = batch_count;
