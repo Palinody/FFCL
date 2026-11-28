@@ -198,8 +198,7 @@ class StaticBuffer {
   protected:
     // Whether the buffer ranks its candidates by the squared distance. The union-find buffer ranks by
     // the mutual reachability distance instead, which is already Euclidean.
-    static constexpr bool kRanksBySquaredDistance =
-        static_base_traits<DerivedBuffer>::kRanksBySquaredDistance;
+    static constexpr bool kRanksBySquaredDistance = static_base_traits<DerivedBuffer>::kRanksBySquaredDistance;
 
     static auto ranking_to_distance(const DistanceType& ranking) -> DistanceType {
         if constexpr (kRanksBySquaredDistance) {

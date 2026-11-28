@@ -307,7 +307,7 @@ template <typename ReferenceSamplesIterator>
 void KDNodeView<IndicesIterator, Segment>::serialize(rapidjson::Writer<rapidjson::StringBuffer>& writer,
                                                      const ReferenceSamplesIterator& reference_samples_range_first,
                                                      const ReferenceSamplesIterator& reference_samples_range_last,
-                                                     std::size_t reference_n_features) const {
+                                                     std::size_t                     reference_n_features) const {
     static_assert(common::is_iterator<ReferenceSamplesIterator>::value, "ReferenceSamplesIterator is not an iterator");
 
     const auto [indices_range_first, indices_range_last] = indices_range_;

@@ -49,9 +49,9 @@ class Unsorted : public StaticBuffer<Unsorted<DistancesIterator, Bound>> {
         common::ignore_parameters(samples_range_last);
 
         for (auto index_it = indices_range_first; index_it != indices_range_last; ++index_it) {
-            const auto squared_candidate_distance = this->bound_.squared_distance_to_centroid(
-                samples_range_first + *index_it * n_features,
-                samples_range_first + *index_it * n_features + n_features);
+            const auto squared_candidate_distance =
+                this->bound_.squared_distance_to_centroid(samples_range_first + *index_it * n_features,
+                                                          samples_range_first + *index_it * n_features + n_features);
 
             // The bound test runs on the squared distance, so a candidate outside a radius bound is
             // dropped without a square root.
@@ -62,20 +62,24 @@ class Unsorted : public StaticBuffer<Unsorted<DistancesIterator, Bound>> {
     }
 
     template <typename OptionalType>
-    void update_impl(const IndexType&             index_candidate,
-                     const DistanceType&          squared_distance_candidate,
+    void update_impl(const IndexType&    index_candidate,
+                     const DistanceType& squared_distance_candidate,
                      std::optional<OptionalType>&) {
         this->try_update_static_buffers(index_candidate, squared_distance_candidate);
     }
 
     template <typename OtherIndicesIterator, typename OtherSamplesIterator, typename OptionalType>
-    void partial_search_impl(const OtherIndicesIterator&  indices_range_first,
-                             const OtherIndicesIterator&  indices_range_last,
-                             const OtherSamplesIterator&  samples_range_first,
-                             const OtherSamplesIterator&  samples_range_last,
-                             std::size_t                  n_features,
+    void partial_search_impl(const OtherIndicesIterator& indices_range_first,
+                             const OtherIndicesIterator& indices_range_last,
+                             const OtherSamplesIterator& samples_range_first,
+                             const OtherSamplesIterator& samples_range_last,
+                             std::size_t                 n_features,
                              std::optional<OptionalType>&) {
-        partial_search_impl(indices_range_first, indices_range_last, samples_range_first, samples_range_last, n_features);
+        partial_search_impl(indices_range_first,
+                            indices_range_last,
+                            samples_range_first,
+                            samples_range_last,
+                            n_features);
     }
 
   private:

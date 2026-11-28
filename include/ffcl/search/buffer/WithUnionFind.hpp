@@ -93,8 +93,7 @@ class WithUnionFind : public StaticBuffer<WithUnionFind<DistancesIterator, Bound
         }
         // This buffer ranks by the mutual reachability distance, which is Euclidean, so the candidate
         // distance is needed before the admission test can run.
-        const auto candidate_distance =
-            common::math::heuristics::distance_from_squared(squared_distance_candidate);
+        const auto candidate_distance = common::math::heuristics::distance_from_squared(squared_distance_candidate);
 
         if (!core_distances_ptr_) {
             this->try_update_static_buffers(index_candidate, candidate_distance);
@@ -115,9 +114,9 @@ class WithUnionFind : public StaticBuffer<WithUnionFind<DistancesIterator, Bound
         // The bound of this buffer is unbounded, so it can never reject a candidate: read the squared
         // distance directly and let `update_impl` decide.
         for (auto index_it = indices_range_first; index_it != indices_range_last; ++index_it) {
-            const auto squared_candidate_distance = this->bound_.squared_distance_to_centroid(
-                samples_range_first + *index_it * n_features,
-                samples_range_first + *index_it * n_features + n_features);
+            const auto squared_candidate_distance =
+                this->bound_.squared_distance_to_centroid(samples_range_first + *index_it * n_features,
+                                                          samples_range_first + *index_it * n_features + n_features);
 
             update_impl(*index_it, squared_candidate_distance);
         }
@@ -147,9 +146,9 @@ class WithUnionFind : public StaticBuffer<WithUnionFind<DistancesIterator, Bound
         ffcl::common::ignore_parameters(samples_range_last);
 
         for (auto index_it = indices_range_first; index_it != indices_range_last; ++index_it) {
-            const auto squared_candidate_distance = this->bound_.squared_distance_to_centroid(
-                samples_range_first + *index_it * n_features,
-                samples_range_first + *index_it * n_features + n_features);
+            const auto squared_candidate_distance =
+                this->bound_.squared_distance_to_centroid(samples_range_first + *index_it * n_features,
+                                                          samples_range_first + *index_it * n_features + n_features);
 
             if (this->bound_.is_within_squared_bounds(squared_candidate_distance)) {
                 auto component_membership = std::optional<OptionalType>{std::nullopt};

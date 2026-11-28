@@ -153,10 +153,10 @@ void BoruvkasAlgorithm<Indexer>::step_sequential(const search::Searcher<Indexer>
                                                  MSTBuilderType&                  mst_builder) const {
     // The shortest edge of every component, in flat arrays indexed by the component representative. The
     // datasets are shuffled, so a hash map keyed by representative is a lookup per query for no reason.
-    auto component_shortest_edge = std::vector<EdgeType>(
-        searcher.n_samples(), datastruct::mst::make_infinity_edge<IndexType, ValueType>());
-    auto component_has_edge     = std::vector<char>(searcher.n_samples(), 0);
-    auto components_with_edge   = std::vector<IndexType>{};
+    auto component_shortest_edge =
+        std::vector<EdgeType>(searcher.n_samples(), datastruct::mst::make_infinity_edge<IndexType, ValueType>());
+    auto component_has_edge   = std::vector<char>(searcher.n_samples(), 0);
+    auto components_with_edge = std::vector<IndexType>{};
 
     // Query the samples in tree order rather than in index order. The leaves are contiguous in the index
     // array, so consecutive queries walk the same nodes and the tree stays warm; the results are stored by
@@ -192,16 +192,14 @@ void BoruvkasAlgorithm<Indexer>::step_sequential(const search::Searcher<Indexer>
         const auto nearest_neighbor_distance = nn_buffer_result.furthest_distance();
 
         if (!component_has_edge[component_representative]) {
-            component_has_edge[component_representative]   = 1;
-            component_shortest_edge[component_representative] = EdgeType{query_index,
-                                                                        nearest_neighbor_index,
-                                                                        nearest_neighbor_distance};
+            component_has_edge[component_representative] = 1;
+            component_shortest_edge[component_representative] =
+                EdgeType{query_index, nearest_neighbor_index, nearest_neighbor_distance};
             components_with_edge.emplace_back(component_representative);
 
         } else if (nearest_neighbor_distance < std::get<2>(component_shortest_edge[component_representative])) {
-            component_shortest_edge[component_representative] = EdgeType{query_index,
-                                                                        nearest_neighbor_index,
-                                                                        nearest_neighbor_distance};
+            component_shortest_edge[component_representative] =
+                EdgeType{query_index, nearest_neighbor_index, nearest_neighbor_distance};
         }
     }
     // merge components based on the best edges found in each component so far

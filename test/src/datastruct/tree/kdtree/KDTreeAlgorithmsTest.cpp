@@ -340,14 +340,14 @@ TYPED_TEST(KDTreeAlgorithmsTestFixture, TwoSampleNodeSelectsItsOwnSpreadAxis) {
     // The node holds the two samples that differ on the second axis only, so its own box answers 1.
     auto indices = std::vector<std::size_t>{0, 1};
 
-    const auto axis = ffcl::datastruct::kdtree::algorithms::select_largest_variance_axis<IndicesIterator,
-                                                                                        SamplesIterator,
-                                                                                        BoundType>(indices.begin(),
-                                                                                                   indices.end(),
-                                                                                                   samples.begin(),
-                                                                                                   samples.end(),
-                                                                                                   /*n_features=*/2,
-                                                                                                   /*n_samples_rate=*/0.1);
+    const auto axis =
+        ffcl::datastruct::kdtree::algorithms::select_largest_variance_axis<IndicesIterator, SamplesIterator, BoundType>(
+            indices.begin(),
+            indices.end(),
+            samples.begin(),
+            samples.end(),
+            /*n_features=*/2,
+            /*n_samples_rate=*/0.1);
 
     EXPECT_EQ(axis, 1u) << "the axis has to come from the node's two samples, not from the whole dataset";
 }
@@ -366,15 +366,15 @@ TYPED_TEST(KDTreeAlgorithmsTestFixture, TwoSampleNodeSelectsItsOwnSpreadAxisWith
     auto indices = std::vector<std::size_t>{0, 1};
     auto mask    = std::vector<std::size_t>{0, 1};
 
-    const auto axis = ffcl::datastruct::kdtree::algorithms::select_largest_variance_axis<IndicesIterator,
-                                                                                        SamplesIterator,
-                                                                                        BoundType>(indices.begin(),
-                                                                                                   indices.end(),
-                                                                                                   samples.begin(),
-                                                                                                   samples.end(),
-                                                                                                   /*n_features=*/2,
-                                                                                                   /*n_samples_rate=*/0.1,
-                                                                                                   mask);
+    const auto axis =
+        ffcl::datastruct::kdtree::algorithms::select_largest_variance_axis<IndicesIterator, SamplesIterator, BoundType>(
+            indices.begin(),
+            indices.end(),
+            samples.begin(),
+            samples.end(),
+            /*n_features=*/2,
+            /*n_samples_rate=*/0.1,
+            mask);
 
     EXPECT_EQ(axis, 1u);
 }

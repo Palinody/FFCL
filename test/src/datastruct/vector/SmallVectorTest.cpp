@@ -81,7 +81,7 @@ TEST(SmallVectorTest, MoveTransfersTheHeapBlock) {
 TEST(SmallVectorTest, AssignsFromARangeAndFromAVector) {
     const auto source = std::vector<std::size_t>{3, 1, 4, 1, 5, 9};
 
-    auto from_range = SmallVectorType{source.begin(), source.end()};
+    auto from_range  = SmallVectorType{source.begin(), source.end()};
     auto from_vector = SmallVectorType{source};
 
     EXPECT_EQ(from_range, from_vector);

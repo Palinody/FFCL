@@ -123,10 +123,10 @@ std::size_t select_largest_variance_axis(const IndicesIterator& indices_range_fi
     if (n_samples == 2) {
         // the box has to be the one of this node's two samples, not of the whole dataset
         auto bound = make_tight_bound<IndicesIterator, SamplesIterator, Bound>(indices_range_first,
-                                                                              indices_range_last,
-                                                                              samples_range_first,
-                                                                              samples_range_last,
-                                                                              n_features);
+                                                                               indices_range_last,
+                                                                               samples_range_first,
+                                                                               samples_range_last,
+                                                                               n_features);
 
         return select_longest_axis(bound);
     }
@@ -294,10 +294,10 @@ std::size_t select_largest_variance_axis(const IndicesIterator&          indices
     if (n_samples == 2) {
         // the box has to be the one of this node's two samples, not of the whole dataset
         auto bound = make_tight_bound<IndicesIterator, SamplesIterator, Bound>(indices_range_first,
-                                                                              indices_range_last,
-                                                                              samples_range_first,
-                                                                              samples_range_last,
-                                                                              n_features);
+                                                                               indices_range_last,
+                                                                               samples_range_first,
+                                                                               samples_range_last,
+                                                                               n_features);
 
         return select_longest_axis(bound, feature_mask);
     }

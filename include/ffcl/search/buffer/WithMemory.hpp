@@ -108,9 +108,9 @@ class WithMemory : public StaticBuffer<WithMemory<DistancesIterator, Bound>> {
         ffcl::common::ignore_parameters(samples_range_last);
 
         for (auto index_it = indices_range_first; index_it != indices_range_last; ++index_it) {
-            const auto squared_candidate_distance = this->bound_.squared_distance_to_centroid(
-                samples_range_first + *index_it * n_features,
-                samples_range_first + *index_it * n_features + n_features);
+            const auto squared_candidate_distance =
+                this->bound_.squared_distance_to_centroid(samples_range_first + *index_it * n_features,
+                                                          samples_range_first + *index_it * n_features + n_features);
 
             if (this->bound_.is_within_squared_bounds(squared_candidate_distance)) {
                 update_impl(*index_it, squared_candidate_distance);
@@ -147,9 +147,9 @@ class WithMemory : public StaticBuffer<WithMemory<DistancesIterator, Bound>> {
         current_is_visited = std::nullopt;
 
         for (auto index_it = indices_range_first; index_it != indices_range_last; ++index_it) {
-            const auto squared_candidate_distance = this->bound_.squared_distance_to_centroid(
-                samples_range_first + *index_it * n_features,
-                samples_range_first + *index_it * n_features + n_features);
+            const auto squared_candidate_distance =
+                this->bound_.squared_distance_to_centroid(samples_range_first + *index_it * n_features,
+                                                          samples_range_first + *index_it * n_features + n_features);
 
             if (this->bound_.is_within_squared_bounds(squared_candidate_distance)) {
                 auto is_visited = std::optional<IndexType>{std::nullopt};
@@ -192,7 +192,7 @@ struct static_base_traits<WithMemory<DistancesIterator, Bound, VisitedIndices>> 
 
     static constexpr void call_update(WithMemory<DistancesIterator, Bound, VisitedIndices>* unsorted_buffer,
                                       const IndexType&                                      index_candidate,
-                                      const DistanceType&                                   squared_distance_candidate) {
+                                      const DistanceType& squared_distance_candidate) {
         unsorted_buffer->update_impl(index_candidate, squared_distance_candidate);
     }
 

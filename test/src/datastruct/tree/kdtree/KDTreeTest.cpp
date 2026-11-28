@@ -137,7 +137,6 @@ TEST(KDTreeTest, SerializeWritesAJsonObject) {
 
 }  // namespace
 
-
 namespace {
 
 // A dataset with many duplicated coordinates: the boxes and the cut values have to stay exact when
@@ -156,13 +155,14 @@ auto duplicated_coordinates(std::size_t n_samples, std::size_t n_features) -> st
 template <typename NodeType>
 auto subtree_box(const NodeType& node, const std::vector<float>& data, std::size_t n_features)
     -> std::vector<std::pair<float, float>> {
-    auto box = std::vector<std::pair<float, float>>(
-        n_features, {std::numeric_limits<float>::max(), std::numeric_limits<float>::lowest()});
+    auto box =
+        std::vector<std::pair<float, float>>(n_features,
+                                             {std::numeric_limits<float>::max(), std::numeric_limits<float>::lowest()});
 
     if (node.is_leaf()) {
         for (auto index_it = node.indices_range_.first; index_it != node.indices_range_.second; ++index_it) {
             for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
-                const auto value = data[*index_it * n_features + feature_index];
+                const auto value          = data[*index_it * n_features + feature_index];
                 box[feature_index].first  = std::min(box[feature_index].first, value);
                 box[feature_index].second = std::max(box[feature_index].second, value);
             }
@@ -173,10 +173,8 @@ auto subtree_box(const NodeType& node, const std::vector<float>& data, std::size
     const auto right_box = subtree_box(*node.right_, data, n_features);
 
     for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
-        box[feature_index].first =
-            std::min(left_box[feature_index].first, right_box[feature_index].first);
-        box[feature_index].second =
-            std::max(left_box[feature_index].second, right_box[feature_index].second);
+        box[feature_index].first  = std::min(left_box[feature_index].first, right_box[feature_index].first);
+        box[feature_index].second = std::max(left_box[feature_index].second, right_box[feature_index].second);
     }
     return box;
 }
@@ -216,7 +214,8 @@ void expect_cut_values_match_their_pivot(const NodeType& node, const std::vector
         EXPECT_LE(data[*index_it * n_features + node.cut_axis_feature_index_], node.cut_value_)
             << "the left child of node " << node.node_id() << " has to stay at or below the cut value";
     }
-    for (auto index_it = node.right_->indices_range_.first; index_it != node.right_->indices_range_.second; ++index_it) {
+    for (auto index_it = node.right_->indices_range_.first; index_it != node.right_->indices_range_.second;
+         ++index_it) {
         EXPECT_GE(data[*index_it * n_features + node.cut_axis_feature_index_], node.cut_value_)
             << "the right child of node " << node.node_id() << " has to stay at or above the cut value";
     }
@@ -250,12 +249,8 @@ TEST(KDTreeTest, EveryNodeBoxAndCutValueMatchItsSubtree) {
                     options.splitting_rule_policy(
                         ffcl::datastruct::kdtree::policy::MidpointRange<IndicesIterator, SamplesIterator>{});
                 }
-                const auto tree = IndexerType(indices.begin(),
-                                              indices.end(),
-                                              data.begin(),
-                                              data.end(),
-                                              kFeatures,
-                                              options);
+                const auto tree =
+                    IndexerType(indices.begin(), indices.end(), data.begin(), data.end(), kFeatures, options);
 
                 ASSERT_NE(tree.root(), nullptr);
                 expect_bound_matches_subtree(*tree.root(), data, kFeatures);

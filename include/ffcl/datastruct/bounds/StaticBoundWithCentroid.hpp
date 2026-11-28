@@ -88,7 +88,7 @@ constexpr auto StaticBoundWithCentroid<DerivedClass>::squared_distance_to_centro
     const FeaturesIterator& features_range_first,
     const FeaturesIterator& features_range_last) const {
     return static_cast<const DerivedType*>(this)->squared_distance_to_centroid_impl(features_range_first,
-                                                                                   features_range_last);
+                                                                                    features_range_last);
 }
 
 template <class DerivedClass>

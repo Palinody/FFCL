@@ -30,9 +30,9 @@ constexpr auto squared_min_distance(const AABBSegmentsView<FirstSegment>&  first
 
 // A single query point against a node box.
 template <typename FeaturesIterator, typename Segment>
-constexpr auto squared_min_distance(const FeaturesIterator&              features_range_first,
-                                    const FeaturesIterator&              features_range_last,
-                                    const AABBSegmentsView<Segment>&     view) {
+constexpr auto squared_min_distance(const FeaturesIterator&          features_range_first,
+                                    const FeaturesIterator&          features_range_last,
+                                    const AABBSegmentsView<Segment>& view) {
     return view.squared_min_distance(features_range_first, features_range_last);
 }
 template <typename FirstSegment, typename SecondSegment, std::size_t NFeatures = 0>

@@ -87,7 +87,8 @@ class AABBSegmentsView {
         auto squared_distance = ValueType{};
 
         std::size_t feature_index = 0;
-        for (auto features_it = features_range_first; features_it != features_range_last; ++features_it, ++feature_index) {
+        for (auto features_it = features_range_first; features_it != features_range_last;
+             ++features_it, ++feature_index) {
             const auto feature_value = static_cast<ValueType>(*features_it);
             const auto segment_lower = this->lower_bound(feature_index);
             const auto segment_upper = this->upper_bound(feature_index);

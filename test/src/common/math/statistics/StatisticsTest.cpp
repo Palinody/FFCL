@@ -116,22 +116,22 @@ TYPED_TEST(MathStatisticsTestFixture, MaskedVarianceReadsEveryIndexedSample) {
     auto       mask    = std::vector<std::size_t>{0, 1};
 
     const auto variance = ffcl::common::math::statistics::compute_variance_per_feature(indices.begin(),
-                                                                                     indices.end(),
-                                                                                     data.begin(),
-                                                                                     data.end(),
-                                                                                     /*n_features=*/2,
-                                                                                     mask);
+                                                                                       indices.end(),
+                                                                                       data.begin(),
+                                                                                       data.end(),
+                                                                                       /*n_features=*/2,
+                                                                                       mask);
 
     ASSERT_EQ(variance.size(), mask.size());
     EXPECT_NEAR(variance[0], 225.0, 1e-3) << "feature 0 spreads over the whole range";
     EXPECT_NEAR(variance[1], 16.0 / 3.0, 1e-3) << "feature 1 barely moves";
 
     const auto argmax = ffcl::common::math::statistics::argmax_variance_per_feature(indices.begin(),
-                                                                                   indices.end(),
-                                                                                   data.begin(),
-                                                                                   data.end(),
-                                                                                   /*n_features=*/2,
-                                                                                   mask);
+                                                                                    indices.end(),
+                                                                                    data.begin(),
+                                                                                    data.end(),
+                                                                                    /*n_features=*/2,
+                                                                                    mask);
 
     EXPECT_EQ(argmax, 0u) << "the widest masked feature is the first one";
 }

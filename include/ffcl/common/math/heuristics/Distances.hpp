@@ -33,8 +33,7 @@ auto squared_euclidean_distance_from_origin(const FeaturesIterator& features_ran
 
 template <typename Iterator>
 constexpr bool is_random_access_iterator_v =
-    std::is_base_of_v<std::random_access_iterator_tag,
-                      typename std::iterator_traits<Iterator>::iterator_category>;
+    std::is_base_of_v<std::random_access_iterator_tag, typename std::iterator_traits<Iterator>::iterator_category>;
 
 // Squared Euclidean distance. The one to four feature cases are written out: a reduction over a
 // runtime length goes through a vector loop that every 2-D distance would otherwise pay for, and the
@@ -70,42 +69,41 @@ auto squared_euclidean_distance(const LeftFeaturesIterator&  left_features_range
     };
 
     switch (std::distance(left_features_range_first, left_features_range_last)) {
-        case 0:
-            return ResultType{0};
-        case 1:
-            return static_cast<ResultType>(squared_difference(left_features_range_first[0],
-                                                              right_features_range_first[0]));
-        case 2:
-            return static_cast<ResultType>(
-                fold_in(left_features_range_first[1],
-                        right_features_range_first[1],
-                        squared_difference(left_features_range_first[0], right_features_range_first[0])));
-        case 3:
-            return static_cast<ResultType>(
-                fold_in(left_features_range_first[2],
-                        right_features_range_first[2],
-                        fold_in(left_features_range_first[1],
-                                right_features_range_first[1],
-                                squared_difference(left_features_range_first[0], right_features_range_first[0]))));
-        case 4: {
-            // two pairs, each folded into itself, then the pair sums added
-            const auto first_pair = fold_in(left_features_range_first[1],
-                                            right_features_range_first[1],
-                                            squared_difference(left_features_range_first[0],
-                                                               right_features_range_first[0]));
-            const auto second_pair = fold_in(left_features_range_first[3],
-                                             right_features_range_first[3],
-                                             squared_difference(left_features_range_first[2],
-                                                                right_features_range_first[2]));
-            return static_cast<ResultType>(first_pair + second_pair);
-        }
-        default:
-            return std::transform_reduce(left_features_range_first,
-                                         left_features_range_last,
-                                         right_features_range_first,
-                                         static_cast<ResultType>(0),
-                                         std::plus<>(),
-                                         squared_difference);
+    case 0:
+        return ResultType{0};
+    case 1:
+        return static_cast<ResultType>(squared_difference(left_features_range_first[0], right_features_range_first[0]));
+    case 2:
+        return static_cast<ResultType>(
+            fold_in(left_features_range_first[1],
+                    right_features_range_first[1],
+                    squared_difference(left_features_range_first[0], right_features_range_first[0])));
+    case 3:
+        return static_cast<ResultType>(
+            fold_in(left_features_range_first[2],
+                    right_features_range_first[2],
+                    fold_in(left_features_range_first[1],
+                            right_features_range_first[1],
+                            squared_difference(left_features_range_first[0], right_features_range_first[0]))));
+    case 4: {
+        // two pairs, each folded into itself, then the pair sums added
+        const auto first_pair =
+            fold_in(left_features_range_first[1],
+                    right_features_range_first[1],
+                    squared_difference(left_features_range_first[0], right_features_range_first[0]));
+        const auto second_pair =
+            fold_in(left_features_range_first[3],
+                    right_features_range_first[3],
+                    squared_difference(left_features_range_first[2], right_features_range_first[2]));
+        return static_cast<ResultType>(first_pair + second_pair);
+    }
+    default:
+        return std::transform_reduce(left_features_range_first,
+                                     left_features_range_last,
+                                     right_features_range_first,
+                                     static_cast<ResultType>(0),
+                                     std::plus<>(),
+                                     squared_difference);
     }
 }
 

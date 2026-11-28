@@ -6,8 +6,8 @@
 
 #include "ffcl/datastruct/bounds/StaticBoundWithCentroid.hpp"
 
-#include "ffcl/datastruct/bounds/AABBWithCentroid.hpp"
 #include "ffcl/datastruct/bounds/AABBSegmentsView.hpp"
+#include "ffcl/datastruct/bounds/AABBWithCentroid.hpp"
 #include "ffcl/datastruct/bounds/segment/LowerBoundAndUpperBound.hpp"
 
 #include "ffcl/datastruct/tree/kdtree/policy/AxisSelectionPolicy.hpp"
@@ -310,13 +310,13 @@ void KDTree<IndicesIterator, SamplesIterator>::tighten_bounds(NodePtr kdnode) {
     if (kdnode->is_leaf()) {
         // The node's own segments are rewritten in place, so the box needs no storage of its own.
         for (std::size_t feature_index = 0; feature_index < n_features_; ++feature_index) {
-            segments[feature_index] = make_tight_segment<IndicesIteratorType, SamplesIteratorType, SegmentType>(
-                kdnode->indices_range_.first,
-                kdnode->indices_range_.second,
-                samples_range_first_,
-                samples_range_last_,
-                n_features_,
-                feature_index);
+            segments[feature_index] =
+                make_tight_segment<IndicesIteratorType, SamplesIteratorType, SegmentType>(kdnode->indices_range_.first,
+                                                                                          kdnode->indices_range_.second,
+                                                                                          samples_range_first_,
+                                                                                          samples_range_last_,
+                                                                                          n_features_,
+                                                                                          feature_index);
         }
     } else {
         tighten_bounds(kdnode->left_);

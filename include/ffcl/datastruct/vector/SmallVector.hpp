@@ -24,10 +24,10 @@ class SmallVector {
     static_assert(N > 0, "SmallVector needs at least one inline slot.");
     static_assert(std::is_trivially_destructible_v<Value>, "Value must be trivially destructible.");
 
-    using ValueType     = Value;
-    using Iterator      = ValueType*;
-    using ConstIterator = const ValueType*;
-    using iterator      = Iterator;
+    using ValueType      = Value;
+    using Iterator       = ValueType*;
+    using ConstIterator  = const ValueType*;
+    using iterator       = Iterator;
     using const_iterator = ConstIterator;
 
     SmallVector() noexcept = default;
@@ -219,9 +219,9 @@ class SmallVector {
     // `inline_storage_` is declared before the members that describe it, so it is already in place
     // when their default member initialisers run.
     alignas(ValueType) unsigned char inline_storage_[sizeof(ValueType) * N];
-    ValueType*                   data_     = inline_data();
-    std::size_t                  size_     = 0;
-    std::size_t                  capacity_ = N;
+    ValueType*  data_     = inline_data();
+    std::size_t size_     = 0;
+    std::size_t capacity_ = N;
 
     auto inline_data() -> ValueType* {
         return reinterpret_cast<ValueType*>(inline_storage_);
