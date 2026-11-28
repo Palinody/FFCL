@@ -6,6 +6,7 @@
 #include "ffcl/common/math/statistics/Statistics.hpp"
 #include "ffcl/datastruct/matrix/PairwiseDistanceMatrix.hpp"
 #include "ffcl/datastruct/matrix/PairwiseDistanceMatrixDynamic.hpp"
+#include "ffcl/kmedoids/EagerSwapLoop.hpp"
 #include "ffcl/kmedoids/PAMUtils.hpp"
 
 #include <algorithm>
@@ -148,32 +149,45 @@ template <typename SamplesIterator>
 auto FasterMSC<SamplesIterator>::step() {
     const auto& samples_to_nearest_medoid_indices = buffers_ptr_->samples_to_nearest_medoid_indices_;
 
-    for (std::size_t medoid_candidate_index = 0; medoid_candidate_index < n_samples_; ++medoid_candidate_index) {
+    const auto skip = [&](std::size_t medoid_candidate_index) {
         // execute only if the current candidate is not already selected as a medoid
-        if (medoid_candidate_index != samples_to_nearest_medoid_indices[medoid_candidate_index]) {
-            // handle the case chen the number of medoids is 2
-            if (medoids_.size() == 2) {
-                // the total deviation change for the best medoid index 0 or 1
-                const auto [new_loss, best_medoid_index] = find_best_swap_k2(medoid_candidate_index);
+        return medoid_candidate_index == samples_to_nearest_medoid_indices[medoid_candidate_index];
+    };
+    const auto batch_size = kmedoids::eager_swap_batch_size(n_samples_);
 
-                if (new_loss < loss_) {
-                    loss_ = swap_buffers_k2(medoid_candidate_index, best_medoid_index);
-                }
-            } else {
-                // the total deviation change for the best swap candidate and its index in the dataset
-                const auto [best_swap_delta_td, best_swap_index] = find_best_swap(medoid_candidate_index);
+    // handle the case when the number of medoids is 2
+    if (medoids_.size() == 2) {
+        using SwapResultType = std::pair<DataType, std::size_t>;
 
-                if (best_swap_delta_td > 0) {
-                    // swap roles of medoid m* and non-medoid x_o
-                    medoids_[best_swap_index] = medoid_candidate_index;
-                    // update FasterMSC buffers
-                    loss_ = swap_buffers(medoid_candidate_index, best_swap_index);
-
-                    buffers_ptr_->update_losses_with_closest_medoid_removal(medoids_.size());
-                }
-            }
-        }
+        kmedoids::eager_swap_loop<SwapResultType>(
+            n_samples_,
+            batch_size,
+            skip,
+            // the loss after the swap and the medoid index it replaces
+            [this](std::size_t medoid_candidate_index) { return find_best_swap_k2(medoid_candidate_index); },
+            [this](const SwapResultType& swap_result) { return std::get<0>(swap_result) < loss_; },
+            [this](std::size_t medoid_candidate_index, const SwapResultType& swap_result) {
+                loss_ = swap_buffers_k2(medoid_candidate_index, std::get<1>(swap_result));
+            });
+        return medoids_;
     }
+    using SwapResultType = std::pair<DataType, std::size_t>;
+
+    kmedoids::eager_swap_loop<SwapResultType>(
+        n_samples_,
+        batch_size,
+        skip,
+        // the total deviation change for the best swap candidate and its index in the dataset
+        [this](std::size_t medoid_candidate_index) { return find_best_swap(medoid_candidate_index); },
+        [](const SwapResultType& swap_result) { return std::get<0>(swap_result) > 0; },
+        [this](std::size_t medoid_candidate_index, const SwapResultType& swap_result) {
+            const auto& best_swap_index = std::get<1>(swap_result);
+            // swap roles of medoid m* and non-medoid x_o
+            medoids_[best_swap_index] = medoid_candidate_index;
+            // update FasterMSC buffers
+            loss_ = swap_buffers(medoid_candidate_index, best_swap_index);
+            buffers_ptr_->update_losses_with_closest_medoid_removal(medoids_.size());
+        });
     return medoids_;
 }
 

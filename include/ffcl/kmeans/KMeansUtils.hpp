@@ -3,7 +3,257 @@
 #include "ffcl/common/Utils.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 
+#include <algorithm>
+#include <cstddef>
+#include <limits>
+#include <utility>
+#include <vector>
+
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#include <omp.h>
+#endif
+
 namespace kmeans::utils {
+
+// Below this many samples the thread team costs more than the loop it splits.
+inline constexpr std::size_t kMinParallelSamples = 1024;
+
+// The nearest-centroid search compares squared distances so that no square root is taken per candidate.
+// The metric follows the feature type, the same way `common::math::heuristics::auto_distance` does:
+// Euclidean for floating point features, Manhattan for integral ones. A Manhattan distance is already
+// its own comparison value, so it is compared and accumulated as it is.
+template <typename SamplesIterator, typename CentroidsIterator>
+auto comparison_distance(const SamplesIterator&  sample_first,
+                         const SamplesIterator&  sample_last,
+                         const CentroidsIterator& centroid_first,
+                         const CentroidsIterator& centroid_last)
+    -> typename std::iterator_traits<SamplesIterator>::value_type {
+    using ValueType = typename std::iterator_traits<SamplesIterator>::value_type;
+
+    if constexpr (std::is_floating_point_v<ValueType>) {
+        return ffcl::common::math::heuristics::squared_euclidean_distance(
+            sample_first, sample_last, centroid_first, centroid_last);
+    } else {
+        return ffcl::common::math::heuristics::auto_distance(
+            sample_first, sample_last, centroid_first, centroid_last);
+    }
+}
+
+// The value a sample contributes to the loss, from the value its nearest-centroid search compared.
+template <typename ValueType>
+auto loss_from_comparison(const ValueType& comparison_value) -> ValueType {
+    if constexpr (std::is_floating_point_v<ValueType>) {
+        return std::sqrt(comparison_value);
+    } else {
+        return comparison_value;
+    }
+}
+
+// Index of the nearest centroid of one sample and the distance to it, which is also the sample's
+// contribution to the loss.
+template <typename SamplesIterator, typename CentroidsIterator>
+auto nearest_centroid(const SamplesIterator&   sample_first,
+                      const SamplesIterator&   sample_last,
+                      const CentroidsIterator& centroids_first,
+                      std::size_t              n_centroids,
+                      std::size_t              n_features) -> std::pair<std::size_t, typename std::iterator_traits<SamplesIterator>::value_type> {
+    using ValueType = typename std::iterator_traits<SamplesIterator>::value_type;
+
+    auto        min_comparison = std::numeric_limits<ValueType>::max();
+    std::size_t min_index      = 0;
+
+    for (std::size_t centroid_index = 0; centroid_index < n_centroids; ++centroid_index) {
+        const auto centroid_range_first = centroids_first + static_cast<std::ptrdiff_t>(centroid_index * n_features);
+
+        const auto candidate = comparison_distance(
+            sample_first, sample_last, centroid_range_first, centroid_range_first + static_cast<std::ptrdiff_t>(n_features));
+
+        if (candidate < min_comparison) {
+            min_comparison = candidate;
+            min_index      = centroid_index;
+        }
+    }
+    return {min_index, loss_from_comparison(min_comparison)};
+}
+
+// Per-cluster accumulators cut into a fixed number of sample chunks.
+//
+// The chunk count depends on the problem size only, never on the number of threads, and the chunks are
+// merged in index order. The sums are therefore added in the same order whatever the thread count is,
+// so the centroids and the loss are bit-identical for one thread and for many. That matters beyond
+// reproducibility: with a completion-order reduction the floating point sums change between iterations
+// and a run that waits for exact convergence never converges.
+//
+// Sizes are signed so the same container serves the assignment pass (additions) and Hamerly's bound
+// update (a sample moving from one cluster to another is a removal plus an addition).
+template <typename DataType>
+class ChunkedClusterSums {
+  public:
+    ChunkedClusterSums(std::size_t n_samples, std::size_t n_centroids, std::size_t n_features)
+      : n_samples_{n_samples}
+      , n_centroids_{n_centroids}
+      , n_features_{n_features}
+      , n_chunks_{choose_n_chunks(n_samples, n_centroids, n_features)}
+      , sizes_(n_chunks_ * n_centroids_, 0)
+      , position_sums_(n_chunks_ * n_centroids_ * n_features_, DataType{})
+      , losses_(n_chunks_, DataType{})
+      , merged_sizes_(n_centroids_, 0)
+      , merged_position_sums_(n_centroids_ * n_features_, DataType{})
+      , merged_loss_{} {}
+
+    // Enough chunks to keep every thread busy and few enough that the per-chunk arrays stay small.
+    static constexpr std::size_t kMaxChunks             = 64;
+    static constexpr std::size_t kMaxAccumulatorEntries = 1 << 16;
+
+    auto n_chunks() const -> std::size_t {
+        return n_chunks_;
+    }
+
+    auto chunk_begin(std::size_t chunk) const -> std::size_t {
+        return chunk * n_samples_ / n_chunks_;
+    }
+
+    auto chunk_end(std::size_t chunk) const -> std::size_t {
+        return (chunk + 1) * n_samples_ / n_chunks_;
+    }
+
+    void reset() {
+        std::fill(sizes_.begin(), sizes_.end(), std::ptrdiff_t{0});
+        std::fill(position_sums_.begin(), position_sums_.end(), DataType{});
+        std::fill(losses_.begin(), losses_.end(), DataType{});
+    }
+
+    template <typename SamplesIterator>
+    void add_sample(std::size_t chunk, std::size_t centroid, const SamplesIterator& sample_first) {
+        static_assert(ffcl::common::is_iterator<SamplesIterator>::value, "SamplesIterator is not an iterator");
+
+        ++sizes_[chunk * n_centroids_ + centroid];
+
+        auto* position_sum = position_sums_.data() + (chunk * n_centroids_ + centroid) * n_features_;
+
+        for (std::size_t feature_index = 0; feature_index < n_features_; ++feature_index) {
+            position_sum[feature_index] += static_cast<DataType>(sample_first[feature_index]);
+        }
+    }
+
+    template <typename SamplesIterator>
+    void remove_sample(std::size_t chunk, std::size_t centroid, const SamplesIterator& sample_first) {
+        static_assert(ffcl::common::is_iterator<SamplesIterator>::value, "SamplesIterator is not an iterator");
+
+        --sizes_[chunk * n_centroids_ + centroid];
+
+        auto* position_sum = position_sums_.data() + (chunk * n_centroids_ + centroid) * n_features_;
+
+        for (std::size_t feature_index = 0; feature_index < n_features_; ++feature_index) {
+            position_sum[feature_index] -= static_cast<DataType>(sample_first[feature_index]);
+        }
+    }
+
+    void add_loss(std::size_t chunk, const DataType& delta) {
+        losses_[chunk] += delta;
+    }
+
+    // Add the chunks together, in chunk order.
+    void merge() {
+        std::fill(merged_sizes_.begin(), merged_sizes_.end(), std::ptrdiff_t{0});
+        std::fill(merged_position_sums_.begin(), merged_position_sums_.end(), DataType{});
+        merged_loss_ = DataType{};
+
+        for (std::size_t chunk = 0; chunk < n_chunks_; ++chunk) {
+            merged_loss_ += losses_[chunk];
+
+            for (std::size_t centroid_index = 0; centroid_index < n_centroids_; ++centroid_index) {
+                merged_sizes_[centroid_index] += sizes_[chunk * n_centroids_ + centroid_index];
+
+                const auto* chunk_sum = position_sums_.data() + (chunk * n_centroids_ + centroid_index) * n_features_;
+                auto*       merged_sum = merged_position_sums_.data() + centroid_index * n_features_;
+
+                for (std::size_t feature_index = 0; feature_index < n_features_; ++feature_index) {
+                    merged_sum[feature_index] += chunk_sum[feature_index];
+                }
+            }
+        }
+    }
+
+    auto sizes() const -> const std::vector<std::ptrdiff_t>& {
+        return merged_sizes_;
+    }
+
+    auto position_sums() const -> const std::vector<DataType>& {
+        return merged_position_sums_;
+    }
+
+    auto loss() const -> const DataType& {
+        return merged_loss_;
+    }
+
+  private:
+    static auto choose_n_chunks(std::size_t n_samples, std::size_t n_centroids, std::size_t n_features)
+        -> std::size_t {
+        const auto entries_per_chunk =
+            std::max<std::size_t>(1, n_centroids * std::max<std::size_t>(1, n_features));
+        const auto chunks_for_memory = std::max<std::size_t>(1, kMaxAccumulatorEntries / entries_per_chunk);
+
+        return std::min({kMaxChunks, std::max<std::size_t>(1, n_samples), chunks_for_memory});
+    }
+
+    std::size_t                n_samples_;
+    std::size_t                n_centroids_;
+    std::size_t                n_features_;
+    std::size_t                n_chunks_;
+    std::vector<std::ptrdiff_t> sizes_;
+    std::vector<DataType>      position_sums_;
+    std::vector<DataType>      losses_;
+
+    std::vector<std::ptrdiff_t> merged_sizes_;
+    std::vector<DataType>       merged_position_sums_;
+    DataType                    merged_loss_;
+};
+
+// One pass over the samples that assigns each of them to its nearest centroid and accumulates, per
+// chunk, the cluster sizes, the cluster position sums and the loss. It replaces the three passes the
+// assignment used to take (indices, then distances, then the cluster sums).
+template <typename SamplesIterator>
+void assign_samples(const SamplesIterator&                                                        samples_range_first,
+                    const SamplesIterator&                                                        samples_range_last,
+                    std::size_t                                                                   n_features,
+                    const std::vector<typename std::iterator_traits<SamplesIterator>::value_type>& centroids,
+                    std::vector<std::size_t>&                                                     nearest_centroid_indices,
+                    std::vector<typename std::iterator_traits<SamplesIterator>::value_type>&
+                        nearest_centroid_distances,
+                    ChunkedClusterSums<typename std::iterator_traits<SamplesIterator>::value_type>& cluster_sums) {
+    const std::size_t n_samples   = ffcl::common::get_n_samples(samples_range_first, samples_range_last, n_features);
+    const std::size_t n_centroids = centroids.size() / n_features;
+
+    nearest_centroid_indices.resize(n_samples);
+    nearest_centroid_distances.resize(n_samples);
+
+    cluster_sums.reset();
+
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#pragma omp parallel for schedule(static) if (n_samples >= kMinParallelSamples)
+#endif
+    for (std::size_t chunk = 0; chunk < cluster_sums.n_chunks(); ++chunk) {
+        for (std::size_t sample_index = cluster_sums.chunk_begin(chunk); sample_index < cluster_sums.chunk_end(chunk);
+             ++sample_index) {
+            const auto sample_first = samples_range_first + static_cast<std::ptrdiff_t>(sample_index * n_features);
+
+            const auto [centroid_index, distance] =
+                nearest_centroid(sample_first,
+                                 sample_first + static_cast<std::ptrdiff_t>(n_features),
+                                 centroids.begin(),
+                                 n_centroids,
+                                 n_features);
+
+            nearest_centroid_indices[sample_index]   = centroid_index;
+            nearest_centroid_distances[sample_index] = distance;
+
+            cluster_sums.add_sample(chunk, centroid_index, sample_first);
+            cluster_sums.add_loss(chunk, distance);
+        }
+    }
+    cluster_sums.merge();
+}
 
 template <typename SamplesIterator>
 std::vector<std::size_t> samples_to_nearest_centroid_indices(
@@ -11,32 +261,25 @@ std::vector<std::size_t> samples_to_nearest_centroid_indices(
     const SamplesIterator&                                                         samples_range_last,
     std::size_t                                                                    n_features,
     const std::vector<typename std::iterator_traits<SamplesIterator>::value_type>& centroids) {
-    using DataType = typename std::iterator_traits<SamplesIterator>::value_type;
-
     const std::size_t n_samples   = ffcl::common::get_n_samples(samples_range_first, samples_range_last, n_features);
     const std::size_t n_centroids = centroids.size() / n_features;
 
     // contains the indices from each sample to the nearest centroid
     auto nearest_centroid_indices = std::vector<std::size_t>(n_samples);
 
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#pragma omp parallel for schedule(static) if (n_samples >= kMinParallelSamples)
+#endif
     for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
-        // distance buffer for a given data sample to each cluster
-        auto        min_distance = ffcl::common::infinity<DataType>();
-        std::size_t min_index    = 0;
+        const auto sample_first = samples_range_first + static_cast<std::ptrdiff_t>(sample_index * n_features);
 
-        for (std::size_t centroid_index = 0; centroid_index < n_centroids; ++centroid_index) {
-            const DataType sample_to_centroid_distance = ffcl::common::math::heuristics::auto_distance(
-                samples_range_first + sample_index * n_features,
-                samples_range_first + sample_index * n_features + n_features,
-                centroids.begin() + centroid_index * n_features,
-                centroids.begin() + centroid_index * n_features + n_features);
-
-            if (sample_to_centroid_distance < min_distance) {
-                min_distance = sample_to_centroid_distance;
-                min_index    = centroid_index;
-            }
-        }
-        nearest_centroid_indices[sample_index] = min_index;
+        nearest_centroid_indices[sample_index] =
+            nearest_centroid(sample_first,
+                             sample_first + static_cast<std::ptrdiff_t>(n_features),
+                             centroids.begin(),
+                             n_centroids,
+                             n_features)
+                .first;
     }
     return nearest_centroid_indices;
 }
@@ -55,21 +298,19 @@ std::vector<typename std::iterator_traits<SamplesIterator>::value_type> samples_
     // contains the distances from each sample to the nearest centroid
     auto nearest_centroid_distances = std::vector<DataType>(n_samples);
 
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#pragma omp parallel for schedule(static) if (n_samples >= kMinParallelSamples)
+#endif
     for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
-        auto min_distance = ffcl::common::infinity<DataType>();
+        const auto sample_first = samples_range_first + static_cast<std::ptrdiff_t>(sample_index * n_features);
 
-        for (std::size_t centroid_index = 0; centroid_index < n_centroids; ++centroid_index) {
-            const auto nearest_candidate = ffcl::common::math::heuristics::auto_distance(
-                samples_range_first + sample_index * n_features,
-                samples_range_first + sample_index * n_features + n_features,
-                centroids.begin() + centroid_index * n_features,
-                centroids.begin() + centroid_index * n_features + n_features);
-
-            if (nearest_candidate < min_distance) {
-                min_distance = nearest_candidate;
-            }
-        }
-        nearest_centroid_distances[sample_index] = min_distance;
+        nearest_centroid_distances[sample_index] =
+            nearest_centroid(sample_first,
+                             sample_first + static_cast<std::ptrdiff_t>(n_features),
+                             centroids.begin(),
+                             n_centroids,
+                             n_features)
+                .second;
     }
     return nearest_centroid_distances;
 }
@@ -89,6 +330,9 @@ std::vector<typename std::iterator_traits<SamplesIterator>::value_type> samples_
     auto second_nearest_centroid_distances = std::vector<DataType>(n_samples);
 
     // iterate over all the samples
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#pragma omp parallel for schedule(static) if (n_samples >= kMinParallelSamples)
+#endif
     for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
         auto first_min_distance  = std::numeric_limits<DataType>::max();
         auto second_min_distance = std::numeric_limits<DataType>::max();

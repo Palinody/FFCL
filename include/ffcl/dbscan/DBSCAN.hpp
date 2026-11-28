@@ -8,7 +8,7 @@
 
 #include "ffcl/search/Search.hpp"
 
-#include "ffcl/datastruct/UnionFind.hpp"
+#include "ffcl/datastruct/ConcurrentUnionFind.hpp"
 
 #include "ffcl/datastruct/vector/FeaturesVector.hpp"
 
@@ -25,6 +25,10 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#include <omp.h>
+#endif
 
 namespace ffcl {
 
@@ -95,8 +99,13 @@ class DBSCAN {
                        const search::Searcher<Indexer>& searcher) const;
 
     // The original frontier expansion, kept as the general fallback for dimensions where a grid is not
-    // worth it, and for a grid whose keys would not fit in 64 bits.
+    // worth it, for a grid whose keys would not fit in 64 bits, and for a single thread.
     auto predict_frontier(const search::Searcher<Indexer>& searcher) const -> std::vector<LabelType>;
+
+    // The same clustering as `predict_frontier`, in three independent phases over the tree: mark the core
+    // samples, connect the core samples with a lock-free union-find, then assign the labels. The phases do
+    // a little more distance work than the frontier, so they only pay off with several threads.
+    auto predict_tree_phases(const search::Searcher<Indexer>& searcher) const -> std::vector<LabelType>;
 
     // The sparse grid, its cells and their neighbour lists. Only the occupied cells are stored, so the
     // memory follows the number of samples instead of the size of the bounding box.
@@ -127,6 +136,9 @@ class DBSCAN {
     using CellType = std::uint32_t;
     // Cell indices are 32 bits wide, so this is the "no such cell" marker of the neighbour lookups.
     static constexpr CellType kNoCell = std::numeric_limits<CellType>::max();
+
+    // Below this many samples the thread team costs more than the loop it splits.
+    static constexpr std::size_t kMinParallelSamples = 1024;
 
     Options options_;
 };
@@ -229,6 +241,12 @@ struct DBSCAN<Indexer>::Grid {
                     int                    row_gap,
                     bool                   same_row,
                     std::vector<CellPair>& pairs) const;
+
+    // Run `body(index, pairs)` over [0, count) on several threads, then counting-sort the collected
+    // pairs into the neighbour lists. Every index fills its own list, so the order the pairs arrive in
+    // does not matter.
+    template <typename Body>
+    void collect_pairs(std::size_t count, std::size_t expected_pairs, const Body& body);
 
     void sort_pairs(std::vector<CellPair>& pairs);
 };
@@ -610,6 +628,45 @@ void DBSCAN<Indexer>::Grid::sweep_rows(const std::size_t      begin,
 }
 
 template <typename Indexer>
+template <typename Body>
+void DBSCAN<Indexer>::Grid::collect_pairs(const std::size_t count, const std::size_t expected_pairs, const Body& body) {
+#if defined(_OPENMP) && THREADS_ENABLED == true
+    const auto n_threads = static_cast<std::size_t>(std::max(1, omp_get_max_threads()));
+#else
+    const auto n_threads = std::size_t{1};
+#endif
+
+    auto thread_pairs = std::vector<std::vector<CellPair>>(n_threads);
+    for (auto& pairs : thread_pairs) {
+        pairs.reserve(expected_pairs / n_threads + 1);
+    }
+
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#pragma omp parallel for schedule(dynamic, 8) if (count >= n_threads && size() >= kMinParallelSamples)
+#endif
+    for (std::size_t index = 0; index < count; ++index) {
+#if defined(_OPENMP) && THREADS_ENABLED == true
+        auto& pairs = thread_pairs[static_cast<std::size_t>(omp_get_thread_num())];
+#else
+        auto& pairs = thread_pairs[0];
+#endif
+        body(index, pairs);
+    }
+
+    auto total = std::size_t{0};
+    for (const auto& pairs : thread_pairs) {
+        total += pairs.size();
+    }
+
+    auto pairs = std::vector<CellPair>{};
+    pairs.reserve(total);
+    for (auto& local : thread_pairs) {
+        pairs.insert(pairs.end(), local.begin(), local.end());
+    }
+    sort_pairs(pairs);
+}
+
+template <typename Indexer>
 void DBSCAN<Indexer>::Grid::build_neighbours_rows() {
     const auto n_cells = size();
 
@@ -621,85 +678,92 @@ void DBSCAN<Indexer>::Grid::build_neighbours_rows() {
         row_start[row + 1] += row_start[row];
     }
 
-    auto pairs = std::vector<CellPair>{};
-    pairs.reserve(n_cells * 4);
-
+    // Only the occupied rows have cells to sweep, and on a sparse grid they are a small fraction of
+    // the rows of the margin space.
+    auto occupied_rows = std::vector<std::uint32_t>{};
+    occupied_rows.reserve(n_cells);
     for (std::size_t row = 0; row < n_rows; ++row) {
-        const auto begin  = static_cast<std::size_t>(row_start[row]);
-        const auto finish = static_cast<std::size_t>(row_start[row + 1]);
-        if (begin == finish) {
-            continue;
-        }
-        // Each occupied row looks at its neighbouring rows once, instead of once per cell.
-        for (std::size_t offset_index = 0; offset_index < row_offset_key.size(); ++offset_index) {
-            const auto target      = static_cast<std::ptrdiff_t>(row) + row_offset_key[offset_index];
-            const auto other_begin = static_cast<std::size_t>(row_start[target]);
-            const auto other_end   = static_cast<std::size_t>(row_start[target + 1]);
-            if (other_begin == other_end) {
-                continue;
-            }
-            sweep_rows(begin,
-                       finish,
-                       other_begin,
-                       other_end,
-                       row_offset_gap[offset_index],
-                       target == static_cast<std::ptrdiff_t>(row),
-                       pairs);
+        if (row_start[row + 1] != row_start[row]) {
+            occupied_rows.push_back(static_cast<std::uint32_t>(row));
         }
     }
 
-    sort_pairs(pairs);
+    collect_pairs(occupied_rows.size(),
+                  n_cells * offset_key.size(),
+                  [&](const std::size_t index, std::vector<CellPair>& pairs) {
+                      const auto row    = static_cast<std::size_t>(occupied_rows[index]);
+                      const auto begin  = static_cast<std::size_t>(row_start[row]);
+                      const auto finish = static_cast<std::size_t>(row_start[row + 1]);
+                      // Each occupied row looks at its neighbouring rows once, instead of once per cell.
+                      for (std::size_t offset_index = 0; offset_index < row_offset_key.size(); ++offset_index) {
+                          const auto target      = static_cast<std::ptrdiff_t>(row) + row_offset_key[offset_index];
+                          const auto other_begin = static_cast<std::size_t>(row_start[target]);
+                          const auto other_end   = static_cast<std::size_t>(row_start[target + 1]);
+                          if (other_begin == other_end) {
+                              continue;
+                          }
+                          sweep_rows(begin,
+                                     finish,
+                                     other_begin,
+                                     other_end,
+                                     row_offset_gap[offset_index],
+                                     target == static_cast<std::ptrdiff_t>(row),
+                                     pairs);
+                      }
+                  });
 }
 
 template <typename Indexer>
 void DBSCAN<Indexer>::Grid::build_neighbours_cursors() {
     const auto n_cells = size();
 
-    auto pairs = std::vector<CellPair>{};
-    pairs.reserve(n_cells * 4);
+    // One offset per task: the cursor of an offset only walks forward over the cells, so the offsets
+    // are independent of each other.
+    collect_pairs(
+        row_offset_key.size(),
+        n_cells * offset_key.size(),
+        [&](const std::size_t offset_index, std::vector<CellPair>& pairs) {
+            const auto delta   = row_offset_key[offset_index];
+            const auto row_gap = row_offset_gap[offset_index];
 
-    for (std::size_t offset_index = 0; offset_index < row_offset_key.size(); ++offset_index) {
-        const auto delta   = row_offset_key[offset_index];
-        const auto row_gap = row_offset_gap[offset_index];
+            if (delta == 0) {
+                // the row against itself
+                for (std::size_t cell = 0; cell < n_cells; ++cell) {
+                    for (auto other = cell + 1; other < n_cells && cell_row[other] == cell_row[cell]; ++other) {
+                        const auto gap = row_gap + last_axis_gap(cell_last[cell], cell_last[other]);
+                        if (gap < 0 || !reachable(gap)) {
+                            continue;
+                        }
+                        pairs.push_back({static_cast<CellType>(cell),
+                                         static_cast<CellType>(other),
+                                         static_cast<std::uint32_t>(gap)});
+                        pairs.push_back({static_cast<CellType>(other),
+                                         static_cast<CellType>(cell),
+                                         static_cast<std::uint32_t>(gap)});
+                    }
+                }
+                return;
+            }
 
-        if (delta == 0) {
-            // the row against itself
+            // One forward-only cursor per row offset: the target row only ever moves forward while the
+            // cells are walked in key order.
+            std::size_t cursor = 0;
             for (std::size_t cell = 0; cell < n_cells; ++cell) {
-                for (auto other = cell + 1; other < n_cells && cell_row[other] == cell_row[cell]; ++other) {
+                const auto target = static_cast<std::ptrdiff_t>(cell_row[cell]) + delta;
+                while (cursor < n_cells && static_cast<std::ptrdiff_t>(cell_row[cursor]) < target) {
+                    ++cursor;
+                }
+                for (auto other = cursor; other < n_cells && static_cast<std::ptrdiff_t>(cell_row[other]) == target;
+                     ++other) {
                     const auto gap = row_gap + last_axis_gap(cell_last[cell], cell_last[other]);
                     if (gap < 0 || !reachable(gap)) {
                         continue;
                     }
                     pairs.push_back(
                         {static_cast<CellType>(cell), static_cast<CellType>(other), static_cast<std::uint32_t>(gap)});
-                    pairs.push_back(
-                        {static_cast<CellType>(other), static_cast<CellType>(cell), static_cast<std::uint32_t>(gap)});
                 }
             }
-            continue;
-        }
-
-        // One forward-only cursor per row offset: the target row only ever moves forward while the
-        // cells are walked in key order.
-        std::size_t cursor = 0;
-        for (std::size_t cell = 0; cell < n_cells; ++cell) {
-            const auto target = static_cast<std::ptrdiff_t>(cell_row[cell]) + delta;
-            while (cursor < n_cells && static_cast<std::ptrdiff_t>(cell_row[cursor]) < target) {
-                ++cursor;
-            }
-            for (auto other = cursor; other < n_cells && static_cast<std::ptrdiff_t>(cell_row[other]) == target;
-                 ++other) {
-                const auto gap = row_gap + last_axis_gap(cell_last[cell], cell_last[other]);
-                if (gap < 0 || !reachable(gap)) {
-                    continue;
-                }
-                pairs.push_back(
-                    {static_cast<CellType>(cell), static_cast<CellType>(other), static_cast<std::uint32_t>(gap)});
-            }
-        }
-    }
-
-    sort_pairs(pairs);
+        });
 }
 
 template <typename Indexer>
@@ -760,6 +824,11 @@ auto DBSCAN<Indexer>::predict(Indexer&& indexer) const {
         n_features > 0 && n_features <= kMaxGridFeatures && options_.radius_ > static_cast<DataType>(0);
 
     if (!grid_is_worth_it) {
+#if defined(_OPENMP) && THREADS_ENABLED == true
+        if (omp_get_max_threads() > 1) {
+            return predict_tree_phases(searcher);
+        }
+#endif
         return predict_frontier(searcher);
     }
 
@@ -825,6 +894,111 @@ auto DBSCAN<Indexer>::predict_frontier(const search::Searcher<Indexer>& searcher
 }
 
 template <typename Indexer>
+auto DBSCAN<Indexer>::predict_tree_phases(const search::Searcher<Indexer>& searcher) const -> std::vector<LabelType> {
+    const std::size_t n_samples   = searcher.n_samples();
+    const std::size_t min_samples = options_.min_samples_;
+    const DataType    radius      = options_.radius_;
+
+    // A radius query that keeps at most `max_capacity` candidates; a capacity of zero is the buffer's
+    // "unbounded" sentinel. Phase 1 caps at `min_samples + 1`, so once the buffer holds that many the
+    // sample is known to be core and the rest of its neighbourhood is not collected.
+    const auto make_neighbourhood_query = [&](std::size_t sample_index, std::size_t max_capacity) {
+        return search::buffer::Unsorted(datastruct::bounds::BallView(searcher.features_range_first(sample_index),
+                                                                     searcher.features_range_last(sample_index),
+                                                                     radius),
+                                        max_capacity);
+    };
+
+    // --- phase 1: core samples ---------------------------------------------------------------------
+    // Every sample counts its own neighbourhood and writes only its own flag.
+    auto core = std::vector<char>(n_samples, 0);
+
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#pragma omp parallel for schedule(dynamic, 64) if (n_samples >= kMinParallelSamples)
+#endif
+    for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
+        const auto neighbour_count = searcher(make_neighbourhood_query(sample_index, min_samples + 1)).size();
+
+        core[sample_index] = neighbour_count > min_samples ? char{1} : char{0};
+    }
+
+    // --- phase 2: connectivity of the core samples --------------------------------------------------
+    // Each core sample merges itself with the core samples of its neighbourhood. Only the neighbours with
+    // a larger index are merged, so every core pair is handled once. The union-find is lock free.
+    auto union_find = datastruct::ConcurrentUnionFind<LabelType>(n_samples);
+
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#pragma omp parallel for schedule(dynamic, 64) if (n_samples >= kMinParallelSamples)
+#endif
+    for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
+        if (!core[sample_index]) {
+            continue;
+        }
+        const auto neighbours_indices = searcher(make_neighbourhood_query(sample_index, 0)).indices();
+
+        for (const auto& neighbour_index : neighbours_indices) {
+            if (neighbour_index > sample_index && core[neighbour_index]) {
+                union_find.merge(static_cast<LabelType>(sample_index), static_cast<LabelType>(neighbour_index));
+            }
+        }
+    }
+
+    // --- phase 3: labels ---------------------------------------------------------------------------
+    // A component's representative is its smallest core sample index, so numbering the representatives in
+    // index order is exactly the order in which the sequential frontier expansion discovers the clusters.
+    auto      predictions = std::vector<LabelType>(n_samples, static_cast<LabelType>(SampleStatus::noise));
+    auto      root_label  = std::vector<LabelType>(n_samples, static_cast<LabelType>(0));
+    LabelType next_label  = 0;
+
+    for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
+        if (!core[sample_index]) {
+            continue;
+        }
+        const auto root = union_find.find(static_cast<LabelType>(sample_index));
+
+        if (root_label[root] == static_cast<LabelType>(0)) {
+            root_label[root] = ++next_label;
+        }
+    }
+    // core samples take their component's label
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#pragma omp parallel for schedule(static) if (n_samples >= kMinParallelSamples)
+#endif
+    for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
+        if (core[sample_index]) {
+            predictions[sample_index] = root_label[union_find.find(static_cast<LabelType>(sample_index))];
+        }
+    }
+    // A non-core sample belongs to the first cluster that reaches it. The frontier expands one cluster to
+    // completion before starting the next, so that is the smallest label among its core neighbours; a
+    // non-core sample without a core neighbour stays noise.
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#pragma omp parallel for schedule(dynamic, 64) if (n_samples >= kMinParallelSamples)
+#endif
+    for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
+        if (core[sample_index]) {
+            continue;
+        }
+        const auto neighbours_indices = searcher(make_neighbourhood_query(sample_index, 0)).indices();
+
+        auto best_label = static_cast<LabelType>(SampleStatus::noise);
+
+        for (const auto& neighbour_index : neighbours_indices) {
+            if (!core[neighbour_index]) {
+                continue;
+            }
+            const auto neighbour_label = predictions[neighbour_index];
+
+            if (best_label == static_cast<LabelType>(SampleStatus::noise) || neighbour_label < best_label) {
+                best_label = neighbour_label;
+            }
+        }
+        predictions[sample_index] = best_label;
+    }
+    return predictions;
+}
+
+template <typename Indexer>
 auto DBSCAN<Indexer>::predict_grid(const search::Searcher<Indexer>& searcher) const -> std::vector<LabelType> {
     const std::size_t n_samples   = searcher.n_samples();
     const std::size_t n_features  = searcher.n_features();
@@ -866,6 +1040,9 @@ auto DBSCAN<Indexer>::predict_grid(const search::Searcher<Indexer>& searcher) co
     auto cell_is_dense = std::vector<char>(n_cells, 0);
 
     double total_candidates = 0.0;
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#pragma omp parallel for schedule(dynamic, 8) reduction(+ : total_candidates) if (n_samples >= kMinParallelSamples)
+#endif
     for (std::size_t cell = 0; cell < n_cells; ++cell) {
         const auto cell_size = grid.cell_size(cell);
         cell_is_dense[cell]  = cell_size > min_samples ? char{1} : char{0};
@@ -882,6 +1059,10 @@ auto DBSCAN<Indexer>::predict_grid(const search::Searcher<Indexer>& searcher) co
     // cannot reach the threshold. On denser data that bookkeeping only costs time, so it is skipped.
     const bool use_bounds = total_candidates / static_cast<double>(n_cells) <= static_cast<double>(min_samples);
 
+    // Every cell writes the flags of its own samples only, so the cells are independent.
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#pragma omp parallel for schedule(dynamic, 8) if (n_samples >= kMinParallelSamples)
+#endif
     for (std::size_t cell = 0; cell < n_cells; ++cell) {
         const auto begin     = grid.cell_start[cell];
         const auto end       = grid.cell_start[cell + 1];
@@ -965,11 +1146,15 @@ auto DBSCAN<Indexer>::predict_grid(const search::Searcher<Indexer>& searcher) co
         }
     }
 
-    auto union_find = datastruct::UnionFind<LabelType>(n_cells);
+    auto union_find = datastruct::ConcurrentUnionFind<LabelType>(n_cells);
 
     // The neighbour lists are symmetric, so only the pairs with the larger cell index are visited and
     // each pair of neighbouring cells is handled once. As soon as one core pair of two cells is within
     // the radius the cells are connected and the remaining pairs cannot change that, so the scan stops.
+    // A cell only ever merges with a larger one, which the lock-free union-find handles concurrently.
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#pragma omp parallel for schedule(dynamic, 8) if (n_samples >= kMinParallelSamples)
+#endif
     for (std::size_t cell = 0; cell < n_cells; ++cell) {
         if (!cell_has_core[cell]) {
             continue;
@@ -1026,19 +1211,33 @@ auto DBSCAN<Indexer>::predict_grid(const search::Searcher<Indexer>& searcher) co
     auto core_label     = std::vector<LabelType>(n_samples, static_cast<LabelType>(0));
     auto cell_min_label = std::vector<LabelType>(n_cells, std::numeric_limits<LabelType>::max());
 
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#pragma omp parallel for schedule(static) if (n_samples >= kMinParallelSamples)
+#endif
     for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
         if (!core[sample_index]) {
             continue;
         }
-        const auto cell_index      = grid.sample_cell[sample_index];
-        const auto label           = component_label[union_find.find(static_cast<LabelType>(cell_index))];
-        core_label[sample_index]   = label;
-        predictions[sample_index]  = label;
-        cell_min_label[cell_index] = std::min(cell_min_label[cell_index], label);
+        const auto cell_index     = grid.sample_cell[sample_index];
+        const auto label          = component_label[union_find.find(static_cast<LabelType>(cell_index))];
+        core_label[sample_index]  = label;
+        predictions[sample_index] = label;
+    }
+    // the smallest label of every cell, which a border sample of the cell can take without a query
+    for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
+        if (!core[sample_index]) {
+            continue;
+        }
+        const auto cell_index = grid.sample_cell[sample_index];
+
+        cell_min_label[cell_index] = std::min(cell_min_label[cell_index], core_label[sample_index]);
     }
 
     const auto no_label = std::numeric_limits<LabelType>::max();
 
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#pragma omp parallel for schedule(dynamic, 8) if (n_samples >= kMinParallelSamples)
+#endif
     for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
         if (core[sample_index]) {
             continue;

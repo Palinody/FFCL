@@ -10,6 +10,10 @@
 #include <numeric>
 #include <vector>
 
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#include <omp.h>
+#endif
+
 namespace {
 
 using dType = float;
@@ -385,6 +389,32 @@ auto boxed_clusters(std::size_t n_features,
     return data;
 }
 
+// The same jittered grid in four dimensions, which is above the grid cache limit and therefore takes the
+// tree path.
+auto gapped_grid_4d(std::size_t n_side) -> std::vector<dType> {
+    auto        data  = std::vector<dType>{};
+    std::size_t state = 99991;
+
+    auto next_random = [&state]() {
+        state = state * 1103515245 + 12345;
+        return static_cast<dType>((state / 65536) % 1000) / 1000.0F;
+    };
+
+    for (std::size_t i = 0; i < n_side; ++i) {
+        for (std::size_t j = 0; j < n_side; ++j) {
+            for (std::size_t k = 0; k < n_side; ++k) {
+                for (std::size_t l = 0; l < n_side; ++l) {
+                    data.push_back(static_cast<dType>(i) + next_random());
+                    data.push_back(static_cast<dType>(j) + next_random());
+                    data.push_back(static_cast<dType>(k) + next_random());
+                    data.push_back(static_cast<dType>(l) + next_random());
+                }
+            }
+        }
+    }
+    return data;
+}
+
 auto run_dbscan(std::vector<dType>& data, std::size_t n_features, dType radius, std::size_t min_samples)
     -> std::vector<std::size_t> {
     auto indices = Fixture::make_indices(data.size() / n_features);
@@ -426,6 +456,34 @@ TEST(DBSCANTest, MatchesReferenceInThreeDimensions) {
         }
         EXPECT_TRUE(Fixture::same_partition(actual, expected)) << "min_samples " << min_samples;
         EXPECT_EQ(actual, expected) << "min_samples " << min_samples;
+    }
+}
+
+// Above three features the tree path is used. With one thread it runs the sequential frontier
+// expansion, with several it runs the three parallel phases; both must give the same labels, and the
+// same labels as the pruning-free reference.
+TEST(DBSCANTest, TreePhasesMatchTheSequentialFrontierInFourDimensions) {
+    auto       data       = gapped_grid_4d(/*n_side=*/4);  // 256 samples
+    const auto n_features = std::size_t{4};
+    const auto radius     = 1.05F;
+
+    for (const auto min_samples : {std::size_t{2}, std::size_t{4}, std::size_t{7}}) {
+        const auto expected = reference_dbscan(data, n_features, radius, min_samples);
+
+#if defined(_OPENMP) && THREADS_ENABLED == true
+        const auto previous_threads = omp_get_max_threads();
+        omp_set_num_threads(1);
+#endif
+        const auto frontier_labels = run_dbscan(data, n_features, radius, min_samples);
+#if defined(_OPENMP) && THREADS_ENABLED == true
+        omp_set_num_threads(4);
+#endif
+        const auto phase_labels = run_dbscan(data, n_features, radius, min_samples);
+#if defined(_OPENMP) && THREADS_ENABLED == true
+        omp_set_num_threads(previous_threads);
+#endif
+        EXPECT_EQ(frontier_labels, phase_labels) << "min_samples " << min_samples;
+        EXPECT_EQ(frontier_labels, expected) << "min_samples " << min_samples;
     }
 }
 

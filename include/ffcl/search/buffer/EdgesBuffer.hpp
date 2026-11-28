@@ -9,10 +9,16 @@
 //
 // All distances handled here are **squared** mutual reachability distances. The caller squares the core
 // distances once and takes the square root of the resulting spanning-tree edges once.
+//
+// One buffer belongs to one thread and lives for the whole MST. `prepare()` starts a Boruvka step: it
+// resolves the components, clears the candidates of the previous step and seeds the buffer. Everything
+// else in the buffer is either fixed for the whole MST (the node minimum core distances) or rebuilt from
+// the candidates by `prepare()` (the node bounds).
 
 #include "ffcl/common/Utils.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 #include "ffcl/datastruct/bounds/distances/MinDistance.hpp"
+#include "ffcl/datastruct/graph/spanning_tree/ComponentShortestEdges.hpp"
 #include "ffcl/datastruct/graph/spanning_tree/MinimumSpanningTree.hpp"  // for ffcl::datastruct::mst::Edge
 
 #include "ffcl/datastruct/UnionFind.hpp"
@@ -38,29 +44,27 @@ class EdgesBuffer {
 
     using EdgeType = datastruct::mst::Edge<IndexType, DistanceType>;
 
-  public:
-    // `squared_core_distances` is indexed by sample and holds the squared core distances.
+    // `squared_core_distances` is indexed by sample and holds the squared core distances. The union-find
+    // and the core distances must outlive the buffer, which is the whole MST.
     EdgesBuffer(const QueryIndexer&                     query_indexer,
                 const ReferenceIndexer&                 reference_indexer,
                 const datastruct::UnionFind<IndexType>& union_find_const_ref,
                 const DistanceType*                     squared_core_distances);
 
-    // Shortest outgoing edge of every component that found one (squared mutual reachability weights).
+    // Start a Boruvka step: resolve every sample's component, drop the candidates of the previous step,
+    // seed the buffer and rebuild the node bounds. Each thread calls this on its own buffer inside the
+    // parallel region, because the seeding walks the whole dataset.
+    void prepare();
+
+    // Shortest outgoing edge of every component that found one (squared mutual reachability weights),
+    // indexed by component representative.
     auto component_to_shortest_edge() const -> std::vector<EdgeType>;
 
-    // Warm start for a Boruvka step: give every component a real candidate edge before the traversal runs.
-    //
-    // At the start of a step no component has a candidate, so every node bound is infinite and nothing
-    // prunes - the first descents of each step enumerate almost the whole leaf-pair matrix. Walking the
-    // samples once in tree order (leaves are contiguous in the index array, so consecutive samples are
-    // spatially close) and offering every adjacent cross-component pair as a real edge costs one distance
-    // per sample and leaves almost every component with a tight candidate. The node bounds are then
-    // initialised bottom-up from those candidates, so the traversal starts pruned.
-    //
-    // Seeds are real edges, so the spanning tree cannot change: the traversal still finds anything cheaper.
-    void seed();
+    // The components that hold a candidate, and the candidate itself. This is what the parallel step
+    // reduces through a flat array.
+    auto components_with_edge() const -> const std::vector<IndexType>&;
 
-    auto tightest_edge() const -> EdgeType;
+    auto component_best_edge(IndexType component) const -> const EdgeType&;
 
     template <typename... BufferArgs>
     void base_case(const QueryNodePtr& query_node, const ReferenceNodePtr& reference_node, BufferArgs&&...);
@@ -83,7 +87,8 @@ class EdgesBuffer {
     // Squared core distances, indexed by sample.
     const DistanceType* squared_core_distances_ptr_;
 
-    // Union-find representatives, resolved once because the union-find is fixed for a whole Boruvka step.
+    // Union-find representatives, resolved once per step because the union-find is fixed for a whole
+    // Boruvka step.
     std::vector<IndexType> representative_vec_;
 
     // Shortest outgoing edge found so far for every component, indexed by the component representative.
@@ -94,18 +99,25 @@ class EdgesBuffer {
     std::vector<char>      component_has_edge_vec_;
     std::vector<IndexType> components_with_edge_vec_;
 
-    // Maximum of `sample_best_distance_vec_` over the subtree of every node. It is the bound used to prune a
-    // node combination and it is maintained incrementally: after a base case the leaf is recomputed and the
-    // value is propagated up the parent chain (O(depth)) instead of being recomputed on every `cost()` call.
+    // Maximum of the component candidates over the subtree of every node. It is the bound used to prune a
+    // node combination and it is maintained incrementally: after a base case the leaf is recomputed and
+    // the value is propagated up the parent chain (O(depth)) instead of being recomputed on every
+    // `cost()` call.
     std::vector<DistanceType> node_max_bound_vec_;
 
     // Component membership of every node: the representative shared by all of its samples, or nullopt.
+    // The cache is invalidated by `prepare()` because the components change between steps.
     std::vector<char>      node_component_is_known_vec_;
     std::vector<char>      node_component_is_homogeneous_vec_;
     std::vector<IndexType> node_component_vec_;
-    // Smallest squared core distance of the subtree of every node.
+    // Smallest squared core distance of the subtree of every node. The core distances do not change, so
+    // this cache survives every step.
     std::vector<char>         node_min_squared_core_is_known_vec_;
     std::vector<DistanceType> node_min_squared_core_vec_;
+
+    void resolve_representatives();
+
+    void clear_candidates();
 
     auto compute_node_component_membership(const QueryNodePtr& node) -> std::optional<IndexType>;
 
@@ -113,8 +125,12 @@ class EdgesBuffer {
 
     void refresh_node_max_bound(const QueryNodePtr& leaf_node);
 
-    // Offer one real edge to both of its endpoint components.
+    // Offer one real edge to both of its endpoint components, oriented so that the stored edge starts at
+    // a sample of the component it is stored for.
     void offer_edge(IndexType sample_index_1, IndexType sample_index_2, DistanceType squared_weight);
+
+    // Walk the samples once in tree order and offer every adjacent cross-component pair as a real edge.
+    void seed();
 
     // Recompute every node's bound from the current candidates, children before parents.
     void initialise_node_bounds_bottom_up();
@@ -153,14 +169,44 @@ EdgesBuffer<QueryIndexer, ReferenceIndexer>::EdgesBuffer(const QueryIndexer&    
   , node_component_vec_(query_indexer.n_nodes(), 0)
   , node_min_squared_core_is_known_vec_(query_indexer.n_nodes(), 0)
   , node_min_squared_core_vec_(query_indexer.n_nodes(), kInfinitySquared) {
-    for (std::size_t index = 0; index < query_indexer.n_samples(); ++index) {
-        representative_vec_[index] = union_find_const_ref_.find(static_cast<IndexType>(index));
+    resolve_representatives();
+}
+
+template <typename QueryIndexer, typename ReferenceIndexer>
+void EdgesBuffer<QueryIndexer, ReferenceIndexer>::resolve_representatives() {
+    for (std::size_t index = 0; index < representative_vec_.size(); ++index) {
+        representative_vec_[index] = union_find_const_ref_.find_without_compression(static_cast<IndexType>(index));
     }
 }
 
 template <typename QueryIndexer, typename ReferenceIndexer>
-auto EdgesBuffer<QueryIndexer, ReferenceIndexer>::tightest_edge() const -> EdgeType {
-    return datastruct::mst::make_infinity_edge<IndexType, DistanceType>();
+void EdgesBuffer<QueryIndexer, ReferenceIndexer>::clear_candidates() {
+    for (const auto& component : components_with_edge_vec_) {
+        component_best_edge_vec_[component] = datastruct::mst::make_infinity_edge<IndexType, DistanceType>();
+        component_has_edge_vec_[component]  = 0;
+    }
+    components_with_edge_vec_.clear();
+}
+
+template <typename QueryIndexer, typename ReferenceIndexer>
+void EdgesBuffer<QueryIndexer, ReferenceIndexer>::prepare() {
+    clear_candidates();
+    resolve_representatives();
+    // the components changed, so the cached membership of every node is stale
+    std::fill(node_component_is_known_vec_.begin(), node_component_is_known_vec_.end(), 0);
+
+    seed();
+    initialise_node_bounds_bottom_up();
+}
+
+template <typename QueryIndexer, typename ReferenceIndexer>
+auto EdgesBuffer<QueryIndexer, ReferenceIndexer>::components_with_edge() const -> const std::vector<IndexType>& {
+    return components_with_edge_vec_;
+}
+
+template <typename QueryIndexer, typename ReferenceIndexer>
+auto EdgesBuffer<QueryIndexer, ReferenceIndexer>::component_best_edge(IndexType component) const -> const EdgeType& {
+    return component_best_edge_vec_[component];
 }
 
 template <typename QueryIndexer, typename ReferenceIndexer>
@@ -188,7 +234,6 @@ void EdgesBuffer<QueryIndexer, ReferenceIndexer>::base_case(const QueryNodePtr& 
     const auto reference_range_last  = reference_node->indices_range_.second;
 
     const auto n_features = reference_indexer_const_ref_.n_features();
-
     for (auto query_it = query_node->indices_range_.first; query_it != query_node->indices_range_.second; ++query_it) {
         const auto query_index     = static_cast<IndexType>(*query_it);
         const auto query_component = representative_vec_[query_index];
@@ -395,16 +440,20 @@ template <typename QueryIndexer, typename ReferenceIndexer>
 void EdgesBuffer<QueryIndexer, ReferenceIndexer>::offer_edge(IndexType    sample_index_1,
                                                              IndexType    sample_index_2,
                                                              DistanceType squared_weight) {
-    for (const auto sample_index : {sample_index_1, sample_index_2}) {
-        const auto component = representative_vec_[sample_index];
+    const auto component_1 = representative_vec_[sample_index_1];
+    const auto component_2 = representative_vec_[sample_index_2];
 
+    for (const auto& [component, sample_index, other_sample_index] :
+         {std::make_tuple(component_1, sample_index_1, sample_index_2),
+          std::make_tuple(component_2, sample_index_2, sample_index_1)}) {
         if (!component_has_edge_vec_[component]) {
             component_has_edge_vec_[component] = 1;
             components_with_edge_vec_.emplace_back(component);
         }
         if (squared_weight < std::get<2>(component_best_edge_vec_[component])) {
+            // oriented so that the edge starts at a sample of the component it is stored for
             component_best_edge_vec_[component] =
-                ffcl::datastruct::mst::make_edge(sample_index_1, sample_index_2, squared_weight);
+                ffcl::datastruct::mst::make_edge(sample_index, other_sample_index, squared_weight);
         }
     }
 }
@@ -503,7 +552,6 @@ void EdgesBuffer<QueryIndexer, ReferenceIndexer>::seed() {
         }
         previous_index = sample_index;
     }
-    initialise_node_bounds_bottom_up();
 }
 
 }  // namespace ffcl::search::buffer
