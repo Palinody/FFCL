@@ -57,20 +57,13 @@ class StaticBuffer {
       , furthest_distance_{common::infinity<DistanceType>()}
       , furthest_ranking_{common::infinity<DistanceType>()}
       , max_capacity_{max_capacity} {
-        // A capacity-bounded buffer (kNN) knows its final size up front, so reserve it once instead of
-        // letting the two vectors grow geometrically: a k = 2 query used to allocate four times, a k = 10
-        // query ten times. An unbounded buffer (radius search) has no size to reserve for - its sentinel
-        // capacity is 0, see `common::infinity` for integer types.
+        // A capacity-bounded buffer (kNN) knows its final size up front. Up to `kInlineBufferCapacity`
+        // results the small vectors hold it in place, so the reserve only matters for a larger k. An
+        // unbounded buffer (radius search) has no size to reserve for: its sentinel capacity is 0, see
+        // `common::infinity` for integer types.
         if (max_capacity_ != 0) {
             indices_.reserve(max_capacity_);
             distances_.reserve(max_capacity_);
-
-        } else {
-            // An unbounded buffer (radius search) has no final size, but most neighbourhoods are small, so
-            // a modest reservation removes the first growth steps without wasting anything on the rare
-            // dense one.
-            indices_.reserve(kDefaultUnboundedReserve);
-            distances_.reserve(kDefaultUnboundedReserve);
         }
     }
 
@@ -154,11 +147,12 @@ class StaticBuffer {
         return DistanceType{};
     }
 
-    // `squared_distance_candidate` is the squared distance the bound reported for the candidate.
-    void update(const IndexType& index_candidate, const DistanceType& squared_distance_candidate) {
+    // `ranking_candidate` is the value the buffer ranks by: the squared distance for the plain buffers,
+    // the mutual reachability distance for the union-find one.
+    void update(const IndexType& index_candidate, const DistanceType& ranking_candidate) {
         static_base_traits<DerivedBuffer>::call_update(static_cast<DerivedBuffer*>(this),
                                                        index_candidate,
-                                                       squared_distance_candidate);
+                                                       ranking_candidate);
     }
 
     template <typename OtherIndicesIterator, typename OtherSamplesIterator>
@@ -177,11 +171,11 @@ class StaticBuffer {
 
     template <typename OptionalType>
     void update(const IndexType&             index_candidate,
-                const DistanceType&          squared_distance_candidate,
+                const DistanceType&          ranking_candidate,
                 std::optional<OptionalType>& optional_parameter) {
         static_base_traits<DerivedBuffer>::call_update(static_cast<DerivedBuffer*>(this),
                                                        index_candidate,
-                                                       squared_distance_candidate,
+                                                       ranking_candidate,
                                                        optional_parameter);
     }
 
@@ -285,8 +279,6 @@ class StaticBuffer {
     }
 
   protected:
-    static constexpr std::size_t kDefaultUnboundedReserve = 64;
-
     BoundType bound_;
 
     IndicesType indices_;
