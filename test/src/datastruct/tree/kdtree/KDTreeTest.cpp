@@ -160,7 +160,7 @@ auto subtree_box(const NodeType& node, const std::vector<float>& data, std::size
                                              {std::numeric_limits<float>::max(), std::numeric_limits<float>::lowest()});
 
     if (node.is_leaf()) {
-        for (auto index_it = node.indices_range_.first; index_it != node.indices_range_.second; ++index_it) {
+        for (auto index_it = node.indices_range_.first(); index_it != node.indices_range_.last(); ++index_it) {
             for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
                 const auto value          = data[*index_it * n_features + feature_index];
                 box[feature_index].first  = std::min(box[feature_index].first, value);
@@ -209,12 +209,12 @@ void expect_cut_values_match_their_pivot(const NodeType& node, const std::vector
     EXPECT_FLOAT_EQ(node.cut_value_, data[node.pivot_index_ * n_features + node.cut_axis_feature_index_])
         << "node " << node.node_id();
 
-    for (auto index_it = node.left_->indices_range_.first; index_it != node.left_->indices_range_.second; ++index_it) {
+    for (auto index_it = node.left_->indices_range_.first(); index_it != node.left_->indices_range_.last(); ++index_it) {
         // the pivot itself is the last sample of the left range, so the left side is below or equal
         EXPECT_LE(data[*index_it * n_features + node.cut_axis_feature_index_], node.cut_value_)
             << "the left child of node " << node.node_id() << " has to stay at or below the cut value";
     }
-    for (auto index_it = node.right_->indices_range_.first; index_it != node.right_->indices_range_.second;
+    for (auto index_it = node.right_->indices_range_.first(); index_it != node.right_->indices_range_.last();
          ++index_it) {
         EXPECT_GE(data[*index_it * n_features + node.cut_axis_feature_index_], node.cut_value_)
             << "the right child of node " << node.node_id() << " has to stay at or above the cut value";

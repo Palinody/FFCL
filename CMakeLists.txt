@@ -161,6 +161,7 @@ set(HEADER_FILES
 
     include/ffcl/common/Utils.hpp
     include/ffcl/common/Parallel.hpp
+    include/ffcl/common/IteratorRange.hpp
     include/ffcl/common/Timer.hpp
     include/ffcl/common/algorithms/Sorting.hpp
     include/ffcl/common/math/statistics/Statistics.hpp
@@ -211,6 +212,7 @@ if(MODE STREQUAL "gtest")
     # test/src mirrors include/ffcl so a header and its test are always in the same relative place.
     set(FFCL_TEST_SOURCES
         test/src/common/UtilsTest.cpp
+        test/src/common/IteratorRangeTest.cpp
         test/src/common/algorithms/SortingTest.cpp
         test/src/common/math/linear_algebra/TransposeTest.cpp
         test/src/common/math/linear_algebra/TranslationTest.cpp
@@ -269,7 +271,7 @@ if(MODE STREQUAL "gtest")
         PROPERTIES LABELS "utilities"
     )
     set_tests_properties(
-        UtilsTest StatisticsTest DistancesTest SilhouetteMethodTest TransposeTest TranslationTest
+        UtilsTest IteratorRangeTest StatisticsTest DistancesTest SilhouetteMethodTest TransposeTest TranslationTest
         PROPERTIES LABELS "utilities"
     )
     set_tests_properties(

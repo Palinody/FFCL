@@ -224,8 +224,8 @@ template <typename Buffer>
 void TreeTraverser<ReferenceIndexer>::single_tree_traversal(ReferenceNodePtr reference_node, Buffer& buffer) const {
     // Scan what this node owns. An internal node owns no sample (its pivot lives in a leaf), so this only
     // does work at the leaves.
-    buffer.partial_search(reference_node->indices_range_.first,
-                          reference_node->indices_range_.second,
+    buffer.partial_search(reference_node->indices_range_.first(),
+                          reference_node->indices_range_.last(),
                           reference_indexer_.begin(),
                           reference_indexer_.end(),
                           reference_indexer_.n_features());

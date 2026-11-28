@@ -69,7 +69,7 @@ auto leftmost_sample_iterator(const search::Searcher<Indexer>& searcher) {
     while (node && !node->is_leaf()) {
         node = node->left_;
     }
-    return node ? node->indices_range_.first : searcher.indexer().root()->indices_range_.first;
+    return node ? node->indices_range_.first() : searcher.indexer().root()->indices_range_.first();
 }
 
 template <typename Indexer>
@@ -78,7 +78,7 @@ auto rightmost_sample_iterator(const search::Searcher<Indexer>& searcher) {
     while (node && !node->is_leaf()) {
         node = node->right_;
     }
-    return node ? node->indices_range_.second : searcher.indexer().root()->indices_range_.second;
+    return node ? node->indices_range_.last() : searcher.indexer().root()->indices_range_.last();
 }
 
 // Core distance of every sample: the distance to its k-th nearest neighbour. The sample itself is one of the

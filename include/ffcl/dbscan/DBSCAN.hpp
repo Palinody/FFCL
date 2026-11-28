@@ -3,6 +3,8 @@
 #include "ffcl/common/Parallel.hpp"
 #include "ffcl/common/Utils.hpp"
 
+#include "ffcl/common/math/heuristics/Distances.hpp"
+
 #include "ffcl/search/buffer/Unsorted.hpp"
 
 #include "ffcl/datastruct/bounds/Ball.hpp"
@@ -510,26 +512,12 @@ template <typename Indexer>
 auto DBSCAN<Indexer>::squared_distance(const GridType&   grid,
                                        const std::size_t left_index,
                                        const std::size_t right_index) const -> DataType {
+    // The library's distance, unrolled for one to four features. It is the same one the balls, KMeans and
+    // the tree DBSCAN use, so the grid and the tree agree on what a neighbour is for every feature type.
     const auto left  = grid.features_of(left_index);
     const auto right = grid.features_of(right_index);
 
-    if (grid.dim() == 2) {
-        const auto dx = left[0] - right[0];
-        const auto dy = left[1] - right[1];
-        return dx * dx + dy * dy;
-    }
-    if (grid.dim() == 3) {
-        const auto dx = left[0] - right[0];
-        const auto dy = left[1] - right[1];
-        const auto dz = left[2] - right[2];
-        return dx * dx + dy * dy + dz * dz;
-    }
-    auto sum = DataType{0};
-    for (std::size_t feature_index = 0; feature_index < grid.dim(); ++feature_index) {
-        const auto difference = left[feature_index] - right[feature_index];
-        sum += difference * difference;
-    }
-    return sum;
+    return common::math::heuristics::squared_auto_distance(left, left + grid.dim(), right, right + grid.dim());
 }
 
 template <typename Indexer>

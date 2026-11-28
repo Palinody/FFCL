@@ -311,8 +311,8 @@ void KDTree<IndicesIterator, SamplesIterator>::tighten_bounds(NodePtr kdnode) {
         // The node's own segments are rewritten in place, so the box needs no storage of its own.
         for (std::size_t feature_index = 0; feature_index < n_features_; ++feature_index) {
             segments[feature_index] =
-                make_tight_segment<IndicesIteratorType, SamplesIteratorType, SegmentType>(kdnode->indices_range_.first,
-                                                                                          kdnode->indices_range_.second,
+                make_tight_segment<IndicesIteratorType, SamplesIteratorType, SegmentType>(kdnode->indices_range_.first(),
+                                                                                          kdnode->indices_range_.last(),
                                                                                           samples_range_first_,
                                                                                           samples_range_last_,
                                                                                           n_features_,
@@ -464,7 +464,7 @@ typename KDTree<IndicesIterator, SamplesIterator>::NodePtr KDTree<IndicesIterato
         {
             const auto* node_segments = append_node_segments(bound);
 
-            kdnode = &nodes_->emplace_back(std::make_pair(indices_range_first, indices_range_first),
+            kdnode = &nodes_->emplace_back(common::IteratorRange<IndicesIterator>{indices_range_first, indices_range_first},
                                            static_cast<std::ptrdiff_t>(feature_cut_index),
                                            feature_cut_value,
                                            NodeBoundType{node_segments, n_features_});
@@ -502,7 +502,7 @@ typename KDTree<IndicesIterator, SamplesIterator>::NodePtr KDTree<IndicesIterato
     } else {
         const auto* node_segments = append_node_segments(bound);
 
-        kdnode = &nodes_->emplace_back(std::make_pair(indices_range_first, indices_range_last),
+        kdnode = &nodes_->emplace_back(common::IteratorRange<IndicesIterator>{indices_range_first, indices_range_last},
                                        std::ptrdiff_t{-1},
                                        DataType{},
                                        NodeBoundType{node_segments, n_features_});
