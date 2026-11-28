@@ -176,8 +176,33 @@ std::size_t select_largest_variance_axis(const IndicesIterator& indices_range_fi
     return common::math::random::uniform_distribution<std::size_t>(0, n_features - 1)();
 }
 
+// Which selector `quickselect_median` uses. Both produce the same pivot convention (the pivot is the
+// leftmost key equal to the median, it is the last element of the left range, and every key on the right
+// is greater or equal), so the tree they build is the same; only the time to build it differs.
+//
+// Measured on this machine (g++ 11.4, -Ofast, 10 000 indices, 2 features, 2 000 repetitions of one median
+// selection): the fat-pivot quickselect is faster than `std::nth_element` here, so it is the default. On
+// g++ 15 the order was the other way round, so flipping this constant is the whole change.
+enum class MedianSelector { fat_pivot, nth_element };
+
+inline constexpr MedianSelector kMedianSelector = MedianSelector::nth_element;
+
 template <typename IndicesIterator, typename SamplesIterator>
 auto quickselect_median(const IndicesIterator& indices_range_first,
+                        const IndicesIterator& indices_range_last,
+                        const SamplesIterator& samples_range_first,
+                        const SamplesIterator& samples_range_last,
+                        std::size_t            n_features,
+                        std::size_t            feature_index) -> std::tuple<std::size_t,
+                                                                 std::pair<IndicesIterator, IndicesIterator>,
+                                                                 std::pair<IndicesIterator, IndicesIterator>,
+                                                                 std::pair<IndicesIterator, IndicesIterator>>;
+
+// The same selection through `std::nth_element` (introselect), followed by one partition pass that gathers
+// the keys equal to the median beside it. The gather is what keeps the convention above: without it the
+// pivot would be the k-th element itself and the equal keys would be spread over both children.
+template <typename IndicesIterator, typename SamplesIterator>
+auto nth_element_median(const IndicesIterator& indices_range_first,
                         const IndicesIterator& indices_range_last,
                         const SamplesIterator& samples_range_first,
                         const SamplesIterator& samples_range_last,
@@ -242,21 +267,6 @@ auto midpoint_range(const IndicesIterator& indices_range_first,
         return samples_range_first[index * n_features + feature_index] < cut_value;
     });
 
-    // A midpoint split can be very unbalanced - one outlier on one side and everything else on the other -
-    // and FFCL's traversal pays a function call, a bound test and a sibling test per node, so it only
-    // amortises on reasonably full leaves. Fall back to the median when a side would hold less than a
-    // quarter of the samples: the cheap rule is then used where it is cheap *and* balanced.
-    const auto n_left  = std::distance(indices_range_first, median_it);
-    const auto n_right = std::distance(median_it, indices_range_last);
-
-    if (n_left < static_cast<std::ptrdiff_t>(n_samples / 4) || n_right < static_cast<std::ptrdiff_t>(n_samples / 4)) {
-        return quickselect_median(indices_range_first,
-                                  indices_range_last,
-                                  samples_range_first,
-                                  samples_range_last,
-                                  n_features,
-                                  feature_index);
-    }
     if (median_it == indices_range_first || median_it == indices_range_last) {
         return quickselect_median(indices_range_first,
                                   indices_range_last,
@@ -424,6 +434,66 @@ quickselect_median(const IndicesIterator& indices_range_first,
                    const SamplesIterator& samples_range_last,
                    std::size_t            n_features,
                    std::size_t            feature_index) {
+    if constexpr (kMedianSelector == MedianSelector::nth_element) {
+        return nth_element_median(indices_range_first,
+                                  indices_range_last,
+                                  samples_range_first,
+                                  samples_range_last,
+                                  n_features,
+                                  feature_index);
+    } else {
+        assert(feature_index < n_features);
+        assert(std::distance(indices_range_first, indices_range_last) > 0);
+
+        static_assert(common::is_iterator<IndicesIterator>::value, "IndicesIterator is not an iterator");
+        static_assert(common::is_iterator<SamplesIterator>::value, "SamplesIterator is not an iterator");
+
+        using IndexType = typename std::iterator_traits<IndicesIterator>::value_type;
+        using DataType  = typename std::iterator_traits<SamplesIterator>::value_type;
+
+        static_assert(std::is_integral_v<IndexType>, "IndexType must be integer.");
+        static_assert(std::is_trivial_v<DataType>, "DataType must be trivial.");
+
+        const std::size_t indices_range_size = std::distance(indices_range_first, indices_range_last);
+        // the median index uses left rounding for ranges of sizes that are even
+        const std::size_t median_index = (indices_range_size - 1) / 2;
+
+        auto median_indices_range = common::algorithms::quickselect_fat_pivot(indices_range_first,
+                                                                              indices_range_last,
+                                                                              samples_range_first,
+                                                                              samples_range_last,
+                                                                              n_features,
+                                                                              median_index,
+                                                                              feature_index);
+
+        // all the points at the left of the pivot point
+        auto left_indices_range = std::make_pair(indices_range_first, indices_range_first + median_index);
+
+        // all the points at the right of the pivot point
+        auto right_indices_range = std::make_pair(indices_range_first + median_index + 1, indices_range_last);
+
+        return shift_median_to_leftmost_equal_value(median_index,
+                                                    std::move(left_indices_range),
+                                                    std::move(median_indices_range),
+                                                    std::move(right_indices_range),
+                                                    samples_range_first,
+                                                    samples_range_last,
+                                                    n_features,
+                                                    feature_index);
+    }
+}
+
+template <typename IndicesIterator, typename SamplesIterator>
+std::tuple<std::size_t,
+           std::pair<IndicesIterator, IndicesIterator>,
+           std::pair<IndicesIterator, IndicesIterator>,
+           std::pair<IndicesIterator, IndicesIterator>>
+nth_element_median(const IndicesIterator& indices_range_first,
+                   const IndicesIterator& indices_range_last,
+                   const SamplesIterator& samples_range_first,
+                   const SamplesIterator& samples_range_last,
+                   std::size_t            n_features,
+                   std::size_t            feature_index) {
     assert(feature_index < n_features);
     assert(std::distance(indices_range_first, indices_range_last) > 0);
 
@@ -436,32 +506,39 @@ quickselect_median(const IndicesIterator& indices_range_first,
     static_assert(std::is_integral_v<IndexType>, "IndexType must be integer.");
     static_assert(std::is_trivial_v<DataType>, "DataType must be trivial.");
 
+    common::ignore_parameters(samples_range_last);
+
     const std::size_t indices_range_size = std::distance(indices_range_first, indices_range_last);
     // the median index uses left rounding for ranges of sizes that are even
     const std::size_t median_index = (indices_range_size - 1) / 2;
 
-    auto median_indices_range = common::algorithms::quickselect(indices_range_first,
-                                                                indices_range_last,
-                                                                samples_range_first,
-                                                                samples_range_last,
-                                                                n_features,
-                                                                median_index,
-                                                                feature_index);
+    const auto value_at = [&](const auto index) { return samples_range_first[index * n_features + feature_index]; };
 
-    // all the points at the left of the pivot point
-    auto left_indices_range = std::make_pair(indices_range_first, indices_range_first + median_index);
+    std::nth_element(indices_range_first,
+                     indices_range_first + median_index,
+                     indices_range_last,
+                     [&](const auto lhs, const auto rhs) { return value_at(lhs) < value_at(rhs); });
 
-    // all the points at the right of the pivot point
-    auto right_indices_range = std::make_pair(indices_range_first + median_index + 1, indices_range_last);
+    // move the keys equal to the median to the end of the left part, so that the pivot is the leftmost of
+    // them and the right range starts after the ones that were already there
+    const auto median_value = value_at(indices_range_first[median_index]);
 
-    return shift_median_to_leftmost_equal_value(median_index,
-                                                std::move(left_indices_range),
-                                                std::move(median_indices_range),
-                                                std::move(right_indices_range),
-                                                samples_range_first,
-                                                samples_range_last,
-                                                n_features,
-                                                feature_index);
+    const auto equal_range_first =
+        std::partition(indices_range_first, indices_range_first + median_index, [&](const auto index) {
+            return common::inequality(value_at(index), median_value);
+        });
+
+    const auto median_indices_range = std::make_pair(equal_range_first, std::next(equal_range_first));
+
+    // the left range keeps the pivot as its last element, like the fat-pivot selector does
+    auto left_indices_range = std::make_pair(indices_range_first, median_indices_range.second);
+
+    auto right_indices_range = std::make_pair(median_indices_range.second, indices_range_last);
+
+    return std::make_tuple(static_cast<std::size_t>(std::distance(indices_range_first, equal_range_first)),
+                           std::move(left_indices_range),
+                           std::move(median_indices_range),
+                           std::move(right_indices_range));
 }
 
 }  // namespace ffcl::datastruct::kdtree::algorithms

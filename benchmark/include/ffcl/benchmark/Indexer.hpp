@@ -39,7 +39,7 @@ inline auto make_indexer(std::vector<std::size_t>& indices,
                        n_features,
                        OptionsType()
                            .bucket_size(bucket_size)
-                           .max_depth(static_cast<std::size_t>(std::log2(std::max<std::size_t>(2, indices.size()))) + 1)
+                           .max_depth(static_cast<std::size_t>(std::log2(std::max<std::size_t>(2, indices.size()))) * 4)
                            .axis_selection_policy(AxisSelectionPolicyType{})
                            .splitting_rule_policy(SplittingRulePolicyType{}));
 }

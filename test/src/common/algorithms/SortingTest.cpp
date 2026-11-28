@@ -95,14 +95,13 @@ TYPED_TEST(SortingTestFixture, PartitionAroundNTHRangeTest) {
                 for (std::size_t feature_index = 0; feature_index < features; ++feature_index) {
                     // check on all the possible pivot indices
                     for (std::size_t pivot_index = 0; pivot_index < samples; ++pivot_index) {
-                        const auto new_pivot_index =
-                            ffcl::common::algorithms::partition_around_pivot_index(data_indices.begin(),
-                                                                                   data_indices.end(),
-                                                                                   data.begin(),
-                                                                                   data.end(),
-                                                                                   features,
-                                                                                   pivot_index,
-                                                                                   feature_index);
+                        const auto new_pivot_index = ffcl::common::algorithms::partition_fat_pivot(data_indices.begin(),
+                                                                                                   data_indices.end(),
+                                                                                                   data.begin(),
+                                                                                                   data.end(),
+                                                                                                   features,
+                                                                                                   pivot_index,
+                                                                                                   feature_index);
 
                         // the values before the pivot according to the feature_index dimension should be less
                         // the values after the pivot according to the feature_index dimension should be greater or
@@ -165,13 +164,13 @@ TYPED_TEST(SortingTestFixture, QuickselectRangeTest) {
                                                                                       features);
 
                         const auto [kth_smallest_index_begin, kth_smallest_index_end] =
-                            ffcl::common::algorithms::quickselect(data_indices.begin(),
-                                                                  data_indices.end(),
-                                                                  shuffled_ascending_elements_array.begin(),
-                                                                  shuffled_ascending_elements_array.end(),
-                                                                  features,
-                                                                  kth_smallest_index,
-                                                                  feature_index);
+                            ffcl::common::algorithms::quickselect_fat_pivot(data_indices.begin(),
+                                                                            data_indices.end(),
+                                                                            shuffled_ascending_elements_array.begin(),
+                                                                            shuffled_ascending_elements_array.end(),
+                                                                            features,
+                                                                            kth_smallest_index,
+                                                                            feature_index);
 
                         // the range returned from quickselect should be the same as in the sorted dataset at index
                         // kth_smallest_index

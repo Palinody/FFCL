@@ -8,6 +8,18 @@
 #include <memory>
 #include <vector>
 
+// The selectors below are a *fat-pivot* quickselect: a Hoare two-pointer partition with a median-of-three
+// pivot, where the keys equal to the pivot are gathered into one contiguous run beside it and the pivot
+// position is followed through the swaps (Bentley & McIlroy, "Engineering a Sort Function", 1993).
+//
+// Why not `std::nth_element`: the standard library's introselect is two-way, so on duplicate-heavy data it
+// leaves all the equal keys on one side of the pivot and the recursion keeps walking through them. The
+// three-way partition here moves them out of the recursion in one pass.
+//
+// Which one is faster depends on the toolchain, so both stay reachable and `kdtree::algorithms::
+// kMedianSelector` is the single place that picks. Measured on this machine (g++ 11.4, -Ofast, 10 000
+// indices, 2 features, 2 000 repetitions of one median selection): see the commit message.
+
 namespace ffcl::common::algorithms {
 
 template <typename IndicesIterator, typename SamplesIterator>
@@ -45,13 +57,13 @@ std::size_t median_index_of_three(const IndicesIterator& indices_range_first,
 }
 
 template <typename IndicesIterator, typename SamplesIterator>
-std::size_t partition_around_pivot_index(const IndicesIterator& indices_range_first,
-                                         const IndicesIterator& indices_range_last,
-                                         const SamplesIterator& samples_range_first,
-                                         const SamplesIterator& samples_range_last,
-                                         std::size_t            n_features,
-                                         std::size_t            pivot_index,
-                                         std::size_t            feature_index) {
+std::size_t partition_fat_pivot(const IndicesIterator& indices_range_first,
+                                const IndicesIterator& indices_range_last,
+                                const SamplesIterator& samples_range_first,
+                                const SamplesIterator& samples_range_last,
+                                std::size_t            n_features,
+                                std::size_t            pivot_index,
+                                std::size_t            feature_index) {
     static_assert(std::is_integral_v<typename IndicesIterator::value_type>, "Index input should be integral.");
 
     ignore_parameters(samples_range_last);
@@ -150,14 +162,17 @@ std::size_t partition_around_pivot_index(const IndicesIterator& indices_range_fi
     return pivot_index;
 }
 
+// Partially orders the range so that the element at `kth_smallest` is the one that belongs there in
+// sorted order, and returns the range of the pivot element: one past the last key equal to it on the
+// left and the first key greater than it on the right.
 template <typename IndicesIterator, typename SamplesIterator>
-auto quickselect(const IndicesIterator& indices_range_first,
-                 const IndicesIterator& indices_range_last,
-                 const SamplesIterator& samples_range_first,
-                 const SamplesIterator& samples_range_last,
-                 std::size_t            n_features,
-                 std::size_t            kth_smallest,
-                 std::size_t            feature_index) {
+auto quickselect_fat_pivot(const IndicesIterator& indices_range_first,
+                           const IndicesIterator& indices_range_last,
+                           const SamplesIterator& samples_range_first,
+                           const SamplesIterator& samples_range_last,
+                           std::size_t            n_features,
+                           std::size_t            kth_smallest,
+                           std::size_t            feature_index) {
     std::size_t left_index  = 0;
     std::size_t right_index = std::distance(indices_range_first, indices_range_last) - 1;
 
@@ -174,13 +189,13 @@ auto quickselect(const IndicesIterator& indices_range_first,
 
         // partition the range around the pivot, which has moved to its sorted index. The pivot index is relative to the
         // left_index, so to get its absolute index, we need to shift it by the same amount
-        pivot_index = left_index + partition_around_pivot_index(indices_range_first + left_index,
-                                                                indices_range_first + right_index + 1,
-                                                                samples_range_first,
-                                                                samples_range_last,
-                                                                n_features,
-                                                                pivot_index,
-                                                                feature_index);
+        pivot_index = left_index + partition_fat_pivot(indices_range_first + left_index,
+                                                       indices_range_first + right_index + 1,
+                                                       samples_range_first,
+                                                       samples_range_last,
+                                                       n_features,
+                                                       pivot_index,
+                                                       feature_index);
 
         if (kth_smallest == pivot_index) {
             return std::make_pair(indices_range_first + pivot_index, indices_range_first + pivot_index + 1);
@@ -209,13 +224,13 @@ std::size_t quicksort(const IndicesIterator& indices_range_first,
         return initial_pivot_index;
     }
     // partial sort ranges around new pivot index
-    const std::size_t new_pivot_index = partition_around_pivot_index(indices_range_first,
-                                                                     indices_range_last,
-                                                                     samples_range_first,
-                                                                     samples_range_last,
-                                                                     n_features,
-                                                                     initial_pivot_index,
-                                                                     feature_index);
+    const std::size_t new_pivot_index = partition_fat_pivot(indices_range_first,
+                                                            indices_range_last,
+                                                            samples_range_first,
+                                                            samples_range_last,
+                                                            n_features,
+                                                            initial_pivot_index,
+                                                            feature_index);
 
     // compute the median of the subranges
 
