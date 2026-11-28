@@ -131,6 +131,7 @@ set(HEADER_FILES
     include/ffcl/datastruct/graph/spanning_tree/MSTBuilder.hpp
     include/ffcl/datastruct/graph/spanning_tree/MinimumSpanningTree.hpp
     include/ffcl/datastruct/graph/spanning_tree/CoreDistances.hpp
+    include/ffcl/datastruct/graph/spanning_tree/ComponentShortestEdges.hpp
 
     include/ffcl/datastruct/bounds/AABB.hpp
     include/ffcl/datastruct/bounds/AABBWithCentroid.hpp
@@ -227,6 +228,7 @@ if(MODE STREQUAL "gtest")
         test/src/datastruct/tree/single_linkage_cluster_tree/SingleLinkageClusterTreeTest.cpp
         test/src/datastruct/tree/condensed_cluster_tree/CondensedClusterTreeTest.cpp
         test/src/datastruct/graph/spanning_tree/BoruvkasAlgorithmTest.cpp
+        test/src/datastruct/graph/spanning_tree/ComponentShortestEdgesTest.cpp
 
         test/src/search/SearchTest.cpp
         test/src/search/buffer/UnsortedTest.cpp
@@ -268,6 +270,7 @@ if(MODE STREQUAL "gtest")
     )
     set_tests_properties(
         SingleLinkageClusterTreeTest CondensedClusterTreeTest BoruvkasAlgorithmTest
+        ComponentShortestEdgesTest
         PROPERTIES LABELS "datastruct"
     )
     set_tests_properties(
