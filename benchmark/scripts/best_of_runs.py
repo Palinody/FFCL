@@ -34,6 +34,9 @@ def main():
     best = {}
     order = []
     for row in read_rows(args.inputs):
+        # the reference binaries write a {"info": ...} header line into the same file
+        if "library" not in row:
+            continue
         key = (row["library"], row["algorithm"], row["stage"], row["dataset"])
         if key not in best:
             order.append(key)

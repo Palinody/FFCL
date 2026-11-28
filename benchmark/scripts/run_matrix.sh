@@ -58,8 +58,10 @@ for dim in ${FFCL_MATRIX_DIMS:-2 3 4}; do
                     spin
 
                     # OpenMP reads OMP_NUM_THREADS, and the Boruvka step only goes parallel when the
-                    # option is set, so both have to follow the row being measured.
-                    OMP_NUM_THREADS="$threads" FFCL_THREADS="$threads" \
+                    # option is set, so both have to follow the row being measured. OMP_PROC_BIND keeps
+                    # the OpenMP threads on the CPUs taskset picked: left to float they migrate, the
+                    # spin-wait barrier then costs milliseconds and short parallel regions never win.
+                    OMP_NUM_THREADS="$threads" OMP_PROC_BIND=true OMP_PLACES=cores FFCL_THREADS="$threads" \
                         FFCL_DATASETS_DIR="$inputs" FFCL_RESULTS_DIR="$tmpdir" FFCL_LEAF_SIZE="$leaf" \
                         taskset -c "$(ffcl_cpus "$threads")" "$BUILD/ffcl_benchmark" "$workload" \
                         >/dev/null 2>&1

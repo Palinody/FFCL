@@ -56,7 +56,7 @@ run_one() {
     [ -x "$binary" ] || { echo "missing $binary" >&2; return 1; }
 
     spin
-    OMP_NUM_THREADS="$threads" PARLAY_NUM_THREADS="$threads" \
+    OMP_NUM_THREADS="$threads" OMP_PROC_BIND=true OMP_PLACES=cores PARLAY_NUM_THREADS="$threads" \
         taskset -c "$(ffcl_cpus "$threads")" "$binary" \
         --datasets "$inputs" --library "$lib" --workload "$workload" --threads "$threads" \
         >> "$out" 2>> "$OUT/stderr.log"

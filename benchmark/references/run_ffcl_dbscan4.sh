@@ -46,7 +46,7 @@ for dim in ${FFCL_MATRIX_DIMS:-2 3 4}; do
 
         for run_index in $(seq 1 "$runs"); do
             spin
-            OMP_NUM_THREADS="$threads" FFCL_THREADS="$threads" \
+            OMP_NUM_THREADS="$threads" OMP_PROC_BIND=true OMP_PLACES=cores FFCL_THREADS="$threads" \
                 FFCL_DATASETS_DIR="$inputs" FFCL_RESULTS_DIR="$tmpdir" FFCL_LEAF_SIZE="$LEAF" \
                 FFCL_DBSCAN_MIN_SAMPLES="$MIN_SAMPLES" \
                 taskset -c "$(ffcl_cpus "$threads")" "$BUILD/ffcl_benchmark" dbscan >/dev/null 2>&1
