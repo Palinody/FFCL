@@ -7,6 +7,8 @@
 #include "ffcl/datastruct/grid/CellStencil.hpp"
 #include "ffcl/datastruct/grid/SparseGrid.hpp"
 
+#include "base_fixtures/ClusteringFixtures.hpp"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -19,22 +21,9 @@ using GridType    = datastruct::grid::SparseGrid<std::vector<float>::iterator, f
 using StencilType = datastruct::grid::CellStencil;
 using AdjacencyType = datastruct::grid::CellAdjacency<GridType>;
 
-// Uniform random samples in a box of `extent` per axis. The engine, seed and range are fixed, so the
-// same call always produces the same data.
-inline auto uniform_samples(std::size_t n_samples, std::size_t n_features, float extent) -> std::vector<float> {
-    auto        data  = std::vector<float>(n_samples * n_features);
-    std::size_t state = 987654321;
-
-    auto next_random = [&state]() {
-        state = state * 1103515245 + 12345;
-        return static_cast<float>((state / 65536) % 1000) / 1000.0F;
-    };
-
-    for (auto& value : data) {
-        value = extent * next_random();
-    }
-    return data;
-}
+// The shared deterministic generator, re-exported so the grid tests read the same as the others.
+using ffcl::fixtures::reference_squared_euclidean_distance;
+using ffcl::fixtures::uniform_samples;
 
 // The integer coordinate of an occupied cell on every axis, in the padded grid, i.e. in
 // [0, cells(axis) + 2 * reach).

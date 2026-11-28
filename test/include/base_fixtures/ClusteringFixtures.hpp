@@ -8,6 +8,7 @@
 
 #include "ffcl/datastruct/graph/spanning_tree/MinimumSpanningTree.hpp"
 #include "ffcl/datastruct/tree/kdtree/KDTree.hpp"
+#include "ffcl/dbscan/DBSCAN.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -96,6 +97,61 @@ auto make_kdtree(std::vector<DataType>&    data,
             .max_depth(static_cast<std::size_t>(std::log2(n_samples)) + 1)
             .axis_selection_policy(AxisSelectionPolicyType{})
             .splitting_rule_policy(SplittingRulePolicyType{}));
+}
+
+// Uniform random samples in [lower, upper) on every feature, from a fixed engine and seed, so the same
+// call always produces the same data. Several tests used to carry their own copy of this generator.
+inline auto uniform_samples(std::size_t n_samples,
+                            std::size_t n_features,
+                            float       lower = 0.0F,
+                            float       upper = 1.0F,
+                            std::size_t seed  = 987654321) -> std::vector<float> {
+    auto        data  = std::vector<float>(n_samples * n_features);
+    std::size_t state = seed;
+
+    auto next_random = [&state]() {
+        state = state * 1103515245 + 12345;
+        return static_cast<float>((state / 65536) % 1000) / 1000.0F;
+    };
+
+    for (auto& value : data) {
+        value = lower + (upper - lower) * next_random();
+    }
+    return data;
+}
+
+// The squared Euclidean distance between two samples of a flat array, written without the library on
+// purpose: it is the oracle the library's own distances are checked against.
+inline auto reference_squared_euclidean_distance(const float*    left,
+                                                 const float*    right,
+                                                 std::size_t     n_features) -> float {
+    auto squared_distance = 0.0F;
+
+    for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
+        const auto difference = left[feature_index] - right[feature_index];
+        squared_distance += difference * difference;
+    }
+    return squared_distance;
+}
+
+inline auto reference_euclidean_distance(const float* left, const float* right, std::size_t n_features) -> float {
+    return std::sqrt(reference_squared_euclidean_distance(left, right, n_features));
+}
+
+// Build the tree over `data`, set the options and predict, in one call. Seven DBSCAN tests used to spell
+// this out by hand.
+template <typename DataType = float>
+auto run_dbscan(std::vector<DataType>& data,
+                std::size_t            n_features,
+                DataType               radius,
+                std::size_t            min_samples) -> std::vector<std::size_t> {
+    auto indices = make_indices(data.size() / n_features);
+    auto indexer = make_kdtree(data, indices, n_features);
+
+    auto dbscan = DBSCAN<decltype(indexer)>();
+    dbscan.set_options(typename DBSCAN<decltype(indexer)>::Options().radius(radius).min_samples(min_samples));
+
+    return dbscan.predict(std::move(indexer));
 }
 
 // Number of distinct non-noise labels. `noise_label` is excluded from the count.

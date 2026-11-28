@@ -30,7 +30,7 @@ auto make_stencil(const GridType& grid) -> StencilType {
 // Every strategy has to reproduce the brute-force adjacency, in one, two and three dimensions.
 TEST(CellAdjacencyTest, EveryStrategyMatchesTheBruteForceAdjacency) {
     for (const auto n_features : {std::size_t{1}, std::size_t{2}, std::size_t{3}}) {
-        auto       data      = Fixture::uniform_samples(/*n_samples=*/400, n_features, /*extent=*/20.0F);
+        auto       data      = Fixture::uniform_samples(/*n_samples=*/400, n_features, 0.0F, /*extent=*/20.0F);
         const auto n_samples = data.size() / n_features;
 
         auto grid = GridType{};
@@ -65,7 +65,7 @@ TEST(CellAdjacencyTest, EveryStrategyMatchesTheBruteForceAdjacency) {
 // The automatic choice has to land on the strategy the grid size calls for.
 TEST(CellAdjacencyTest, AutomaticChoiceFollowsTheGridSize) {
     // a small 2-D grid: the table over every cell
-    auto small_data = Fixture::uniform_samples(/*n_samples=*/300, /*n_features=*/2, /*extent=*/20.0F);
+    auto small_data = Fixture::uniform_samples(/*n_samples=*/300, /*n_features=*/2, 0.0F, /*extent=*/20.0F);
     auto small_grid = GridType{};
     ASSERT_TRUE(small_grid.build(small_data.begin(), 300, 2, /*radius=*/0.8F));
     ASSERT_LE(small_grid.table_cells(), AdjacencyType::kMaxTableCellCount);
@@ -76,7 +76,7 @@ TEST(CellAdjacencyTest, AutomaticChoiceFollowsTheGridSize) {
     EXPECT_EQ(small_adjacency.strategy(), AdjacencyType::Strategy::table);
 
     // a large 3-D grid: too many cells for the table, few enough rows for the row table
-    auto large_data = Fixture::uniform_samples(/*n_samples=*/2000, /*n_features=*/3, /*extent=*/60.0F);
+    auto large_data = Fixture::uniform_samples(/*n_samples=*/2000, /*n_features=*/3, 0.0F, /*extent=*/60.0F);
     auto large_grid = GridType{};
     ASSERT_TRUE(large_grid.build(large_data.begin(), 2000, 3, /*radius=*/0.5F));
     ASSERT_GT(large_grid.table_cells(), AdjacencyType::kMaxTableCellCount);
@@ -117,7 +117,7 @@ TEST(CellAdjacencyTest, CursorWalkStopsAtTheEndOfARow) {
 // The parallel build in chunks must produce the same lists as the sequential one.
 TEST(CellAdjacencyTest, ParallelBuildMatchesTheSequentialOne) {
     const auto n_features = std::size_t{3};
-    auto       data       = Fixture::uniform_samples(/*n_samples=*/4000, n_features, /*extent=*/60.0F);
+    auto       data       = Fixture::uniform_samples(/*n_samples=*/4000, n_features, 0.0F, /*extent=*/60.0F);
     const auto n_samples  = data.size() / n_features;
 
     auto grid = GridType{};
@@ -160,7 +160,7 @@ TEST(CellAdjacencyTest, ParallelBuildMatchesTheSequentialOne) {
 // The neighbour lists are symmetric: if `other` is a neighbour of `cell`, `cell` is a neighbour of
 // `other`.
 TEST(CellAdjacencyTest, NeighbourListsAreSymmetric) {
-    auto       data      = Fixture::uniform_samples(/*n_samples=*/500, /*n_features=*/2, /*extent=*/20.0F);
+    auto       data      = Fixture::uniform_samples(/*n_samples=*/500, /*n_features=*/2, 0.0F, /*extent=*/20.0F);
     const auto n_samples = data.size() / 2;
 
     auto grid = GridType{};

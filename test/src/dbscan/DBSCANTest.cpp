@@ -26,13 +26,7 @@ TEST(DBSCANTest, SeparatesTwoWellSeparatedSquares) {
     auto&      data       = Fixture::two_blobs();
     const auto n_features = std::size_t{2};
 
-    auto indices = Fixture::make_indices(data.size() / n_features);
-    auto indexer = Fixture::make_kdtree(data, indices, n_features);
-
-    auto dbscan = ffcl::DBSCAN<decltype(indexer)>();
-    dbscan.set_options(ffcl::DBSCAN<decltype(indexer)>::Options().radius(2.0f).min_samples(3));
-
-    const auto predictions = dbscan.predict(std::move(indexer));
+    const auto predictions = Fixture::run_dbscan(data, n_features, 2.0f, 3);
 
     ASSERT_EQ(predictions.size(), 8u);
 
@@ -61,13 +55,7 @@ TEST(DBSCANTest, IsolatedPointsAreNoise) {
     constexpr std::size_t kLeftOutlier  = 8;
     constexpr std::size_t kRightOutlier = 9;
 
-    auto indices = Fixture::make_indices(data.size() / n_features);
-    auto indexer = Fixture::make_kdtree(data, indices, n_features);
-
-    auto dbscan = ffcl::DBSCAN<decltype(indexer)>();
-    dbscan.set_options(ffcl::DBSCAN<decltype(indexer)>::Options().radius(2.0f).min_samples(3));
-
-    const auto predictions = dbscan.predict(std::move(indexer));
+    const auto predictions = Fixture::run_dbscan(data, n_features, 2.0f, 3);
 
     ASSERT_EQ(predictions.size(), 10u);
 
@@ -86,13 +74,7 @@ TEST(DBSCANTest, LargeRadiusMergesEverything) {
     auto&      data       = Fixture::two_blobs();
     const auto n_features = std::size_t{2};
 
-    auto indices = Fixture::make_indices(data.size() / n_features);
-    auto indexer = Fixture::make_kdtree(data, indices, n_features);
-
-    auto dbscan = ffcl::DBSCAN<decltype(indexer)>();
-    dbscan.set_options(ffcl::DBSCAN<decltype(indexer)>::Options().radius(20.0f).min_samples(2));
-
-    const auto predictions = dbscan.predict(std::move(indexer));
+    const auto predictions = Fixture::run_dbscan(data, n_features, 20.0f, 2);
 
     EXPECT_EQ(Fixture::count_clusters(predictions, std::size_t{0}), 1u);
 }
@@ -103,13 +85,7 @@ TEST(DBSCANTest, TinyRadiusLabelsEverythingAsNoise) {
     auto&      data       = Fixture::two_blobs();
     const auto n_features = std::size_t{2};
 
-    auto indices = Fixture::make_indices(data.size() / n_features);
-    auto indexer = Fixture::make_kdtree(data, indices, n_features);
-
-    auto dbscan = ffcl::DBSCAN<decltype(indexer)>();
-    dbscan.set_options(ffcl::DBSCAN<decltype(indexer)>::Options().radius(0.01f).min_samples(2));
-
-    const auto predictions = dbscan.predict(std::move(indexer));
+    const auto predictions = Fixture::run_dbscan(data, n_features, 0.01f, 2);
 
     EXPECT_EQ(Fixture::count_clusters(predictions, std::size_t{0}), 0u);
     EXPECT_EQ(std::count(predictions.begin(), predictions.end(), std::size_t{0}), predictions.size());
@@ -127,12 +103,9 @@ auto reference_dbscan(const std::vector<dType>& data, std::size_t n_features, dT
     auto neighbours_of = [&](std::size_t sample_index) {
         auto neighbours = std::vector<std::size_t>{};
         for (std::size_t other_index = 0; other_index < n_samples; ++other_index) {
-            auto squared_distance = dType{0};
-            for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
-                const auto difference =
-                    data[sample_index * n_features + feature_index] - data[other_index * n_features + feature_index];
-                squared_distance += difference * difference;
-            }
+            const auto squared_distance = Fixture::reference_squared_euclidean_distance(
+                data.data() + sample_index * n_features, data.data() + other_index * n_features, n_features);
+
             if (squared_distance < radius * radius) {
                 neighbours.push_back(other_index);
             }
@@ -204,13 +177,7 @@ TEST(DBSCANTest, MatchesReferenceOnAGridWithWidelySpreadPoints) {
 
     const auto expected = reference_dbscan(data, n_features, radius, 5);
 
-    auto indices = Fixture::make_indices(data.size() / n_features);
-    auto indexer = Fixture::make_kdtree(data, indices, n_features);
-
-    auto dbscan = ffcl::DBSCAN<decltype(indexer)>();
-    dbscan.set_options(ffcl::DBSCAN<decltype(indexer)>::Options().radius(radius).min_samples(5));
-
-    const auto predictions = dbscan.predict(std::move(indexer));
+    const auto predictions = Fixture::run_dbscan(data, n_features, radius, 5);
 
     ASSERT_EQ(predictions.size(), expected.size());
     for (std::size_t sample_index = 0; sample_index < predictions.size(); ++sample_index) {
@@ -231,13 +198,7 @@ TEST(DBSCANTest, MatchesReferenceWithARadiusSpanningEveryPoint) {
 
     const auto expected = reference_dbscan(data, n_features, radius, 3);
 
-    auto indices = Fixture::make_indices(data.size() / n_features);
-    auto indexer = Fixture::make_kdtree(data, indices, n_features);
-
-    auto dbscan = ffcl::DBSCAN<decltype(indexer)>();
-    dbscan.set_options(ffcl::DBSCAN<decltype(indexer)>::Options().radius(radius).min_samples(3));
-
-    const auto predictions = dbscan.predict(std::move(indexer));
+    const auto predictions = Fixture::run_dbscan(data, n_features, radius, 3);
 
     ASSERT_EQ(predictions.size(), expected.size());
     EXPECT_TRUE(Fixture::same_partition(predictions, expected));
@@ -285,13 +246,7 @@ TEST(DBSCANTest, BorderPointsVisitedBeforeTheirClusterAreNotLost) {
 
     const auto expected = reference_dbscan(data, n_features, radius, min_samples);
 
-    auto indices = Fixture::make_indices(data.size() / n_features);
-    auto indexer = Fixture::make_kdtree(data, indices, n_features);
-
-    auto dbscan = ffcl::DBSCAN<decltype(indexer)>();
-    dbscan.set_options(ffcl::DBSCAN<decltype(indexer)>::Options().radius(radius).min_samples(min_samples));
-
-    const auto predictions = dbscan.predict(std::move(indexer));
+    const auto predictions = Fixture::run_dbscan(data, n_features, radius, min_samples);
 
     ASSERT_EQ(predictions.size(), expected.size());
     EXPECT_NE(predictions[0], 0u) << "the border point belongs to the block's cluster";
@@ -415,17 +370,6 @@ auto gapped_grid_4d(std::size_t n_side) -> std::vector<dType> {
     return data;
 }
 
-auto run_dbscan(std::vector<dType>& data, std::size_t n_features, dType radius, std::size_t min_samples)
-    -> std::vector<std::size_t> {
-    auto indices = Fixture::make_indices(data.size() / n_features);
-    auto indexer = Fixture::make_kdtree(data, indices, n_features);
-
-    auto dbscan = ffcl::DBSCAN<decltype(indexer)>();
-    dbscan.set_options(ffcl::DBSCAN<decltype(indexer)>::Options().radius(radius).min_samples(min_samples));
-
-    return dbscan.predict(std::move(indexer));
-}
-
 // The grid path is used up to three features; one and three dimensions must agree with the reference
 // just like two do.
 TEST(DBSCANTest, MatchesReferenceInOneDimension) {
@@ -433,7 +377,7 @@ TEST(DBSCANTest, MatchesReferenceInOneDimension) {
 
     for (const auto min_samples : {std::size_t{1}, std::size_t{2}, std::size_t{4}}) {
         const auto expected = reference_dbscan(data, 1, 0.5F, min_samples);
-        const auto actual   = run_dbscan(data, 1, 0.5F, min_samples);
+        const auto actual   = Fixture::run_dbscan(data, 1, 0.5F, min_samples);
 
         ASSERT_EQ(actual.size(), expected.size());
         EXPECT_EQ(actual, expected) << "min_samples " << min_samples;
@@ -447,7 +391,7 @@ TEST(DBSCANTest, MatchesReferenceInThreeDimensions) {
 
     for (const auto min_samples : {std::size_t{2}, std::size_t{4}, std::size_t{7}}) {
         const auto expected = reference_dbscan(data, n_features, radius, min_samples);
-        const auto actual   = run_dbscan(data, n_features, radius, min_samples);
+        const auto actual   = Fixture::run_dbscan(data, n_features, radius, min_samples);
 
         ASSERT_EQ(actual.size(), expected.size());
         for (std::size_t sample_index = 0; sample_index < actual.size(); ++sample_index) {
@@ -474,11 +418,11 @@ TEST(DBSCANTest, TreePhasesMatchTheSequentialFrontierInFourDimensions) {
         const auto previous_threads = omp_get_max_threads();
         omp_set_num_threads(1);
 #endif
-        const auto frontier_labels = run_dbscan(data, n_features, radius, min_samples);
+        const auto frontier_labels = Fixture::run_dbscan(data, n_features, radius, min_samples);
 #if defined(_OPENMP) && THREADS_ENABLED == true
         omp_set_num_threads(4);
 #endif
-        const auto phase_labels = run_dbscan(data, n_features, radius, min_samples);
+        const auto phase_labels = Fixture::run_dbscan(data, n_features, radius, min_samples);
 #if defined(_OPENMP) && THREADS_ENABLED == true
         omp_set_num_threads(previous_threads);
 #endif
@@ -497,7 +441,7 @@ TEST(DBSCANTest, DenseSingleCellIsOneCluster) {
     }
 
     const auto expected = reference_dbscan(data, 2, 1.0F, 5);
-    const auto actual   = run_dbscan(data, 2, 1.0F, 5);
+    const auto actual   = Fixture::run_dbscan(data, 2, 1.0F, 5);
 
     ASSERT_EQ(actual.size(), expected.size());
     EXPECT_EQ(Fixture::count_clusters(actual, std::size_t{0}), 1u);
@@ -528,7 +472,7 @@ TEST(DBSCANTest, BorderPointBetweenTwoClustersJoinsTheEarlierOne) {
     }
 
     const auto expected = reference_dbscan(data, n_features, radius, min_samples);
-    const auto actual   = run_dbscan(data, n_features, radius, min_samples);
+    const auto actual   = Fixture::run_dbscan(data, n_features, radius, min_samples);
 
     ASSERT_EQ(actual.size(), expected.size());
     EXPECT_NE(actual[11], 0u) << "the bridge point is a border point, not noise";
@@ -551,7 +495,7 @@ TEST(DBSCANTest, MatchesReferenceInAThreeDimensionalBoxUsingTheRowTable) {
     auto       data        = boxed_clusters(n_features, /*extent=*/40.0F, /*spacing=*/0.7F, 24, 8, 30);
 
     const auto expected = reference_dbscan(data, n_features, radius, min_samples);
-    const auto actual   = run_dbscan(data, n_features, radius, min_samples);
+    const auto actual   = Fixture::run_dbscan(data, n_features, radius, min_samples);
 
     ASSERT_EQ(actual.size(), expected.size());
     for (std::size_t sample_index = 0; sample_index < actual.size(); ++sample_index) {
@@ -573,7 +517,7 @@ TEST(DBSCANTest, MatchesReferenceInAVeryWideThreeDimensionalBox) {
     auto       data        = boxed_clusters(n_features, /*extent=*/200.0F, /*spacing=*/0.35F, 30, 8, 40);
 
     const auto expected = reference_dbscan(data, n_features, radius, min_samples);
-    const auto actual   = run_dbscan(data, n_features, radius, min_samples);
+    const auto actual   = Fixture::run_dbscan(data, n_features, radius, min_samples);
 
     ASSERT_EQ(actual.size(), expected.size());
     for (std::size_t sample_index = 0; sample_index < actual.size(); ++sample_index) {
@@ -595,7 +539,7 @@ TEST(DBSCANTest, MatchesReferenceInAVeryWideTwoDimensionalBox) {
     auto       data        = boxed_clusters(n_features, /*extent=*/200.0F, /*spacing=*/0.35F, 30, 8, 40);
 
     const auto expected = reference_dbscan(data, n_features, radius, min_samples);
-    const auto actual   = run_dbscan(data, n_features, radius, min_samples);
+    const auto actual   = Fixture::run_dbscan(data, n_features, radius, min_samples);
 
     ASSERT_EQ(actual.size(), expected.size());
     for (std::size_t sample_index = 0; sample_index < actual.size(); ++sample_index) {
@@ -618,7 +562,7 @@ TEST(DBSCANTest, MatchesReferenceWithADenseThresholdInAThreeDimensionalBox) {
     auto       data        = boxed_clusters(n_features, /*extent=*/40.0F, /*spacing=*/0.05F, 40, 20, 40);
 
     const auto expected = reference_dbscan(data, n_features, radius, min_samples);
-    const auto actual   = run_dbscan(data, n_features, radius, min_samples);
+    const auto actual   = Fixture::run_dbscan(data, n_features, radius, min_samples);
 
     ASSERT_EQ(actual.size(), expected.size());
     for (std::size_t sample_index = 0; sample_index < actual.size(); ++sample_index) {
@@ -638,7 +582,7 @@ TEST(DBSCANTest, MatchesReferenceAcrossRadiiAndMinSamples) {
     for (const auto radius : {0.6F, 1.05F, 1.6F}) {
         for (const auto min_samples : {std::size_t{1}, std::size_t{3}, std::size_t{8}}) {
             const auto expected = reference_dbscan(data, n_features, radius, min_samples);
-            const auto actual   = run_dbscan(data, n_features, radius, min_samples);
+            const auto actual   = Fixture::run_dbscan(data, n_features, radius, min_samples);
 
             ASSERT_EQ(actual.size(), expected.size());
             for (std::size_t sample_index = 0; sample_index < actual.size(); ++sample_index) {

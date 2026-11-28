@@ -19,7 +19,7 @@ using GridType = Fixture::GridType;
 // by key, and the samples of a cell stay contiguous and in index order.
 TEST(SparseGridTest, BucketsEverySampleIntoTheCellItsCoordinatesGive) {
     for (const auto n_features : {std::size_t{1}, std::size_t{2}, std::size_t{3}}) {
-        auto       data  = Fixture::uniform_samples(/*n_samples=*/500, n_features, /*extent=*/20.0F);
+        auto       data  = Fixture::uniform_samples(/*n_samples=*/500, n_features, 0.0F, /*extent=*/20.0F);
         const auto n_samples = data.size() / n_features;
 
         auto grid = GridType{};
@@ -57,7 +57,7 @@ TEST(SparseGridTest, BucketsEverySampleIntoTheCellItsCoordinatesGive) {
 TEST(SparseGridTest, SortBucketingMatchesAStableSortByKey) {
     const auto n_features = std::size_t{2};
     // a wide box with a small radius, so the padded grid is far too large for the counting pass
-    auto       data      = Fixture::uniform_samples(/*n_samples=*/2000, n_features, /*extent=*/400.0F);
+    auto       data      = Fixture::uniform_samples(/*n_samples=*/2000, n_features, 0.0F, /*extent=*/400.0F);
     const auto n_samples = data.size() / n_features;
 
     auto grid = GridType{};
@@ -91,7 +91,7 @@ TEST(SparseGridTest, SortBucketingMatchesAStableSortByKey) {
 // A grid of one row per sample in one dimension, so the row and cursor strategies are exercised with
 // the smallest possible row space.
 TEST(SparseGridTest, OneDimensionalGridHasOneCellPerOccupiedSlot) {
-    auto       data      = Fixture::uniform_samples(/*n_samples=*/300, /*n_features=*/1, /*extent=*/20.0F);
+    auto       data      = Fixture::uniform_samples(/*n_samples=*/300, /*n_features=*/1, 0.0F, /*extent=*/20.0F);
     const auto n_samples = data.size();
 
     auto grid = GridType{};
@@ -111,7 +111,7 @@ TEST(SparseGridTest, OneDimensionalGridHasOneCellPerOccupiedSlot) {
 // A radius of zero, no features and more than three features are all refused, which is what makes the
 // caller fall back to the tree.
 TEST(SparseGridTest, RefusesTheGridsItCannotBuild) {
-    auto data = Fixture::uniform_samples(/*n_samples=*/10, /*n_features=*/4, /*extent=*/1.0F);
+    auto data = Fixture::uniform_samples(/*n_samples=*/10, /*n_features=*/4, 0.0F, /*extent=*/1.0F);
 
     auto grid = GridType{};
     EXPECT_FALSE(grid.build(data.begin(), 10, /*n_features=*/4, /*radius=*/0.5F));
@@ -123,7 +123,7 @@ TEST(SparseGridTest, RefusesTheGridsItCannotBuild) {
 TEST(SparseGridTest, SamplesOfOneCellAreAlwaysNeighbours) {
     const auto n_features = std::size_t{3};
     const auto radius     = 1.0F;
-    auto       data       = Fixture::uniform_samples(/*n_samples=*/2000, n_features, /*extent=*/30.0F);
+    auto       data       = Fixture::uniform_samples(/*n_samples=*/2000, n_features, 0.0F, /*extent=*/30.0F);
     const auto n_samples  = data.size() / n_features;
 
     auto grid = GridType{};
@@ -132,13 +132,11 @@ TEST(SparseGridTest, SamplesOfOneCellAreAlwaysNeighbours) {
     for (std::size_t cell = 0; cell < grid.size(); ++cell) {
         for (auto first = grid.cell_start()[cell]; first < grid.cell_start()[cell + 1]; ++first) {
             for (auto second = first + 1; second < grid.cell_start()[cell + 1]; ++second) {
-                const auto left  = data.begin() + static_cast<std::ptrdiff_t>(grid.cell_items()[first] * n_features);
-                const auto right = data.begin() + static_cast<std::ptrdiff_t>(grid.cell_items()[second] * n_features);
-                auto       squared_distance = 0.0F;
-                for (std::size_t axis = 0; axis < n_features; ++axis) {
-                    const auto difference = left[axis] - right[axis];
-                    squared_distance += difference * difference;
-                }
+                const auto squared_distance = Fixture::reference_squared_euclidean_distance(
+                    data.data() + grid.cell_items()[first] * n_features,
+                    data.data() + grid.cell_items()[second] * n_features,
+                    n_features);
+
                 EXPECT_LT(squared_distance, radius * radius);
             }
         }

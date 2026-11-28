@@ -64,7 +64,7 @@ auto row_offsets_of(const GridType& grid, const std::vector<std::ptrdiff_t>& key
 // ordered closest first.
 TEST(CellStencilTest, HoldsEveryReachableOffsetClosestFirst) {
     for (const auto n_features : {std::size_t{1}, std::size_t{2}, std::size_t{3}}) {
-        auto       data      = Fixture::uniform_samples(/*n_samples=*/200, n_features, /*extent=*/20.0F);
+        auto       data      = Fixture::uniform_samples(/*n_samples=*/200, n_features, 0.0F, /*extent=*/20.0F);
         const auto n_samples = data.size() / n_features;
 
         auto grid = GridType{};
@@ -135,7 +135,7 @@ TEST(CellStencilTest, HoldsEveryReachableOffsetClosestFirst) {
 // offset because there it means "this row against itself".
 TEST(CellStencilTest, RowOffsetsKeepTheRowItself) {
     for (const auto n_features : {std::size_t{1}, std::size_t{2}, std::size_t{3}}) {
-        auto       data      = Fixture::uniform_samples(/*n_samples=*/200, n_features, /*extent=*/20.0F);
+        auto       data      = Fixture::uniform_samples(/*n_samples=*/200, n_features, 0.0F, /*extent=*/20.0F);
         const auto n_samples = data.size() / n_features;
 
         auto grid = GridType{};
@@ -171,7 +171,7 @@ TEST(CellStencilTest, RowOffsetsKeepTheRowItself) {
 // A row offset and the full offset it stands for agree on the first dim - 1 axes.
 TEST(CellStencilTest, RowOffsetsAreTheCellOffsetsWithoutTheLastAxis) {
     const auto n_features = std::size_t{3};
-    auto       data       = Fixture::uniform_samples(/*n_samples=*/200, n_features, /*extent=*/20.0F);
+    auto       data       = Fixture::uniform_samples(/*n_samples=*/200, n_features, 0.0F, /*extent=*/20.0F);
     const auto n_samples  = data.size() / n_features;
 
     auto grid = GridType{};
@@ -202,7 +202,7 @@ TEST(CellStencilTest, RowOffsetsAreTheCellOffsetsWithoutTheLastAxis) {
 // `reachable` is the comparison the neighbour search uses, so it has to agree with the arithmetic the
 // cell side is chosen from.
 TEST(CellStencilTest, ReachableMatchesTheGapLimit) {
-    auto       data      = Fixture::uniform_samples(/*n_samples=*/200, /*n_features=*/3, /*extent=*/20.0F);
+    auto       data      = Fixture::uniform_samples(/*n_samples=*/200, /*n_features=*/3, 0.0F, /*extent=*/20.0F);
     const auto n_samples = data.size() / 3;
 
     auto grid = GridType{};

@@ -146,13 +146,8 @@ TEST(KMedoidsTest, FasterMSCTwoMedoidsStartFromTheSilhouetteLoss) {
     for (std::size_t sample_index = 0; sample_index < data.size() / n_features; ++sample_index) {
         auto distances = std::vector<double>{};
         for (const auto medoid : medoids) {
-            auto squared = 0.0;
-            for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
-                const auto difference = static_cast<double>(data[sample_index * n_features + feature_index]) -
-                                        static_cast<double>(data[medoid * n_features + feature_index]);
-                squared += difference * difference;
-            }
-            distances.push_back(std::sqrt(squared));
+            distances.push_back(Fixture::reference_euclidean_distance(
+                data.data() + sample_index * n_features, data.data() + medoid * n_features, n_features));
         }
         std::sort(distances.begin(), distances.end());
         expected += distances[0] / distances[1];
