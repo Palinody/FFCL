@@ -125,9 +125,16 @@ class EdgesBuffer {
 
     void refresh_node_max_bound(const QueryNodePtr& leaf_node);
 
+    // Keep `edge` as the candidate of `component` if it is lighter than the one already stored.
+    void offer_to_component(IndexType component, const EdgeType& edge);
+
     // Offer one real edge to both of its endpoint components, oriented so that the stored edge starts at
     // a sample of the component it is stored for.
     void offer_edge(IndexType sample_index_1, IndexType sample_index_2, DistanceType squared_weight);
+
+    // The worst candidate over the components of a leaf: the largest stored edge weight, or the squared
+    // infinity for a component without a candidate.
+    auto leaf_max_bound(const QueryNodePtr& leaf_node) const -> DistanceType;
 
     // Walk the samples once in tree order and offer every adjacent cross-component pair as a real edge.
     void seed();
@@ -282,31 +289,33 @@ void EdgesBuffer<QueryIndexer, ReferenceIndexer>::base_case(const QueryNodePtr& 
             const auto squared_mutual_reachability = common::math::heuristics::mutual_reachability_distance(
                 squared_distance, query_squared_core, reference_squared_core);
 
-            if (squared_mutual_reachability < std::get<2>(component_best_edge_vec_[query_component]) ||
-                !component_has_edge_vec_[query_component]) {
-                if (!component_has_edge_vec_[query_component]) {
-                    component_has_edge_vec_[query_component] = 1;
-                    components_with_edge_vec_.emplace_back(query_component);
-                }
-                component_best_edge_vec_[query_component] =
-                    ffcl::datastruct::mst::make_edge(query_index, reference_index, squared_mutual_reachability);
-            }
+            offer_to_component(query_component,
+                               ffcl::datastruct::mst::make_edge(query_index, reference_index, squared_mutual_reachability));
         }
     }
     refresh_node_max_bound(query_node);
 }
 
 template <typename QueryIndexer, typename ReferenceIndexer>
-void EdgesBuffer<QueryIndexer, ReferenceIndexer>::refresh_node_max_bound(const QueryNodePtr& leaf_node) {
+auto EdgesBuffer<QueryIndexer, ReferenceIndexer>::leaf_max_bound(const QueryNodePtr& leaf_node) const
+    -> DistanceType {
     auto max_bound = DistanceType{};
 
     for (auto index_it = leaf_node->indices_range_.first(); index_it != leaf_node->indices_range_.last(); ++index_it) {
         const auto component = representative_vec_[static_cast<IndexType>(*index_it)];
 
+        // a component without a candidate still needs an infinite distance, so it must not lower the bound
         max_bound = std::max(
             max_bound,
             component_has_edge_vec_[component] ? std::get<2>(component_best_edge_vec_[component]) : kInfinitySquared);
     }
+    return max_bound;
+}
+
+template <typename QueryIndexer, typename ReferenceIndexer>
+void EdgesBuffer<QueryIndexer, ReferenceIndexer>::refresh_node_max_bound(const QueryNodePtr& leaf_node) {
+    const auto max_bound = leaf_max_bound(leaf_node);
+
     if (max_bound >= node_max_bound_vec_[leaf_node->node_id()]) {
         return;
     }
@@ -438,25 +447,28 @@ auto EdgesBuffer<QueryIndexer, ReferenceIndexer>::update_cost(const QueryNodePtr
 }
 
 template <typename QueryIndexer, typename ReferenceIndexer>
+void EdgesBuffer<QueryIndexer, ReferenceIndexer>::offer_to_component(const IndexType component, const EdgeType& edge) {
+    if (!component_has_edge_vec_[component]) {
+        component_has_edge_vec_[component] = 1;
+        components_with_edge_vec_.emplace_back(component);
+    }
+    if (std::get<2>(edge) < std::get<2>(component_best_edge_vec_[component])) {
+        component_best_edge_vec_[component] = edge;
+    }
+}
+
+template <typename QueryIndexer, typename ReferenceIndexer>
 void EdgesBuffer<QueryIndexer, ReferenceIndexer>::offer_edge(IndexType    sample_index_1,
                                                              IndexType    sample_index_2,
                                                              DistanceType squared_weight) {
     const auto component_1 = representative_vec_[sample_index_1];
     const auto component_2 = representative_vec_[sample_index_2];
 
-    for (const auto& [component, sample_index, other_sample_index] :
-         {std::make_tuple(component_1, sample_index_1, sample_index_2),
-          std::make_tuple(component_2, sample_index_2, sample_index_1)}) {
-        if (!component_has_edge_vec_[component]) {
-            component_has_edge_vec_[component] = 1;
-            components_with_edge_vec_.emplace_back(component);
-        }
-        if (squared_weight < std::get<2>(component_best_edge_vec_[component])) {
-            // oriented so that the edge starts at a sample of the component it is stored for
-            component_best_edge_vec_[component] =
-                ffcl::datastruct::mst::make_edge(sample_index, other_sample_index, squared_weight);
-        }
-    }
+    // oriented so that each stored edge starts at a sample of the component it is stored for
+    offer_to_component(
+        component_1, ffcl::datastruct::mst::make_edge(sample_index_1, sample_index_2, squared_weight));
+    offer_to_component(
+        component_2, ffcl::datastruct::mst::make_edge(sample_index_2, sample_index_1, squared_weight));
 }
 
 template <typename QueryIndexer, typename ReferenceIndexer>
@@ -487,18 +499,7 @@ void EdgesBuffer<QueryIndexer, ReferenceIndexer>::initialise_node_bounds_bottom_
         auto bound = DistanceType{};
 
         if (node->is_leaf()) {
-            bound = kInfinitySquared;
-
-            for (auto index_it = node->indices_range_.first(); index_it != node->indices_range_.last(); ++index_it) {
-                const auto component = representative_vec_[static_cast<IndexType>(*index_it)];
-
-                // a component without a candidate still needs an infinite distance, so it must not lower
-                // the bound: the max below keeps it at kInfinitySquared
-                const auto component_bound = component_has_edge_vec_[component]
-                                                 ? std::get<2>(component_best_edge_vec_[component])
-                                                 : kInfinitySquared;
-                bound                      = std::max(bound, component_bound);
-            }
+            bound = leaf_max_bound(node);
         } else {
             bound = std::max(node_max_bound_vec_[node->left_->node_id()], node_max_bound_vec_[node->right_->node_id()]);
         }
