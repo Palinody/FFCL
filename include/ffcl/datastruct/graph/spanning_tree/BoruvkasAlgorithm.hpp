@@ -105,8 +105,9 @@ class BoruvkasAlgorithm {
   private:
     void step_sequential(const search::Searcher<Indexer>& searcher, MSTBuilderType& mst_builder) const;
 
+    // `core_distances` is null for the plain Euclidean MST and set for the mutual reachability one.
     void step_sequential(const search::Searcher<Indexer>& searcher,
-                         const CoreDistancesArrayType&    core_distances,
+                         const CoreDistancesArrayType*    core_distances,
                          MSTBuilderType&                  mst_builder) const;
 
     using NodePtr        = typename Indexer::NodePtr;
@@ -143,56 +144,32 @@ BoruvkasAlgorithm<Indexer>& BoruvkasAlgorithm<Indexer>::set_options(const Option
 template <typename Indexer>
 void BoruvkasAlgorithm<Indexer>::step_sequential(const search::Searcher<Indexer>& searcher,
                                                  MSTBuilderType&                  mst_builder) const {
-    // keep track of the shortest edge from a component's sample index to a sample index thats not within the
-    // same component
-    auto components_closest_edge = std::unordered_map<IndexType, EdgeType>{};
-
-    for (std::size_t query_index = 0; query_index < searcher.n_samples(); ++query_index) {
-        const auto component_representative = mst_builder.find(query_index);
-        // initialize a nearest neighbor buffer to compare the query_index with sample indices that don't belong to
-        // the same component using the UnionFind data structure
-        auto nn_buffer_query = searcher(search::buffer::WithUnionFind(searcher.features_range_first(query_index),
-                                                                      searcher.features_range_last(query_index),
-                                                                      mst_builder.get_union_find_const_ref(),
-                                                                      component_representative,
-                                                                      static_cast<IndexType>(1)));
-
-        // the furthest nearest neighbor is also the closest in this case since we query only 1 neighbor
-        const auto nearest_neighbor_index    = nn_buffer_query.furthest_index();
-        const auto nearest_neighbor_distance = nn_buffer_query.furthest_distance();
-
-        // Set the default distance using common::infinity if no edge exists for this component
-        auto current_closest_edge_distance = common::infinity<ValueType>();
-
-        if (components_closest_edge.find(component_representative) != components_closest_edge.end()) {
-            current_closest_edge_distance = std::get<2>(components_closest_edge[component_representative]);
-        }
-        // update the current shortest edge if the nearest_neighbor_distance is indeed shortest than the current
-        // shortest edge distance
-        if (nearest_neighbor_distance < current_closest_edge_distance) {
-            components_closest_edge[component_representative] =
-                EdgeType{query_index, nearest_neighbor_index, nearest_neighbor_distance};
-        }
-    }
-    // merge components based on the best edges found in each component so far
-    for (const auto& [component_representative, edge] : components_closest_edge) {
-        assert(std::get<2>(edge) < common::infinity<ValueType>());
-        common::ignore_parameters(component_representative);
-        mst_builder.merge_components(edge);
-    }
+    step_sequential(searcher, nullptr, mst_builder);
 }
 
 template <typename Indexer>
 void BoruvkasAlgorithm<Indexer>::step_sequential(const search::Searcher<Indexer>& searcher,
-                                                 const CoreDistancesArrayType&    core_distances,
+                                                 const CoreDistancesArrayType*    core_distances,
                                                  MSTBuilderType&                  mst_builder) const {
-    // keep track of the shortest edge from a component's sample index to a sample index thats not within the
-    // same component
-    auto components_closest_edge = std::unordered_map<IndexType, EdgeType>{};
+    // The shortest edge of every component, in flat arrays indexed by the component representative. The
+    // datasets are shuffled, so a hash map keyed by representative is a lookup per query for no reason.
+    auto component_shortest_edge = std::vector<EdgeType>(
+        searcher.n_samples(), datastruct::mst::make_infinity_edge<IndexType, ValueType>());
+    auto component_has_edge     = std::vector<char>(searcher.n_samples(), 0);
+    auto components_with_edge   = std::vector<IndexType>{};
 
-    for (std::size_t query_index = 0; query_index < searcher.n_samples(); ++query_index) {
+    // Query the samples in tree order rather than in index order. The leaves are contiguous in the index
+    // array, so consecutive queries walk the same nodes and the tree stays warm; the results are stored by
+    // component, so nothing depends on the order.
+    const auto index_range_first = datastruct::mst::leftmost_sample_iterator(searcher);
+    const auto index_range_last  = datastruct::mst::rightmost_sample_iterator(searcher);
+    const auto n_queries         = static_cast<std::size_t>(std::distance(index_range_first, index_range_last));
+
+    for (std::size_t query_position = 0; query_position < n_queries; ++query_position) {
+        const auto query_index              = static_cast<IndexType>(index_range_first[query_position]);
         const auto component_representative = mst_builder.find(query_index);
-        // Initialize a nearest neighbor buffer to compare the query_index with sample indices that don't belong to
+
+        // initialize a nearest neighbor buffer to compare the query_index with sample indices that don't belong to
         // the same component using the UnionFind data structure
         auto nn_buffer_query = search::buffer::WithUnionFind(searcher.features_range_first(query_index),
                                                              searcher.features_range_last(query_index),
@@ -200,38 +177,38 @@ void BoruvkasAlgorithm<Indexer>::step_sequential(const search::Searcher<Indexer>
                                                              component_representative,
                                                              static_cast<IndexType>(1));
 
-        // Rank the candidates by mutual reachability, not by Euclidean distance. The buffer has supported this
-        // all along; the step simply never turned it on, which is why the single-tree MST was 1.1-1.5% too
-        // heavy for k > 2: the Euclidean-nearest neighbour of a sample is not necessarily its
-        // mutual-reachability-nearest one, so Boruvka merged components through edges that were not their
-        // cheapest. The pruning stays valid, because mutual reachability is never smaller than the Euclidean
-        // distance a plane test is compared against.
-        nn_buffer_query.set_core_distances(core_distances.data(), static_cast<IndexType>(query_index));
-
+        if (core_distances) {
+            // Rank the candidates by mutual reachability, not by Euclidean distance: the Euclidean nearest
+            // neighbour of a sample is not necessarily its mutual-reachability-nearest one, so ranking by
+            // the raw distance would merge components through edges that are not their cheapest. The plane
+            // test stays valid because mutual reachability is never smaller than the Euclidean distance.
+            nn_buffer_query.set_core_distances(core_distances->data(), query_index);
+        }
         const auto nn_buffer_result = searcher(std::move(nn_buffer_query));
 
-        // The furthest nearest neighbor is also the closest in this case since we query only 1 neighbor
+        // the furthest nearest neighbor is also the closest in this case since we query only 1 neighbor
         const auto nearest_neighbor_index = nn_buffer_result.furthest_index();
-        // already the mutual reachability distance, so it is used as it is
-        const auto k_mutual_reachability_distance = nn_buffer_result.furthest_distance();
+        // already the mutual reachability distance when core distances are set, so it is used as it is
+        const auto nearest_neighbor_distance = nn_buffer_result.furthest_distance();
 
-        // Set the default distance using common::infinity if no edge exists for this component
-        auto current_closest_edge_distance = common::infinity<ValueType>();
+        if (!component_has_edge[component_representative]) {
+            component_has_edge[component_representative]   = 1;
+            component_shortest_edge[component_representative] = EdgeType{query_index,
+                                                                        nearest_neighbor_index,
+                                                                        nearest_neighbor_distance};
+            components_with_edge.emplace_back(component_representative);
 
-        if (components_closest_edge.find(component_representative) != components_closest_edge.end()) {
-            current_closest_edge_distance = std::get<2>(components_closest_edge[component_representative]);
-        }
-
-        // Update the current shortest edge if the k_mutual_reachability_distance is indeed shorter
-        if (k_mutual_reachability_distance < current_closest_edge_distance) {
-            components_closest_edge[component_representative] =
-                EdgeType{query_index, nearest_neighbor_index, k_mutual_reachability_distance};
+        } else if (nearest_neighbor_distance < std::get<2>(component_shortest_edge[component_representative])) {
+            component_shortest_edge[component_representative] = EdgeType{query_index,
+                                                                        nearest_neighbor_index,
+                                                                        nearest_neighbor_distance};
         }
     }
     // merge components based on the best edges found in each component so far
-    for (const auto& [component_representative, edge] : components_closest_edge) {
+    for (const auto& component_representative : components_with_edge) {
+        const auto& edge = component_shortest_edge[component_representative];
+
         assert(std::get<2>(edge) < common::infinity<ValueType>());
-        common::ignore_parameters(component_representative);
         mst_builder.merge_components(edge);
     }
 }
@@ -251,7 +228,7 @@ auto BoruvkasAlgorithm<Indexer>::make_tree(ForwardedIndexer&& indexer) const {
             datastruct::mst::make_static_core_distances(searcher, options_.k_nearest_neighbors_);
 
         while (mst_builder.n_components() > 1) {
-            step_sequential(searcher, core_distances, mst_builder);
+            step_sequential(searcher, &core_distances, mst_builder);
         }
     } else {
         while (mst_builder.n_components() > 1) {
