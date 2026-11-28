@@ -91,18 +91,17 @@ class WithUnionFind : public StaticBuffer<WithUnionFind<DistancesIterator, Bound
         if (!not_in_same_component) {
             return;
         }
-        if (!core_distances_ptr_) {
-            this->try_update_static_buffers(index_candidate, squared_distance_candidate);
-            return;
-        }
-        // The buffer ranks by the mutual reachability distance, which is Euclidean, so the candidate
+        // This buffer ranks by the mutual reachability distance, which is Euclidean, so the candidate
         // distance is needed before the admission test can run.
         const auto candidate_distance =
             common::math::heuristics::distance_from_squared(squared_distance_candidate);
-        const auto mutual_reachability =
-            mutual_reachability_distance(index_candidate, candidate_distance);
 
-        this->try_update_static_buffers(index_candidate, mutual_reachability, mutual_reachability);
+        if (!core_distances_ptr_) {
+            this->try_update_static_buffers(index_candidate, candidate_distance);
+            return;
+        }
+        this->try_update_static_buffers(index_candidate,
+                                        mutual_reachability_distance(index_candidate, candidate_distance));
     }
 
     template <typename OtherIndicesIterator, typename OtherSamplesIterator>
@@ -192,6 +191,9 @@ struct static_base_traits<WithUnionFind<DistancesIterator, Bound>> {
 
     using IndicesIteratorType   = typename IndicesType::iterator;
     using DistancesIteratorType = DistancesIterator;
+
+    // The buffer ranks its candidates by the squared distance.
+    static constexpr bool kRanksBySquaredDistance = false;
 
     static constexpr void call_update(WithUnionFind<DistancesIterator, Bound>* unsorted_buffer,
                                       const IndexType&                         index_candidate,

@@ -95,6 +95,9 @@ struct static_base_traits<Unsorted<DistancesIterator, Bound>> {
     using IndicesIteratorType   = typename IndicesType::iterator;
     using DistancesIteratorType = DistancesIterator;
 
+    // The buffer ranks its candidates by the squared distance.
+    static constexpr bool kRanksBySquaredDistance = true;
+
     static constexpr void call_update(Unsorted<DistancesIterator, Bound>* unsorted_buffer,
                                       const IndexType&                    index_candidate,
                                       const DistanceType&                 squared_distance_candidate) {

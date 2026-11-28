@@ -64,7 +64,6 @@ class StaticBuffer {
         if (max_capacity_ != 0) {
             indices_.reserve(max_capacity_);
             distances_.reserve(max_capacity_);
-            ranking_distances_.reserve(max_capacity_);
 
         } else {
             // An unbounded buffer (radius search) has no final size, but most neighbourhoods are small, so
@@ -72,7 +71,6 @@ class StaticBuffer {
             // dense one.
             indices_.reserve(kDefaultUnboundedReserve);
             distances_.reserve(kDefaultUnboundedReserve);
-            ranking_distances_.reserve(kDefaultUnboundedReserve);
         }
     }
 
@@ -92,24 +90,23 @@ class StaticBuffer {
         return indices_;
     }
 
+    // The distances the buffer reports are always Euclidean, whatever it ranks the candidates by.
     auto distances() const {
-        return distances_;
+        auto distances = std::vector<DistanceType>{};
+        distances.reserve(size());
+
+        for (const auto& ranking : distances_) {
+            distances.emplace_back(ranking_to_distance(ranking));
+        }
+        return distances;
     }
 
     const auto& indices_const_ref() const& {
         return indices_;
     }
 
-    const auto& distances_const_ref() const& {
-        return distances_;
-    }
-
     auto&& move_indices() && {
         return std::move(indices_);
-    }
-
-    auto&& move_distances() && {
-        return std::move(distances_);
     }
 
     std::size_t size() const {
@@ -205,28 +202,27 @@ class StaticBuffer {
     }
 
   protected:
-    // Admission and insertion of one candidate, ranked by its squared distance. The square root is only
-    // taken for a candidate that is actually kept, so a rejected candidate costs no square root.
-    void try_update_static_buffers(const IndexType& index_candidate, const DistanceType& squared_candidate) {
-        // reject on the squared distance before the square root
-        if (size() && !remaining_capacity() && !(squared_candidate < furthest_ranking_)) {
-            return;
+    // Whether the buffer ranks its candidates by the squared distance. The union-find buffer ranks by
+    // the mutual reachability distance instead, which is already Euclidean.
+    static constexpr bool kRanksBySquaredDistance =
+        static_base_traits<DerivedBuffer>::kRanksBySquaredDistance;
+
+    static auto ranking_to_distance(const DistanceType& ranking) -> DistanceType {
+        if constexpr (kRanksBySquaredDistance) {
+            return common::math::heuristics::distance_from_squared(ranking);
+        } else {
+            return ranking;
         }
-        insert_candidate(index_candidate,
-                         squared_candidate,
-                         common::math::heuristics::distance_from_squared(squared_candidate));
     }
 
-    // Same, for a buffer whose ranking value is not the plain squared distance: the union-find buffer
-    // ranks by the mutual reachability distance, which is already Euclidean. The caller supplies the
-    // distance it reports, so that no re-squaring can round it.
-    void try_update_static_buffers(const IndexType&    index_candidate,
-                                   const DistanceType& ranking_candidate,
-                                   const DistanceType& distance_candidate) {
+    // Admission and insertion of one candidate, ranked by its squared distance. The square root is only
+    // taken for a candidate that is actually kept, so a rejected candidate costs no square root.
+    void try_update_static_buffers(const IndexType& index_candidate, const DistanceType& ranking_candidate) {
+        // reject on the ranking value before the square root
         if (size() && !remaining_capacity() && !(ranking_candidate < furthest_ranking_)) {
             return;
         }
-        insert_candidate(index_candidate, ranking_candidate, distance_candidate);
+        insert_candidate(index_candidate, ranking_candidate, ranking_to_distance(ranking_candidate));
     }
 
   private:
@@ -242,8 +238,7 @@ class StaticBuffer {
             furthest_ranking_  = ranking_candidate;
 
             indices_.emplace_back(index_candidate);
-            distances_.emplace_back(distance_candidate);
-            ranking_distances_.emplace_back(ranking_candidate);
+            distances_.emplace_back(ranking_candidate);
         }
         // always populate if the max capacity isnt reached
         else if (remaining_capacity()) {
@@ -251,15 +246,14 @@ class StaticBuffer {
                 closest_index_    = index_candidate;
                 closest_distance_ = distance_candidate;
             }
-            // if the candidate's distance is greater than the current bound distance, we loosen the bound
+            // if the candidate ranks after the current furthest one, it becomes the new furthest
             if (ranking_candidate > furthest_ranking_) {
                 buffer_index_of_furthest_index_ = indices_.size();
                 furthest_distance_              = distance_candidate;
                 furthest_ranking_               = ranking_candidate;
             }
             indices_.emplace_back(index_candidate);
-            distances_.emplace_back(distance_candidate);
-            ranking_distances_.emplace_back(ranking_candidate);
+            distances_.emplace_back(ranking_candidate);
         }
         // populate if the max capacity is reached and the candidate ranks before the furthest one
         else if (ranking_candidate < furthest_ranking_) {
@@ -272,8 +266,7 @@ class StaticBuffer {
                 furthest_ranking_               = ranking_candidate;
                 buffer_index_of_furthest_index_ = 0;
                 indices_[0]                     = index_candidate;
-                distances_[0]                   = distance_candidate;
-                ranking_distances_[0]           = ranking_candidate;
+                distances_[0]                   = ranking_candidate;
                 return;
             }
             // If distance_candidate is lesser than furthest_distance, it could as well be lesser than the closest one.
@@ -282,14 +275,12 @@ class StaticBuffer {
                 closest_distance_ = distance_candidate;
             }
             // replace the previous greatest distance now that the vectors overflow the max capacity
-            indices_[buffer_index_of_furthest_index_]           = index_candidate;
-            distances_[buffer_index_of_furthest_index_]         = distance_candidate;
-            ranking_distances_[buffer_index_of_furthest_index_] = ranking_candidate;
+            indices_[buffer_index_of_furthest_index_]   = index_candidate;
+            distances_[buffer_index_of_furthest_index_] = ranking_candidate;
             // find the new furthest neighbor and update the cache accordingly
             std::tie(buffer_index_of_furthest_index_, furthest_ranking_) =
-                common::math::statistics::get_max_index_value_pair(ranking_distances_.begin(),
-                                                                   ranking_distances_.end());
-            furthest_distance_ = distances_[buffer_index_of_furthest_index_];
+                common::math::statistics::get_max_index_value_pair(distances_.begin(), distances_.end());
+            furthest_distance_ = ranking_to_distance(furthest_ranking_);
         }
     }
 
@@ -298,11 +289,10 @@ class StaticBuffer {
 
     BoundType bound_;
 
-    IndicesType   indices_;
-    DistancesType distances_;
-    // The value the candidates are ranked by, parallel to `distances_`. For the plain buffers it is the
+    IndicesType indices_;
+    // The value the candidates are ranked by, parallel to `indices_`. For the plain buffers it is the
     // squared distance; the union-find buffer ranks by the mutual reachability distance instead.
-    DistancesType ranking_distances_;
+    DistancesType distances_;
 
     IndexType    closest_index_;
     DistanceType closest_distance_;

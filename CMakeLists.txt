@@ -134,6 +134,7 @@ set(HEADER_FILES
 
     include/ffcl/datastruct/bounds/AABB.hpp
     include/ffcl/datastruct/bounds/AABBWithCentroid.hpp
+    include/ffcl/datastruct/bounds/AABBSegmentsView.hpp
     include/ffcl/datastruct/bounds/Ball.hpp
     include/ffcl/datastruct/bounds/UnboundedBall.hpp
     include/ffcl/datastruct/bounds/StaticBound.hpp

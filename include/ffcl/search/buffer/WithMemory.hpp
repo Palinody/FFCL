@@ -187,6 +187,9 @@ struct static_base_traits<WithMemory<DistancesIterator, Bound, VisitedIndices>> 
     using IndicesIteratorType   = typename IndicesType::iterator;
     using DistancesIteratorType = DistancesIterator;
 
+    // The buffer ranks its candidates by the squared distance.
+    static constexpr bool kRanksBySquaredDistance = true;
+
     static constexpr void call_update(WithMemory<DistancesIterator, Bound, VisitedIndices>* unsorted_buffer,
                                       const IndexType&                                      index_candidate,
                                       const DistanceType&                                   squared_distance_candidate) {
