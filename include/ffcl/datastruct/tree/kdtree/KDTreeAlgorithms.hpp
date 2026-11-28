@@ -6,6 +6,7 @@
 #include "ffcl/common/math/random/Sampling.hpp"
 #include "ffcl/common/math/statistics/Statistics.hpp"
 #include "ffcl/datastruct/Interval.hpp"
+#include "ffcl/datastruct/vector/SmallVector.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -47,6 +48,51 @@ std::size_t select_longest_axis(const Bound& bound, const std::vector<std::size_
     return current_max_range_feature_index;
 }
 
+// Longest axis of the tight box around exactly two samples, without building the box. An empty
+// `feature_mask` makes every feature a candidate.
+template <typename IndicesIterator, typename SamplesIterator>
+std::size_t select_longest_axis_of_two_samples(const IndicesIterator&          indices_range_first,
+                                               const SamplesIterator&          samples_range_first,
+                                               std::size_t                     n_features,
+                                               const std::vector<std::size_t>& feature_mask) {
+    using DataType = typename std::iterator_traits<SamplesIterator>::value_type;
+
+    const auto first_sample  = samples_range_first + indices_range_first[0] * n_features;
+    const auto second_sample = samples_range_first + indices_range_first[1] * n_features;
+
+    // the same comparison `select_longest_axis` makes on a box built from these two samples
+    const auto range_of = [&](std::size_t feature_index) {
+        const auto lower_bound = std::min(first_sample[feature_index], second_sample[feature_index]);
+        const auto upper_bound = std::max(first_sample[feature_index], second_sample[feature_index]);
+
+        return common::abs(lower_bound - upper_bound);
+    };
+
+    std::size_t argmax_feature_index = 0;
+    DataType    max_range            = 0;
+
+    if (feature_mask.empty()) {
+        for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
+            const auto range = range_of(feature_index);
+
+            if (range > max_range) {
+                max_range            = range;
+                argmax_feature_index = feature_index;
+            }
+        }
+        return argmax_feature_index;
+    }
+    for (const auto feature_index : feature_mask) {
+        const auto range = range_of(feature_index);
+
+        if (range > max_range) {
+            max_range            = range;
+            argmax_feature_index = feature_index;
+        }
+    }
+    return argmax_feature_index;
+}
+
 template <typename IndicesIterator, typename SamplesIterator, typename Bound>
 std::size_t select_largest_variance_axis(const IndicesIterator& indices_range_first,
                                          const IndicesIterator& indices_range_last,
@@ -73,10 +119,10 @@ std::size_t select_largest_variance_axis(const IndicesIterator& indices_range_fi
     // select the axis based on variance only if the number of selected samples is greater than 2
     if (n_choices > 2) {
         // Sample in place: draw positions uniformly from the node's own index range and accumulate the
-        // per-feature sums directly. Copying the range first and letting the statistics helpers allocate
-        // per sample they read was most of the build's allocation traffic.
-        auto sum_per_feature         = std::vector<double>(n_features, 0.0);
-        auto squared_sum_per_feature = std::vector<double>(n_features, 0.0);
+        // per-feature sums directly. This runs once per internal node, so the sums live on the stack for
+        // the usual dimensions rather than in a heap block per node.
+        auto sum_per_feature         = datastruct::SmallVector<double, datastruct::kInlineFeatures>(n_features);
+        auto squared_sum_per_feature = datastruct::SmallVector<double, datastruct::kInlineFeatures>(n_features);
 
         for (std::size_t choice_index = 0; choice_index < n_choices; ++choice_index) {
             const auto sample_index =
@@ -121,14 +167,10 @@ std::size_t select_largest_variance_axis(const IndicesIterator& indices_range_fi
     }
     // select the axis according to the dimension with the most spread between 2 points
     if (n_samples == 2) {
-        // the box has to be the one of this node's two samples, not of the whole dataset
-        auto bound = make_tight_bound<IndicesIterator, SamplesIterator, Bound>(indices_range_first,
-                                                                               indices_range_last,
-                                                                               samples_range_first,
-                                                                               samples_range_last,
-                                                                               n_features);
-
-        return select_longest_axis(bound);
+        return select_longest_axis_of_two_samples(indices_range_first,
+                                                  samples_range_first,
+                                                  n_features,
+                                                  /*feature_mask=*/{});
     }
     // return a random axis if theres only one sample left
     return common::math::random::uniform_distribution<std::size_t>(0, n_features - 1)();
@@ -292,14 +334,7 @@ std::size_t select_largest_variance_axis(const IndicesIterator&          indices
     }
     // select the axis according to the dimension with the most spread between 2 points
     if (n_samples == 2) {
-        // the box has to be the one of this node's two samples, not of the whole dataset
-        auto bound = make_tight_bound<IndicesIterator, SamplesIterator, Bound>(indices_range_first,
-                                                                               indices_range_last,
-                                                                               samples_range_first,
-                                                                               samples_range_last,
-                                                                               n_features);
-
-        return select_longest_axis(bound, feature_mask);
+        return select_longest_axis_of_two_samples(indices_range_first, samples_range_first, n_features, feature_mask);
     }
     // return a random axis if theres only one sample left
     return common::math::random::uniform_distribution<std::size_t>(0, n_features - 1)();
