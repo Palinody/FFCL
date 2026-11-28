@@ -11,17 +11,21 @@ namespace ffcl::common::math::statistics {
 
 template <typename DataType = double, typename Iterator>
 std::vector<DataType> normalize_min_max(const Iterator& first, const Iterator& last) {
-    const auto [min, max] = std::minmax_element(first, last);
+    const auto min_max = std::minmax_element(first, last);
+    // copy the two values out of the pair: capturing a structured binding in a lambda is only standard
+    // from C++20
+    const auto min_value = *min_max.first;
+    const auto max_value = *min_max.second;
 
-    if (*min == *max) {
+    if (min_value == max_value) {
         const std::size_t n_elements = std::distance(first, last);
         // if all the values are the same distribute the weights equaly
         return std::vector<DataType>(n_elements, 1.0 / n_elements);
     }
     auto res = std::vector<DataType>(last - first);
     // closest objects get a higher score. Distance zero -> 1
-    std::transform(first, last, res.begin(), [&min, &max](const auto& dist) {
-        return static_cast<DataType>(1) - (dist - *min) / (*max - *min);
+    std::transform(first, last, res.begin(), [min_value, max_value](const auto& dist) {
+        return static_cast<DataType>(1) - (dist - min_value) / (max_value - min_value);
     });
     return res;
 }
