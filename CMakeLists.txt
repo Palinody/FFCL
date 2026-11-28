@@ -164,6 +164,7 @@ set(HEADER_FILES
     include/ffcl/common/IteratorRange.hpp
     include/ffcl/common/Timer.hpp
     include/ffcl/common/algorithms/Sorting.hpp
+    include/ffcl/common/algorithms/NthNearest.hpp
     include/ffcl/common/math/statistics/Statistics.hpp
     include/ffcl/common/math/heuristics/Distances.hpp
     include/ffcl/common/math/heuristics/SilhouetteMethod.hpp
@@ -214,6 +215,7 @@ if(MODE STREQUAL "gtest")
         test/src/common/UtilsTest.cpp
         test/src/common/IteratorRangeTest.cpp
         test/src/common/algorithms/SortingTest.cpp
+        test/src/common/algorithms/NthNearestTest.cpp
         test/src/common/math/linear_algebra/TransposeTest.cpp
         test/src/common/math/linear_algebra/TranslationTest.cpp
         test/src/common/math/random/DistributionsTest.cpp
@@ -267,7 +269,7 @@ if(MODE STREQUAL "gtest")
     endforeach()
 
     set_tests_properties(
-        SortingTest DistributionsTest SamplingTest VosesAliasMethodTest
+        SortingTest NthNearestTest DistributionsTest SamplingTest VosesAliasMethodTest
         PROPERTIES LABELS "utilities"
     )
     set_tests_properties(

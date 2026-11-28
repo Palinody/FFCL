@@ -1,6 +1,8 @@
 #pragma once
 
 #include "ffcl/common/Utils.hpp"
+#include "ffcl/common/Parallel.hpp"
+#include "ffcl/common/algorithms/NthNearest.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 
 #include <algorithm>
@@ -326,36 +328,25 @@ std::vector<typename std::iterator_traits<SamplesIterator>::value_type> samples_
     const std::size_t n_samples   = ffcl::common::get_n_samples(samples_range_first, samples_range_last, n_features);
     const std::size_t n_centroids = centroids.size() / n_features;
 
-    // the vector that will contain the distances from each sample to the nearest centroid
     auto second_nearest_centroid_distances = std::vector<DataType>(n_samples);
 
-    // iterate over all the samples
-#if defined(_OPENMP) && THREADS_ENABLED == true
-#pragma omp parallel for schedule(static) if (n_samples >= kMinParallelSamples)
-#endif
-    for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
-        auto first_min_distance  = std::numeric_limits<DataType>::max();
-        auto second_min_distance = std::numeric_limits<DataType>::max();
-        // iterate over the centroids indices
-        for (std::size_t centroid_index = 0; centroid_index < n_centroids; ++centroid_index) {
-            const auto second_nearest_candidate = ffcl::common::math::heuristics::auto_distance(
-                samples_range_first + sample_index * n_features,
-                samples_range_first + sample_index * n_features + n_features,
-                centroids.begin() + centroid_index * n_features,
-                centroids.begin() + centroid_index * n_features + n_features);
+    ffcl::common::parallel_for_indices(n_samples, kMinParallelSamples, [&](const std::size_t sample_index) {
+        const auto sample_first = samples_range_first + static_cast<std::ptrdiff_t>(sample_index * n_features);
 
-            if (second_nearest_candidate < first_min_distance) {
-                second_min_distance = first_min_distance;
-                first_min_distance  = second_nearest_candidate;
-
-            } else if (second_nearest_candidate < second_min_distance &&
-                       ffcl::common::inequality(second_nearest_candidate, first_min_distance)) {
-                second_min_distance = second_nearest_candidate;
-            }
-        }
-        // assign the current sample with its nth nearest centroid distance
-        second_nearest_centroid_distances[sample_index] = second_min_distance;
-    }
+        second_nearest_centroid_distances[sample_index] =
+            ffcl::common::algorithms::nth_nearest_reference<2>(
+                n_centroids,
+                [&](std::size_t centroid_index) {
+                    const auto centroid_first =
+                        centroids.begin() + static_cast<std::ptrdiff_t>(centroid_index * n_features);
+                    return ffcl::common::math::heuristics::auto_distance(
+                        sample_first,
+                        sample_first + static_cast<std::ptrdiff_t>(n_features),
+                        centroid_first,
+                        centroid_first + static_cast<std::ptrdiff_t>(n_features));
+                })
+                .distance;
+    });
     return second_nearest_centroid_distances;
 }
 
