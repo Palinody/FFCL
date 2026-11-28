@@ -121,8 +121,12 @@ std::size_t select_largest_variance_axis(const IndicesIterator& indices_range_fi
     }
     // select the axis according to the dimension with the most spread between 2 points
     if (n_samples == 2) {
-        // otherwise apply the bounding box method
-        auto bound = make_tight_bound<SamplesIterator, Bound>(samples_range_first, samples_range_last, n_features);
+        // the box has to be the one of this node's two samples, not of the whole dataset
+        auto bound = make_tight_bound<IndicesIterator, SamplesIterator, Bound>(indices_range_first,
+                                                                              indices_range_last,
+                                                                              samples_range_first,
+                                                                              samples_range_last,
+                                                                              n_features);
 
         return select_longest_axis(bound);
     }
@@ -288,8 +292,12 @@ std::size_t select_largest_variance_axis(const IndicesIterator&          indices
     }
     // select the axis according to the dimension with the most spread between 2 points
     if (n_samples == 2) {
-        // otherwise apply the bounding box method
-        auto bound = make_tight_bound<SamplesIterator, Bound>(samples_range_first, samples_range_last, n_features);
+        // the box has to be the one of this node's two samples, not of the whole dataset
+        auto bound = make_tight_bound<IndicesIterator, SamplesIterator, Bound>(indices_range_first,
+                                                                              indices_range_last,
+                                                                              samples_range_first,
+                                                                              samples_range_last,
+                                                                              n_features);
 
         return select_longest_axis(bound, feature_mask);
     }

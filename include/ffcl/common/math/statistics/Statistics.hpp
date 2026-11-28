@@ -318,8 +318,9 @@ auto compute_variance_per_feature(const IndicesIterator&          indices_range_
         auto features_accumulator = std::vector<DataType>(feature_mask.size());
 
         for (std::size_t mask_index = 0; mask_index < feature_mask.size(); ++mask_index) {
-            const auto temp = samples_range_first[*indices_range_first * n_features + feature_mask[mask_index]] -
-                              mean_per_feature[mask_index];
+            const auto temp =
+                samples_range_first[indices_range_first[sample_index] * n_features + feature_mask[mask_index]] -
+                mean_per_feature[mask_index];
             variance_per_feature[mask_index] += temp * temp;
         }
     }
@@ -427,8 +428,9 @@ std::size_t argmax_variance_per_feature(const IndicesIterator&          indices_
         auto features_accumulator = std::vector<DataType>(feature_mask.size());
 
         for (std::size_t mask_index = 0; mask_index < feature_mask.size(); ++mask_index) {
-            const auto temp = samples_range_first[*indices_range_first * n_features + feature_mask[mask_index]] -
-                              mean_per_feature[mask_index];
+            const auto temp =
+                samples_range_first[indices_range_first[sample_index] * n_features + feature_mask[mask_index]] -
+                mean_per_feature[mask_index];
             variance_per_feature[mask_index] += temp * temp;
         }
     }

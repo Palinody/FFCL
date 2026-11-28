@@ -102,6 +102,40 @@ TYPED_TEST(MathStatisticsTestFixture, ArgmaxVariancePerFeature) {
     }
 }
 
+// The masked, index-range variance routines used to read the first indexed sample on every
+// iteration instead of each sample in turn, so they returned a wrong variance whenever a feature mask
+// was used. The first sample here sits exactly on the mean of the first masked feature and above it on
+// the second one, so reading it three times makes the second feature look like the wider one.
+TYPED_TEST(MathStatisticsTestFixture, MaskedVarianceReadsEveryIndexedSample) {
+    using DataType = TypeParam;
+
+    // feature 0: 5, -10, 20 (mean 5, variance 225)
+    // feature 1: 9,   5,  5 (mean 19/3, variance 16/3)
+    const auto data    = std::vector<DataType>{5, 9, -10, 5, 20, 5};
+    auto       indices = std::vector<std::size_t>{0, 1, 2};
+    auto       mask    = std::vector<std::size_t>{0, 1};
+
+    const auto variance = ffcl::common::math::statistics::compute_variance_per_feature(indices.begin(),
+                                                                                     indices.end(),
+                                                                                     data.begin(),
+                                                                                     data.end(),
+                                                                                     /*n_features=*/2,
+                                                                                     mask);
+
+    ASSERT_EQ(variance.size(), mask.size());
+    EXPECT_NEAR(variance[0], 225.0, 1e-3) << "feature 0 spreads over the whole range";
+    EXPECT_NEAR(variance[1], 16.0 / 3.0, 1e-3) << "feature 1 barely moves";
+
+    const auto argmax = ffcl::common::math::statistics::argmax_variance_per_feature(indices.begin(),
+                                                                                   indices.end(),
+                                                                                   data.begin(),
+                                                                                   data.end(),
+                                                                                   /*n_features=*/2,
+                                                                                   mask);
+
+    EXPECT_EQ(argmax, 0u) << "the widest masked feature is the first one";
+}
+
 int main(int argc, char** argv) {
     testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
