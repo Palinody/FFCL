@@ -24,6 +24,67 @@ inline constexpr std::size_t kInlineBufferCapacity = 16;
 template <typename DerivedBuffer>
 struct static_base_traits;
 
+// What every buffer's traits have in common: the index and distance types, the two small vectors, the
+// ranking convention and the four forwarders the base calls through the CRTP. A buffer whose traits differ
+// in nothing but its type arguments therefore only has to name itself.
+template <typename DerivedBuffer, typename Bound, typename DistancesIterator, bool RanksBySquaredDistance>
+struct static_base_traits_defaults {
+    using BoundType = Bound;
+
+    using IndexType    = std::size_t;
+    using DistanceType = typename std::iterator_traits<DistancesIterator>::value_type;
+
+    using IndicesType   = datastruct::SmallVector<IndexType, kInlineBufferCapacity>;
+    using DistancesType = datastruct::SmallVector<DistanceType, kInlineBufferCapacity>;
+
+    using IndicesIteratorType   = typename IndicesType::iterator;
+    using DistancesIteratorType = DistancesIterator;
+
+    // Whether the buffer ranks its candidates by the squared distance.
+    static constexpr bool kRanksBySquaredDistance = RanksBySquaredDistance;
+
+    static constexpr void call_update(DerivedBuffer*      buffer,
+                                      const IndexType&    index_candidate,
+                                      const DistanceType& ranking_candidate) {
+        buffer->update_impl(index_candidate, ranking_candidate);
+    }
+
+    template <typename OtherIndicesIterator, typename OtherSamplesIterator>
+    static constexpr void call_partial_search(DerivedBuffer*              buffer,
+                                              const OtherIndicesIterator& indices_range_first,
+                                              const OtherIndicesIterator& indices_range_last,
+                                              const OtherSamplesIterator& samples_range_first,
+                                              const OtherSamplesIterator& samples_range_last,
+                                              std::size_t                 n_features) {
+        buffer->partial_search_impl(
+            indices_range_first, indices_range_last, samples_range_first, samples_range_last, n_features);
+    }
+
+    template <typename OptionalType>
+    static constexpr void call_update(DerivedBuffer*               buffer,
+                                      const IndexType&             index_candidate,
+                                      const DistanceType&          ranking_candidate,
+                                      std::optional<OptionalType>& optional_parameter) {
+        buffer->update_impl(index_candidate, ranking_candidate, optional_parameter);
+    }
+
+    template <typename OtherIndicesIterator, typename OtherSamplesIterator, typename OptionalType>
+    static constexpr void call_partial_search(DerivedBuffer*               buffer,
+                                              const OtherIndicesIterator&  indices_range_first,
+                                              const OtherIndicesIterator&  indices_range_last,
+                                              const OtherSamplesIterator&  samples_range_first,
+                                              const OtherSamplesIterator&  samples_range_last,
+                                              std::size_t                  n_features,
+                                              std::optional<OptionalType>& optional_parameter) {
+        buffer->partial_search_impl(indices_range_first,
+                                    indices_range_last,
+                                    samples_range_first,
+                                    samples_range_last,
+                                    n_features,
+                                    optional_parameter);
+    }
+};
+
 template <class DerivedBuffer>
 class StaticBuffer {
   public:
@@ -216,6 +277,56 @@ class StaticBuffer {
             return;
         }
         insert_candidate(index_candidate, ranking_candidate, ranking_to_distance(ranking_candidate));
+    }
+
+    // The leaf scan every buffer shares: measure the squared distance from the query to each index of the
+    // range and offer it to the derived buffer when the bound accepts it.
+    template <typename OtherIndicesIterator, typename OtherSamplesIterator>
+    void scan_indices(const OtherIndicesIterator& indices_range_first,
+                      const OtherIndicesIterator& indices_range_last,
+                      const OtherSamplesIterator& samples_range_first,
+                      std::size_t                 n_features) {
+        for (auto index_it = indices_range_first; index_it != indices_range_last; ++index_it) {
+            const auto squared_candidate_distance = bound_.squared_distance_to_centroid(
+                samples_range_first + static_cast<std::ptrdiff_t>(*index_it * n_features),
+                samples_range_first + static_cast<std::ptrdiff_t>((*index_it + 1) * n_features));
+
+            if (bound_.is_within_squared_bounds(squared_candidate_distance)) {
+                static_cast<DerivedBuffer*>(this)->update_impl(*index_it, squared_candidate_distance);
+            }
+        }
+    }
+
+    // The same scan, remembering the first accepted candidate's optional value and giving up on it as soon
+    // as a later candidate differs. The two buffers that carry a per-node cache use this.
+    template <typename OtherIndicesIterator, typename OtherSamplesIterator, typename OptionalType>
+    void scan_indices(const OtherIndicesIterator& indices_range_first,
+                      const OtherIndicesIterator& indices_range_last,
+                      const OtherSamplesIterator& samples_range_first,
+                      std::size_t                 n_features,
+                      std::optional<OptionalType>& shared_value) {
+        shared_value = std::nullopt;
+
+        for (auto index_it = indices_range_first; index_it != indices_range_last; ++index_it) {
+            const auto squared_candidate_distance = bound_.squared_distance_to_centroid(
+                samples_range_first + static_cast<std::ptrdiff_t>(*index_it * n_features),
+                samples_range_first + static_cast<std::ptrdiff_t>((*index_it + 1) * n_features));
+
+            if (!bound_.is_within_squared_bounds(squared_candidate_distance)) {
+                continue;
+            }
+            auto candidate_value = std::optional<OptionalType>{std::nullopt};
+
+            static_cast<DerivedBuffer*>(this)->update_impl(*index_it, squared_candidate_distance, candidate_value);
+
+            if (index_it == indices_range_first) {
+                shared_value = candidate_value;
+
+            } else if (candidate_value != shared_value) {
+                // the candidates do not agree, so the node has no single value
+                shared_value = std::nullopt;
+            }
+        }
     }
 
   private:

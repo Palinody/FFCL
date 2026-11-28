@@ -24,6 +24,9 @@
 
 namespace ffcl::search {
 
+// Which side of a node combination one descent splits.
+enum class DescendSide { query, reference };
+
 template <typename ReferenceIndexer>
 class TreeTraverser {
   public:
@@ -97,33 +100,14 @@ class TreeTraverser {
                            EdgesBuffer&                         edge_buffer) const;
 
   private:
-    template <typename QueryNodePtr, typename ReferenceNodePtr, typename Cost>
-    using DualNodePriorityQueueElementType = std::tuple<QueryNodePtr, ReferenceNodePtr, Cost>;
-
-    static constexpr auto dual_node_greater_than_comparator_ = [](const auto& left_tuple, const auto& right_tuple) {
-        return std::get<2>(left_tuple) > std::get<2>(right_tuple);
-    };
-
-    template <typename QueryNodePtr, typename ReferenceNodePtr, typename Cost>
-    using DualNodePriorityQueueType =
-        std::priority_queue<DualNodePriorityQueueElementType<QueryNodePtr, ReferenceNodePtr, Cost>,
-                            std::vector<DualNodePriorityQueueElementType<QueryNodePtr, ReferenceNodePtr, Cost>>,
-                            decltype(dual_node_greater_than_comparator_)>;
-
     template <typename Buffer>
     void single_tree_traversal(ReferenceNodePtr node, Buffer& buffer) const;
 
-    template <typename QueryNodePtr, typename EdgesBuffer, typename... BufferArgs>
-    void descend_query_children(const QueryNodePtr&     query_node,
-                                const ReferenceNodePtr& reference_node,
-                                EdgesBuffer&            edge_buffer,
-                                BufferArgs&&... buffer_args) const;
-
-    template <typename QueryNodePtr, typename EdgesBuffer, typename... BufferArgs>
-    void descend_reference_children(const QueryNodePtr&     query_node,
-                                    const ReferenceNodePtr& reference_node,
-                                    EdgesBuffer&            edge_buffer,
-                                    BufferArgs&&... buffer_args) const;
+    template <DescendSide Side, typename QueryNodePtr, typename EdgesBuffer, typename... BufferArgs>
+    void descend_children(const QueryNodePtr&     query_node,
+                          const ReferenceNodePtr& reference_node,
+                          EdgesBuffer&            edge_buffer,
+                          BufferArgs&&... buffer_args) const;
 
     template <typename QueryNodePtr, typename EdgesBuffer, typename... BufferArgs>
     void dual_tree_traversal_with_core_distances(const QueryNodePtr&     query_node,
@@ -277,84 +261,81 @@ void TreeTraverser<ReferenceIndexer>::dual_tree_traversal_with_core_distances(co
     // reference dual-tree Boruvka implementations: it reaches every leaf/leaf combination exactly once, so no
     // visited-combination bookkeeping is needed and the recursion depth stays logarithmic.
     if (query_node->is_leaf() || (!reference_node->is_leaf() && reference_node->diameter() > query_node->diameter())) {
-        this->descend_reference_children(query_node,
-                                         reference_node,
-                                         edge_buffer,
-                                         std::forward<BufferArgs>(buffer_args)...);
+        this->descend_children<DescendSide::reference>(
+            query_node, reference_node, edge_buffer, std::forward<BufferArgs>(buffer_args)...);
 
     } else {
-        this->descend_query_children(query_node, reference_node, edge_buffer, std::forward<BufferArgs>(buffer_args)...);
+        this->descend_children<DescendSide::query>(
+            query_node, reference_node, edge_buffer, std::forward<BufferArgs>(buffer_args)...);
     }
 }
 
 template <typename ReferenceIndexer>
-template <typename QueryNodePtr, typename EdgesBuffer, typename... BufferArgs>
-void TreeTraverser<ReferenceIndexer>::descend_query_children(const QueryNodePtr&     query_node,
-                                                             const ReferenceNodePtr& reference_node,
-                                                             EdgesBuffer&            edge_buffer,
-                                                             BufferArgs&&... buffer_args) const {
+template <DescendSide Side,
+          typename QueryNodePtr,
+          typename EdgesBuffer,
+          typename... BufferArgs>
+void TreeTraverser<ReferenceIndexer>::descend_children(const QueryNodePtr&     query_node,
+                                                       const ReferenceNodePtr& reference_node,
+                                                       EdgesBuffer&            edge_buffer,
+                                                       BufferArgs&&... buffer_args) const {
+    // The node that is split on this side, and the child type that follows from it.
+    const auto& split_node = [&]() -> const auto& {
+        if constexpr (Side == DescendSide::query) {
+            return query_node;
+        } else {
+            return reference_node;
+        }
+    }();
+
     // Fixed two-element ordering: a std::priority_queue here would heap-allocate once per node combination,
     // which dominates at large sample counts.
-    auto children = std::array<std::tuple<QueryNodePtr, DataType>, 2>{};
+    using ChildNodePtr = std::decay_t<decltype(split_node->left_)>;
+
+    auto children = std::array<std::tuple<ChildNodePtr, DataType>, 2>{};
 
     for (std::size_t child_index = 0; child_index < 2; ++child_index) {
-        const auto& child_query_node = (child_index == 0) ? query_node->left_ : query_node->right_;
+        const auto& child_node = (child_index == 0) ? split_node->left_ : split_node->right_;
 
-        children[child_index] =
-            std::make_tuple(child_query_node,
-                            edge_buffer.cost(child_query_node, reference_node).value_or(common::infinity<DataType>()));
+        const auto child_cost = [&] {
+            if constexpr (Side == DescendSide::query) {
+                return edge_buffer.cost(child_node, reference_node);
+            } else {
+                return edge_buffer.cost(query_node, child_node);
+            }
+        }()
+                                    .value_or(common::infinity<DataType>());
+
+        children[child_index] = std::make_tuple(child_node, child_cost);
     }
     if (std::get<1>(children[1]) < std::get<1>(children[0])) {
         std::swap(children[0], children[1]);
     }
-    // The closest child is descended first so that the reference node is scored against tightened buffers as
+    // The closest child is descended first so that the other side is scored against tightened buffers as
     // early as possible; the second one is re-scored because the first descent may have made it prunable.
     for (std::size_t child_index = 0; child_index < 2; ++child_index) {
-        const auto& [child_query_node, child_cost] = children[child_index];
+        const auto& [child_node, child_cost] = children[child_index];
 
         if (child_cost >= common::infinity<DataType>()) {
             continue;
         }
-        dual_tree_traversal_with_core_distances(child_query_node,
-                                                reference_node,
-                                                edge_buffer,
-                                                child_index == 0 ? std::nullopt : std::make_optional(child_cost),
-                                                child_index == 0,
-                                                std::forward<BufferArgs>(buffer_args)...);
-    }
-}
+        auto optional_cost = child_index == 0 ? std::optional<DataType>{} : std::optional<DataType>{child_cost};
 
-template <typename ReferenceIndexer>
-template <typename QueryNodePtr, typename EdgesBuffer, typename... BufferArgs>
-void TreeTraverser<ReferenceIndexer>::descend_reference_children(const QueryNodePtr&     query_node,
-                                                                 const ReferenceNodePtr& reference_node,
-                                                                 EdgesBuffer&            edge_buffer,
-                                                                 BufferArgs&&... buffer_args) const {
-    // Same fixed two-element ordering as `descend_query_children`.
-    auto children = std::array<std::tuple<ReferenceNodePtr, DataType>, 2>{};
-
-    for (std::size_t child_index = 0; child_index < 2; ++child_index) {
-        const auto& child_reference_node = (child_index == 0) ? reference_node->left_ : reference_node->right_;
-
-        children[child_index] =
-            std::make_tuple(child_reference_node,
-                            edge_buffer.cost(query_node, child_reference_node).value_or(common::infinity<DataType>()));
-    }
-    if (std::get<1>(children[1]) < std::get<1>(children[0])) {
-        std::swap(children[0], children[1]);
-    }
-    for (std::size_t child_index = 0; child_index < 2; ++child_index) {
-        const auto& [child_reference_node, child_cost] = children[child_index];
-
-        if (child_cost >= common::infinity<DataType>()) {
-            continue;
+        if constexpr (Side == DescendSide::query) {
+            dual_tree_traversal_with_core_distances(child_node,
+                                                    reference_node,
+                                                    edge_buffer,
+                                                    optional_cost,
+                                                    child_index == 0,
+                                                    std::forward<BufferArgs>(buffer_args)...);
+        } else {
+            dual_tree_traversal_with_core_distances(query_node,
+                                                    child_node,
+                                                    edge_buffer,
+                                                    optional_cost,
+                                                    child_index == 0,
+                                                    std::forward<BufferArgs>(buffer_args)...);
         }
-        dual_tree_traversal_with_core_distances(query_node,
-                                                child_reference_node,
-                                                edge_buffer,
-                                                child_index == 0 ? std::nullopt : std::make_optional(child_cost),
-                                                child_index == 0,
-                                                std::forward<BufferArgs>(buffer_args)...);
     }
 }
 

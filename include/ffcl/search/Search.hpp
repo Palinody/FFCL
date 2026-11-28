@@ -153,14 +153,8 @@ template <typename ForwardedBufferBatch,
           typename std::
               enable_if_t<common::is_iterable_of_static_base<ForwardedBufferBatch, buffer::StaticBuffer>::value, bool>>
 ForwardedBufferBatch Searcher<ReferenceIndexer>::operator()(ForwardedBufferBatch&& forwarded_buffer_batch) const {
-    auto buffer_batch = std::forward<ForwardedBufferBatch>(forwarded_buffer_batch);
-
-    std::for_each(buffer_batch.begin(),
-                  buffer_batch.end(),
-                  // update each buffer inplace
-                  [this](auto& buffer) { buffer = (*this)(std::move(buffer)); });
-
-    return buffer_batch;
+    // forward to the traverser, the same way the single query does
+    return tree_traverser_(std::forward<ForwardedBufferBatch>(forwarded_buffer_batch));
 }
 
 template <typename ReferenceIndexer>
