@@ -151,6 +151,7 @@ set(HEADER_FILES
     include/ffcl/datastruct/vector/FeaturesVector.hpp
     include/ffcl/datastruct/vector/FeaturesMask.hpp
     include/ffcl/datastruct/UnionFind.hpp
+    include/ffcl/datastruct/ConcurrentUnionFind.hpp
     include/ffcl/datastruct/Interval.hpp
 
     include/ffcl/common/Utils.hpp
@@ -215,6 +216,7 @@ if(MODE STREQUAL "gtest")
         test/src/common/math/heuristics/SilhouetteMethodTest.cpp
 
         test/src/datastruct/UnionFindTest.cpp
+        test/src/datastruct/ConcurrentUnionFindTest.cpp
         test/src/datastruct/IntervalTest.cpp
         test/src/datastruct/vector/FeaturesVectorTest.cpp
         test/src/datastruct/vector/FeaturesMaskTest.cpp
@@ -261,7 +263,7 @@ if(MODE STREQUAL "gtest")
         PROPERTIES LABELS "utilities"
     )
     set_tests_properties(
-        UnionFindTest IntervalTest FeaturesVectorTest FeaturesMaskTest PairwiseDistanceMatrixTest
+        UnionFindTest ConcurrentUnionFindTest IntervalTest FeaturesVectorTest FeaturesMaskTest PairwiseDistanceMatrixTest
         BoundsDistanceTest
         PROPERTIES LABELS "datastruct"
     )
