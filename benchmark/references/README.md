@@ -17,11 +17,12 @@ nothing here is hand-edited. See [Reproducing](#reproducing) for the commands.
   DBSCAN and EMST build their internal tree at mlpack's own default of 20, which the public
   constructors do not expose; that is noted where it applies.
 - **Threads** 1 and 6, pinned with `taskset` to one hardware thread per physical core,
-  `OMP_NUM_THREADS` / `PARLAY_NUM_THREADS` set per row. nanoflann, FLANN, pico_tree and
-  mlpack are single-threaded by construction.
+  `OMP_NUM_THREADS` / `PARLAY_NUM_THREADS` set per row and the OpenMP threads bound to those
+  CPUs with `OMP_PROC_BIND` / `OMP_PLACES`. nanoflann, FLANN, pico_tree and mlpack are
+  single-threaded by construction.
 - **Timing** 3 tries per run, geometric mean over the 7 datasets, in ms; every multi-thread
-  row is the best of 3 whole runs. Index build is included in every clustering row and
-  excluded from the standalone kNN/radius rows.
+  row is the best of 5 whole runs, ranked by median. Index build is included in every
+  clustering row and excluded from the standalone kNN/radius rows.
 - **Conventions** kNN 1 000 queries k = 2 with k counting the sample itself; DBSCAN radius
   0.5 with min_pts = 5 including the sample; MST over mutual reachability with k = 2;
   HDBSCAN `min_cluster_size` = 20, `min_samples` = 1 (k = 2).
