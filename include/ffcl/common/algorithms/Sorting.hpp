@@ -3,9 +3,13 @@
 #include "ffcl/common/Utils.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>  // std::ptrdiff_t
 #include <cstddef>  // std::size_t
+#include <cstdint>
+#include <limits>
 #include <memory>
+#include <type_traits>
 #include <vector>
 
 // The selectors below are a *fat-pivot* quickselect: a Hoare two-pointer partition with a median-of-three
@@ -21,6 +25,42 @@
 // indices, 2 features, 2 000 repetitions of one median selection): see the commit message.
 
 namespace ffcl::common::algorithms {
+
+// Stable radix sort of `order` by `keys`, eight bits at a time, least significant first. `buffer` is
+// scratch of the same size as `order` and is left holding the last pass's input, so the caller must
+// not rely on its contents.
+template <typename Key, typename Index>
+void stable_radix_sort_by_key(const std::vector<Key>& keys, std::vector<Index>& order, std::vector<Index>& buffer) {
+    static_assert(std::is_unsigned_v<Key>, "The sort key must be an unsigned integer.");
+
+    Key max_key = 0;
+    for (const auto& key : keys) {
+        max_key = std::max(max_key, key);
+    }
+
+    constexpr std::size_t kBitsPerPass = 8;
+    constexpr std::size_t kBuckets      = std::size_t{1} << kBitsPerPass;
+
+    for (std::size_t shift = 0; shift < std::numeric_limits<Key>::digits; shift += kBitsPerPass) {
+        if (shift != 0 && (max_key >> shift) == 0) {
+            break;
+        }
+        auto count = std::array<std::size_t, kBuckets>{};
+        for (const auto index : order) {
+            ++count[(keys[index] >> shift) & (kBuckets - 1)];
+        }
+        std::size_t sum = 0;
+        for (auto& value : count) {
+            const auto current = value;
+            value              = sum;
+            sum += current;
+        }
+        for (const auto index : order) {
+            buffer[count[(keys[index] >> shift) & (kBuckets - 1)]++] = index;
+        }
+        order.swap(buffer);
+    }
+}
 
 template <typename IndicesIterator, typename SamplesIterator>
 std::size_t median_index_of_three(const IndicesIterator& indices_range_first,

@@ -155,8 +155,12 @@ set(HEADER_FILES
     include/ffcl/datastruct/UnionFind.hpp
     include/ffcl/datastruct/ConcurrentUnionFind.hpp
     include/ffcl/datastruct/Interval.hpp
+    include/ffcl/datastruct/grid/SparseGrid.hpp
+    include/ffcl/datastruct/grid/CellStencil.hpp
+    include/ffcl/datastruct/grid/CellAdjacency.hpp
 
     include/ffcl/common/Utils.hpp
+    include/ffcl/common/Parallel.hpp
     include/ffcl/common/Timer.hpp
     include/ffcl/common/algorithms/Sorting.hpp
     include/ffcl/common/math/statistics/Statistics.hpp
@@ -225,6 +229,9 @@ if(MODE STREQUAL "gtest")
         test/src/datastruct/vector/FeaturesMaskTest.cpp
         test/src/datastruct/matrix/PairwiseDistanceMatrixTest.cpp
         test/src/datastruct/bounds/distance/BoundsDistanceTest.cpp
+        test/src/datastruct/grid/SparseGridTest.cpp
+        test/src/datastruct/grid/CellStencilTest.cpp
+        test/src/datastruct/grid/CellAdjacencyTest.cpp
 
         test/src/datastruct/tree/kdtree/KDTreeTest.cpp
         test/src/datastruct/tree/kdtree/KDTreeAlgorithmsTest.cpp
@@ -267,7 +274,7 @@ if(MODE STREQUAL "gtest")
     )
     set_tests_properties(
         UnionFindTest ConcurrentUnionFindTest IntervalTest FeaturesVectorTest SmallVectorTest FeaturesMaskTest
-        PairwiseDistanceMatrixTest BoundsDistanceTest
+        PairwiseDistanceMatrixTest BoundsDistanceTest SparseGridTest CellStencilTest CellAdjacencyTest
         PROPERTIES LABELS "datastruct"
     )
     set_tests_properties(
