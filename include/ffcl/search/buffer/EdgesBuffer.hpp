@@ -252,8 +252,8 @@ void EdgesBuffer<QueryIndexer, ReferenceIndexer>::base_case(const QueryNodePtr& 
                 query_indexer_const_ref_.begin() + static_cast<std::ptrdiff_t>(query_index + 1) * n_features,
                 reference_node->bound_);
 
-            squared_lower_bound =
-                std::max(squared_lower_bound, std::max(query_squared_core, reference_min_squared_core));
+            squared_lower_bound = common::math::heuristics::mutual_reachability_distance(
+                squared_lower_bound, query_squared_core, reference_min_squared_core);
 
             if (squared_lower_bound >= std::get<2>(component_best_edge_vec_[query_component])) {
                 continue;
@@ -279,8 +279,8 @@ void EdgesBuffer<QueryIndexer, ReferenceIndexer>::base_case(const QueryNodePtr& 
                 reference_indexer_const_ref_.begin() + static_cast<std::ptrdiff_t>(reference_index) * n_features,
                 reference_indexer_const_ref_.begin() + static_cast<std::ptrdiff_t>(reference_index + 1) * n_features);
 
-            const auto squared_mutual_reachability =
-                std::max(squared_distance, std::max(query_squared_core, reference_squared_core));
+            const auto squared_mutual_reachability = common::math::heuristics::mutual_reachability_distance(
+                squared_distance, query_squared_core, reference_squared_core);
 
             if (squared_mutual_reachability < std::get<2>(component_best_edge_vec_[query_component]) ||
                 !component_has_edge_vec_[query_component]) {
@@ -422,7 +422,8 @@ auto EdgesBuffer<QueryIndexer, ReferenceIndexer>::cost(const QueryNodePtr&     q
     const auto min_squared_core =
         std::max(node_min_squared_core_distance(query_node), node_min_squared_core_distance(reference_node));
 
-    squared_min_distance = std::max(squared_min_distance, min_squared_core);
+    squared_min_distance = common::math::heuristics::mutual_reachability_distance(
+        squared_min_distance, min_squared_core, min_squared_core);
 
     return node_max_bound_vec_[query_node->node_id()] <= squared_min_distance
                ? std::nullopt
@@ -513,22 +514,19 @@ void EdgesBuffer<QueryIndexer, ReferenceIndexer>::seed() {
         return;
     }
     // Internal nodes own no samples, so the root's own range is empty. The sample range in tree order runs
-    // from the leftmost leaf's first index to the rightmost leaf's last one.
-    auto leftmost_leaf = root;
-    while (!leftmost_leaf->is_leaf()) {
-        leftmost_leaf = leftmost_leaf->left_;
-    }
-    auto rightmost_leaf = root;
-    while (!rightmost_leaf->is_leaf()) {
-        rightmost_leaf = rightmost_leaf->right_;
+    // from the leftmost leaf's first index to the rightmost leaf's last one; when the leaves are not one
+    // contiguous block there is no such order and the seeding is skipped, which is the safe choice.
+    const auto index_range = query_indexer_const_ref_.samples_in_tree_order();
+
+    if (index_range.empty()) {
+        return;
     }
     const auto n_features = query_indexer_const_ref_.n_features();
     const auto samples    = query_indexer_const_ref_.begin();
 
     auto previous_index = std::optional<IndexType>{};
 
-    for (auto index_it = leftmost_leaf->indices_range_.first(); index_it != rightmost_leaf->indices_range_.last();
-         ++index_it) {
+    for (auto index_it = index_range.begin(); index_it != index_range.end(); ++index_it) {
         const auto sample_index = static_cast<IndexType>(*index_it);
 
         if (previous_index) {
@@ -542,10 +540,10 @@ void EdgesBuffer<QueryIndexer, ReferenceIndexer>::seed() {
                     samples + static_cast<std::ptrdiff_t>(sample_index) * n_features,
                     samples + static_cast<std::ptrdiff_t>(sample_index + 1) * n_features);
 
-                const auto squared_mutual_reachability =
-                    std::max(squared_distance,
-                             std::max(squared_core_distances_ptr_[static_cast<std::size_t>(*previous_index)],
-                                      squared_core_distances_ptr_[static_cast<std::size_t>(sample_index)]));
+                const auto squared_mutual_reachability = common::math::heuristics::mutual_reachability_distance(
+                    squared_distance,
+                    squared_core_distances_ptr_[static_cast<std::size_t>(*previous_index)],
+                    squared_core_distances_ptr_[static_cast<std::size_t>(sample_index)]);
 
                 offer_edge(*previous_index, sample_index, squared_mutual_reachability);
             }

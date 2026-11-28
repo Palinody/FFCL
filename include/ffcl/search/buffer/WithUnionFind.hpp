@@ -76,9 +76,10 @@ class WithUnionFind : public StaticBuffer<WithUnionFind<DistancesIterator, Bound
         if (!core_distances_ptr_) {
             return distance_candidate;
         }
-        return std::max(distance_candidate,
-                        std::max(core_distances_ptr_[query_index_],
-                                 core_distances_ptr_[static_cast<std::size_t>(index_candidate)]));
+        return common::math::heuristics::mutual_reachability_distance(
+            distance_candidate,
+            core_distances_ptr_[query_index_],
+            core_distances_ptr_[static_cast<std::size_t>(index_candidate)]);
     }
 
     // `squared_distance_candidate` is what the bound reported: the squared distance to the query.

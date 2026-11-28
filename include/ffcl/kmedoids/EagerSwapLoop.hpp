@@ -14,6 +14,7 @@
 // Every candidate before the accepted one saw exactly the state the sequential loop would have shown
 // it and was rejected, so the sequence of applied swaps is the same as the sequential one.
 
+#include "ffcl/common/Parallel.hpp"
 #include "ffcl/common/Utils.hpp"
 
 #include <cstddef>
@@ -31,7 +32,7 @@ inline constexpr std::size_t kCandidatesPerThread = 16;
 
 inline auto eager_swap_batch_size(std::size_t n_samples) -> std::size_t {
 #if defined(_OPENMP) && THREADS_ENABLED == true
-    const auto n_threads = static_cast<std::size_t>(std::max(1, omp_get_max_threads()));
+    const auto n_threads = common::thread_count();
 
     if (n_threads == 1) {
         // one thread: a batch would only evaluate candidates the sequential loop never reaches

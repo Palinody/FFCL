@@ -376,6 +376,18 @@ auto squared_auto_distance(const LeftFeaturesIterator&  left_features_range_firs
     }
 }
 
+// HDBSCAN's mutual reachability: the largest of the distance and the two core distances. It is what the
+// Boruvka steps and the edge buffers rank candidates by.
+//
+// The same formula works on squared distances and on lower bounds, because the largest of three values is
+// monotone in each of them, so every call site can use it without converting first.
+template <typename DistanceType>
+auto mutual_reachability_distance(const DistanceType& distance,
+                                  const DistanceType& left_core_distance,
+                                  const DistanceType& right_core_distance) -> DistanceType {
+    return std::max(distance, std::max(left_core_distance, right_core_distance));
+}
+
 // Inverse of `squared_auto_distance`: the distance a caller reports, which is the Euclidean one for
 // floating-point features.
 template <typename DistanceType>

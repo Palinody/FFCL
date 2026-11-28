@@ -118,4 +118,15 @@ TEST(DistancesTest, TemplatedUnrolledSumMatchesTheGenericReduction) {
     }
 }
 
+// The mutual reachability distance is the largest of the distance and the two core distances, and it
+// works on squared values and lower bounds as well.
+TEST(DistancesTest, MutualReachabilityIsTheLargestOfTheThree) {
+    EXPECT_FLOAT_EQ(heuristics::mutual_reachability_distance(1.0F, 2.0F, 3.0F), 3.0F);
+    EXPECT_FLOAT_EQ(heuristics::mutual_reachability_distance(5.0F, 2.0F, 3.0F), 5.0F);
+    EXPECT_FLOAT_EQ(heuristics::mutual_reachability_distance(1.0F, 3.0F, 2.0F), 3.0F);
+    // symmetric in the two core distances
+    EXPECT_FLOAT_EQ(heuristics::mutual_reachability_distance(1.0F, 2.0F, 3.0F),
+                    heuristics::mutual_reachability_distance(1.0F, 3.0F, 2.0F));
+}
+
 }  // namespace

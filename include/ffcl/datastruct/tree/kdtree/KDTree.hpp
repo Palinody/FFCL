@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ffcl/common/IteratorRange.hpp"
 #include "ffcl/common/Utils.hpp"
 
 #include "ffcl/datastruct/tree/kdtree/KDNodeView.hpp"
@@ -166,6 +167,11 @@ class KDTree {
     constexpr auto cend() const;
 
     constexpr auto root() const;
+
+    // The sample indices in tree order: internal nodes own no samples, so the span runs from the
+    // leftmost leaf's first index to the rightmost leaf's last one. Empty when the leaves do not cover
+    // the samples in one contiguous block, which a caller has to treat as "no tree order available".
+    auto samples_in_tree_order() const -> common::IteratorRange<IndicesIteratorType>;
 
     constexpr auto operator[](std::size_t sample_index) const;
 
@@ -366,6 +372,34 @@ constexpr auto KDTree<IndicesIterator, SamplesIterator>::cbegin() const {
 template <typename IndicesIterator, typename SamplesIterator>
 constexpr auto KDTree<IndicesIterator, SamplesIterator>::cend() const {
     return samples_range_last_;
+}
+
+template <typename IndicesIterator, typename SamplesIterator>
+auto KDTree<IndicesIterator, SamplesIterator>::samples_in_tree_order() const
+    -> common::IteratorRange<IndicesIteratorType> {
+    if (!root_) {
+        return {};
+    }
+    auto leftmost = root_;
+    while (leftmost && !leftmost->is_leaf()) {
+        leftmost = leftmost->left_;
+    }
+    auto rightmost = root_;
+    while (rightmost && !rightmost->is_leaf()) {
+        rightmost = rightmost->right_;
+    }
+    if (!leftmost || !rightmost) {
+        return {};
+    }
+    const auto first = leftmost->indices_range_.first();
+    const auto last  = rightmost->indices_range_.last();
+
+    // The leaves partition the index range, so a contiguous span is exactly `n_samples_` long. Anything
+    // longer means the leaves are not one block and the callers must not rely on the order.
+    if (static_cast<std::size_t>(std::distance(first, last)) != n_samples_) {
+        return {};
+    }
+    return {first, last};
 }
 
 template <typename IndicesIterator, typename SamplesIterator>
