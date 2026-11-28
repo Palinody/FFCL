@@ -7,6 +7,9 @@ over the harness's own tries cannot absorb that. Running the whole workload seve
 the fastest run per (library, algorithm, stage, dataset) does absorb it, and the winning row still
 carries the mean and median of its own tries.
 
+Rows are ranked by their median, not their mean: one disturbed try out of three moves the mean by a
+factor, the median not at all, so the median picks the run that was actually clean.
+
     best_of_runs.py --threads 6 run_1.json run_2.json run_3.json > merged.json
 
 Every input file uses the project's one-JSON-object-per-line schema.
@@ -41,7 +44,7 @@ def main():
         if key not in best:
             order.append(key)
             best[key] = row
-        elif row["mean"] < best[key]["mean"]:
+        elif row["median"] < best[key]["median"]:
             best[key] = row
 
     for key in order:

@@ -39,7 +39,7 @@ for dim in ${FFCL_MATRIX_DIMS:-2 3 4}; do
 
     leaves="${FFCL_MATRIX_LEAVES:-$LEAF_REFERENCE $LEAF_TUNED}"
     for leaf in $leaves; do
-        for threads in 1 "$THREADS"; do
+        for threads in ${FFCL_MATRIX_THREADS:-1 $THREADS}; do
             label="ffcl_${dim}d_l${leaf}_t${threads}"
             out="$OUT/$label.json"
             : > "$out"
