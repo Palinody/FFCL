@@ -33,6 +33,10 @@ inline auto eager_swap_batch_size(std::size_t n_samples) -> std::size_t {
 #if defined(_OPENMP) && THREADS_ENABLED == true
     const auto n_threads = static_cast<std::size_t>(std::max(1, omp_get_max_threads()));
 
+    if (n_threads == 1) {
+        // one thread: a batch would only evaluate candidates the sequential loop never reaches
+        return 1;
+    }
     return std::min(n_samples, std::max<std::size_t>(1, kCandidatesPerThread * n_threads));
 #else
     common::ignore_parameters(n_samples);
@@ -57,13 +61,18 @@ void eager_swap_loop(std::size_t   n_samples,
     results.resize(batch_size);
 
     std::size_t next_index = 0;
+    // A batch is wasted work when an early candidate is accepted, which is the common case while the
+    // medoids are still moving. The batch therefore starts at one - the sequential loop - and doubles
+    // after every fully rejected batch, up to `batch_size`. The result does not depend on the batch
+    // size, only the amount of work done in parallel.
+    std::size_t current_batch_size = 1;
 
     while (next_index < n_samples) {
         candidates.clear();
 
         // the skip test is evaluated against the buffers as they are now, which is what the sequential
         // loop would see for these candidates
-        while (next_index < n_samples && candidates.size() < batch_size) {
+        while (next_index < n_samples && candidates.size() < current_batch_size) {
             if (!skip(next_index)) {
                 candidates.emplace_back(next_index);
             }
@@ -74,6 +83,9 @@ void eager_swap_loop(std::size_t   n_samples,
         }
         const auto batch_count = candidates.size();
 
+        if (batch_count > results.size()) {
+            results.resize(batch_count);
+        }
 #if defined(_OPENMP) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(static)
 #endif
@@ -90,12 +102,14 @@ void eager_swap_loop(std::size_t   n_samples,
             }
         }
         if (accepted_index == batch_count) {
+            current_batch_size = std::min(batch_size, 2 * current_batch_size);
             continue;
         }
         apply(candidates[accepted_index], results[accepted_index]);
 
         // everything after the applied candidate has to be re-evaluated against the new buffers
-        next_index = candidates[accepted_index] + 1;
+        next_index         = candidates[accepted_index] + 1;
+        current_batch_size = 1;
     }
 }
 

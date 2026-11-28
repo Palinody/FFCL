@@ -15,6 +15,9 @@
 
 namespace kmeans::utils {
 
+// Below this many samples the thread team costs more than the loop it splits.
+inline constexpr std::size_t kMinParallelSamples = 1024;
+
 // The nearest-centroid search compares squared distances so that no square root is taken per candidate.
 // The metric follows the feature type, the same way `common::math::heuristics::auto_distance` does:
 // Euclidean for floating point features, Manhattan for integral ones. A Manhattan distance is already
@@ -264,6 +267,9 @@ std::vector<std::size_t> samples_to_nearest_centroid_indices(
     // contains the indices from each sample to the nearest centroid
     auto nearest_centroid_indices = std::vector<std::size_t>(n_samples);
 
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#pragma omp parallel for schedule(static) if (n_samples >= kMinParallelSamples)
+#endif
     for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
         const auto sample_first = samples_range_first + static_cast<std::ptrdiff_t>(sample_index * n_features);
 
@@ -292,6 +298,9 @@ std::vector<typename std::iterator_traits<SamplesIterator>::value_type> samples_
     // contains the distances from each sample to the nearest centroid
     auto nearest_centroid_distances = std::vector<DataType>(n_samples);
 
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#pragma omp parallel for schedule(static) if (n_samples >= kMinParallelSamples)
+#endif
     for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
         const auto sample_first = samples_range_first + static_cast<std::ptrdiff_t>(sample_index * n_features);
 
@@ -321,6 +330,9 @@ std::vector<typename std::iterator_traits<SamplesIterator>::value_type> samples_
     auto second_nearest_centroid_distances = std::vector<DataType>(n_samples);
 
     // iterate over all the samples
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#pragma omp parallel for schedule(static) if (n_samples >= kMinParallelSamples)
+#endif
     for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
         auto first_min_distance  = std::numeric_limits<DataType>::max();
         auto second_min_distance = std::numeric_limits<DataType>::max();
