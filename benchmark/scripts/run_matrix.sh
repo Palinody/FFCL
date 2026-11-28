@@ -23,7 +23,9 @@ LEAF_REFERENCE=40
 LEAF_TUNED=16
 THREADS=6
 # A multi-thread row is the best of this many whole runs, see benchmark/scripts/best_of_runs.py.
-MULTI_THREAD_RUNS=3
+# Five, not three: on a desktop one disturbed run in three is common enough that three still
+# leaves a bad row behind.
+MULTI_THREAD_RUNS=5
 PYTHON="${FFCL_PYTHON:-python3}"
 
 # shellcheck source=benchmark/scripts/cpu_topology.sh

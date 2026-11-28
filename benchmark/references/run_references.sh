@@ -18,7 +18,7 @@ OUT="${2:?output directory}"
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 PYTHON="${FFCL_PYTHON:-python3}"
 # A multi-thread row is the best of this many whole runs, see ../scripts/best_of_runs.py.
-MULTI_THREAD_RUNS=3
+MULTI_THREAD_RUNS=5
 
 # shellcheck source=benchmark/scripts/cpu_topology.sh
 . "$REPO/benchmark/scripts/cpu_topology.sh"

@@ -438,9 +438,9 @@ def main():
     out.append("parallel build, so their FFCL MST and HDBSCAN rows are pessimistic by that factor.\n")
 
     out.append("**FFCL is not the leader against the specialised C++ trees, but it is close on MST.**")
-    out.append("pico_tree wins the build and the kNN query at every dimension; ArborX wins the MST and the")
-    out.append("dendrogram. FFCL's own wins are full HDBSCAN against the Python `hdbscan` at every")
-    out.append("dimension, and DBSCAN at 2-D and 4-D.\n")
+    out.append("pico_tree wins the build and the kNN query at every dimension on one thread, and ArborX")
+    out.append("wins the MST and the dendrogram. FFCL's own wins are the threaded kNN row, full HDBSCAN")
+    out.append("against the Python `hdbscan` at every dimension, and DBSCAN at 2-D and 4-D.\n")
 
     out.append("**kNN.** FFCL (serial) is behind nanoflann by")
     out.append(", ".join(f"{ratio(m.get('ffcl-ser','kdtree','knn',d,1), m.get('nanoflann','kdtree','knn',d,1)):.2f}x at {d}-D"
@@ -450,7 +450,10 @@ def main():
     out.append(", ".join(f"{ratio(m.get('sklearn','kdtree','knn',d,1), m.get('ffcl-ser','kdtree','knn',d,1)):.2f}x at {d}-D"
                          for d in DIMS) + " and scipy by")
     out.append(", ".join(f"{ratio(m.get('scipy','kdtree','knn',d,1), m.get('ffcl-ser','kdtree','knn',d,1)):.2f}x at {d}-D"
-                         for d in DIMS) + ". It is 5th of the 8 kNN implementations, also behind FLANN and ArborX.\n")
+                         for d in DIMS) + ". It is 5th of the 8 kNN implementations, also behind FLANN and ArborX.")
+    out.append("The parallel build's kNN row is threaded now, so at six threads it is the fastest kNN at")
+    out.append(", ".join(f"{d}-D ({m.get('ffcl-par','kdtree','knn',d,6):.2f} ms against ArborX's "
+                         f"{m.get('arborx','kdtree','knn',d,6):.2f})" for d in DIMS) + ".\n")
 
     out.append("**Build.** FFCL builds in")
     out.append(", ".join(f"{m.get('ffcl-ser','kdtree','tree_build',d,1):.2f} ms at {d}-D" for d in DIMS) + ", against")
