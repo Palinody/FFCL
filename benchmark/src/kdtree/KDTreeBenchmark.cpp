@@ -53,9 +53,14 @@ void benchmark_kdtree(std::ostream& results, std::size_t k_n_queries, std::size_
             measure_and_emit(results, measurement, [&] {
                 auto searcher = search::Searcher<IndexerType>(prepared_indexer);
 
-                auto results_buffer = std::vector<float>{};
-                results_buffer.reserve(n_queries * k_nearest_neighbors);
+                // One slot per query, so the queries can be spread over the threads without a lock.
+                auto furthest_distances = std::vector<float>(n_queries);
 
+#if defined(_OPENMP) && THREADS_ENABLED == true
+                // The searcher only reads the tree, so every thread can traverse it at the same time.
+                // Dynamic scheduling keeps the threads busy when the query cost varies.
+#pragma omp parallel for schedule(dynamic, 16)
+#endif
                 for (std::size_t query_index = 0; query_index < n_queries; ++query_index) {
                     auto buffer = searcher(search::buffer::Unsorted<decltype(prepared_samples.begin())>(
                         searcher.features_range_first(query_index),
@@ -63,9 +68,9 @@ void benchmark_kdtree(std::ostream& results, std::size_t k_n_queries, std::size_
                         k_nearest_neighbors));
 
                     // keep the traversal from being optimised away
-                    results_buffer.emplace_back(buffer.furthest_distance());
+                    furthest_distances[query_index] = buffer.furthest_distance();
                 }
-                (void)results_buffer;
+                (void)furthest_distances;
             });
         }
     }
