@@ -16,36 +16,39 @@
 
 namespace ffcl::datastruct::kdtree::algorithms {
 
+// The feature with the largest extent on the node's box. An empty `feature_mask` makes every feature a
+// candidate.
 template <typename Bound>
-std::size_t select_longest_axis(const Bound& bound) {
-    const auto comparison = [](const auto& lhs, const auto& rhs) {
-        return common::abs(lhs.lower_bound() - lhs.upper_bound()) < common::abs(rhs.lower_bound() - rhs.upper_bound());
-    };
-    const auto it = std::max_element(bound.segments_begin(), bound.segments_end(), comparison);
-    return std::distance(bound.segments_begin(), it);
-}
-
-template <typename Bound>
-std::size_t select_longest_axis(const Bound& bound, const std::vector<std::size_t>& feature_mask) {
+std::size_t select_longest_axis(const Bound& bound, const std::vector<std::size_t>& feature_mask = {}) {
     using DataType = typename Bound::ValueType;
 
     static_assert(std::is_trivial_v<DataType>, "DataType must be trivial.");
 
-    // feature index of the greatest range dimension in the kd bounding box at the indices of the feature_mask
-    std::size_t current_max_range_feature_index = 0;
-    DataType    current_max_range               = 0;
+    const auto range_of = [&](std::size_t feature_index) {
+        return common::abs(bound.segment_at(feature_index).upper_bound() - bound.segment_at(feature_index).lower_bound());
+    };
 
-    // "feature_index"s are only the ones specified in the feature_mask
-    for (std::size_t feature_index : feature_mask) {
-        const auto max_range_candidate =
-            common::abs(bound.segment_at(feature_index).upper_bound() - bound.segment_at(feature_index).lower_bound());
+    const auto n_candidates = feature_mask.empty() ? bound.n_features() : feature_mask.size();
+    const auto candidate_of = [&](std::size_t position) {
+        return feature_mask.empty() ? position : feature_mask[position];
+    };
 
-        if (max_range_candidate > current_max_range) {
-            current_max_range_feature_index = feature_index;
-            current_max_range               = max_range_candidate;
+    // Start from the first candidate rather than from zero, so a box with no extent at all still returns a
+    // feature the mask allows instead of feature 0.
+    std::size_t argmax_feature_index = candidate_of(0);
+    DataType    max_range            = range_of(argmax_feature_index);
+
+    for (std::size_t position = 1; position < n_candidates; ++position) {
+        const auto feature_index = candidate_of(position);
+        const auto range         = range_of(feature_index);
+
+        // strict, so ties keep the first candidate, the same choice `std::max_element` made
+        if (range > max_range) {
+            max_range            = range;
+            argmax_feature_index = feature_index;
         }
     }
-    return current_max_range_feature_index;
+    return argmax_feature_index;
 }
 
 // Longest axis of the tight box around exactly two samples, without building the box. An empty
@@ -68,22 +71,17 @@ std::size_t select_longest_axis_of_two_samples(const IndicesIterator&          i
         return common::abs(lower_bound - upper_bound);
     };
 
-    std::size_t argmax_feature_index = 0;
-    DataType    max_range            = 0;
+    const auto n_candidates = feature_mask.empty() ? n_features : feature_mask.size();
+    const auto candidate_of = [&](std::size_t position) {
+        return feature_mask.empty() ? position : feature_mask[position];
+    };
 
-    if (feature_mask.empty()) {
-        for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
-            const auto range = range_of(feature_index);
+    std::size_t argmax_feature_index = candidate_of(0);
+    DataType    max_range            = range_of(argmax_feature_index);
 
-            if (range > max_range) {
-                max_range            = range;
-                argmax_feature_index = feature_index;
-            }
-        }
-        return argmax_feature_index;
-    }
-    for (const auto feature_index : feature_mask) {
-        const auto range = range_of(feature_index);
+    for (std::size_t position = 1; position < n_candidates; ++position) {
+        const auto feature_index = candidate_of(position);
+        const auto range         = range_of(feature_index);
 
         if (range > max_range) {
             max_range            = range;
@@ -93,13 +91,16 @@ std::size_t select_longest_axis_of_two_samples(const IndicesIterator&          i
     return argmax_feature_index;
 }
 
+// The feature of largest variance over a sample of the node's indices. An empty `feature_mask` makes
+// every feature a candidate.
 template <typename IndicesIterator, typename SamplesIterator, typename Bound>
-std::size_t select_largest_variance_axis(const IndicesIterator& indices_range_first,
-                                         const IndicesIterator& indices_range_last,
-                                         const SamplesIterator& samples_range_first,
-                                         const SamplesIterator& samples_range_last,
-                                         std::size_t            n_features,
-                                         double                 n_samples_rate) {
+std::size_t select_largest_variance_axis(const IndicesIterator&          indices_range_first,
+                                         const IndicesIterator&          indices_range_last,
+                                         const SamplesIterator&          samples_range_first,
+                                         const SamplesIterator&          samples_range_last,
+                                         std::size_t                     n_features,
+                                         double                          n_samples_rate,
+                                         const std::vector<std::size_t>& feature_mask = {}) {
     assert(n_samples_rate >= 0 && n_samples_rate <= 1);
 
     static_assert(common::is_iterator<IndicesIterator>::value, "IndicesIterator is not an iterator");
@@ -117,7 +118,7 @@ std::size_t select_largest_variance_axis(const IndicesIterator& indices_range_fi
     const std::size_t n_choices = n_samples_rate * n_samples;
 
     // select the axis based on variance only if the number of selected samples is greater than 2
-    if (n_choices > 2) {
+    if (n_choices > 2 && feature_mask.empty()) {
         // Sample in place: draw positions uniformly from the node's own index range and accumulate the
         // per-feature sums directly. This runs once per internal node, so the sums live on the stack for
         // the usual dimensions rather than in a heap block per node.
@@ -156,24 +157,33 @@ std::size_t select_largest_variance_axis(const IndicesIterator& indices_range_fi
     }
     // else if the number of samples is greater than or equal to the minimum number of samples to compute the variance,
     // compute the variance with the minimum number of samples, which is 3
-    if (n_samples > 2) {
-        const auto random_indices = common::math::random::select_n_elements(indices_range_first, indices_range_last, 3);
+    if (n_choices > 2 || n_samples > 2) {
+        const auto n_selected     = n_choices > 2 ? n_choices : std::size_t{3};
+        const auto random_indices = common::math::random::select_n_elements(indices_range_first, indices_range_last, n_selected);
         // return the feature index with the maximum variance
+        if (feature_mask.empty()) {
+            return common::math::statistics::argmax_variance_per_feature(random_indices.begin(),
+                                                                         random_indices.end(),
+                                                                         samples_range_first,
+                                                                         samples_range_last,
+                                                                         n_features);
+        }
         return common::math::statistics::argmax_variance_per_feature(random_indices.begin(),
                                                                      random_indices.end(),
                                                                      samples_range_first,
                                                                      samples_range_last,
-                                                                     n_features);
+                                                                     n_features,
+                                                                     feature_mask);
     }
     // select the axis according to the dimension with the most spread between 2 points
     if (n_samples == 2) {
-        return select_longest_axis_of_two_samples(indices_range_first,
-                                                  samples_range_first,
-                                                  n_features,
-                                                  /*feature_mask=*/{});
+        return select_longest_axis_of_two_samples(indices_range_first, samples_range_first, n_features, feature_mask);
     }
-    // return a random axis if theres only one sample left
-    return common::math::random::uniform_distribution<std::size_t>(0, n_features - 1)();
+    // return a random axis among the candidates if there is only one sample left
+    if (feature_mask.empty()) {
+        return common::math::random::uniform_distribution<std::size_t>(0, n_features - 1)();
+    }
+    return feature_mask[common::math::random::uniform_distribution<std::size_t>(0, feature_mask.size() - 1)()];
 }
 
 // Which selector `quickselect_median` uses. Both produce the same pivot convention (the pivot is the
@@ -294,61 +304,6 @@ auto midpoint_range(const IndicesIterator& indices_range_first,
                            std::make_pair(median_it, indices_range_last));
 }
 
-template <typename IndicesIterator, typename SamplesIterator, typename Bound>
-std::size_t select_largest_variance_axis(const IndicesIterator&          indices_range_first,
-                                         const IndicesIterator&          indices_range_last,
-                                         const SamplesIterator&          samples_range_first,
-                                         const SamplesIterator&          samples_range_last,
-                                         std::size_t                     n_features,
-                                         double                          n_samples_rate,
-                                         const std::vector<std::size_t>& feature_mask) {
-    assert(0 <= n_samples_rate && n_samples_rate <= 1);
-
-    static_assert(common::is_iterator<IndicesIterator>::value, "IndicesIterator is not an iterator");
-    static_assert(common::is_iterator<SamplesIterator>::value, "SamplesIterator is not an iterator");
-
-    using IndexType = typename std::iterator_traits<IndicesIterator>::value_type;
-    using DataType  = typename std::iterator_traits<SamplesIterator>::value_type;
-
-    static_assert(std::is_integral_v<IndexType>, "IndexType must be integer.");
-    static_assert(std::is_trivial_v<DataType>, "DataType must be trivial.");
-
-    const std::size_t n_samples = std::distance(indices_range_first, indices_range_last);
-
-    // set the number of samples as a fraction of the input
-    const std::size_t n_choices = n_samples_rate * n_samples;
-
-    // select the axis based on variance only if the number of selected samples is greater than 2
-    if (n_choices > 2) {
-        const auto random_indices =
-            common::math::random::select_n_elements(indices_range_first, indices_range_last, n_choices);
-        // return the feature index with the maximum variance
-        return common::math::statistics::argmax_variance_per_feature(random_indices.begin(),
-                                                                     random_indices.end(),
-                                                                     samples_range_first,
-                                                                     samples_range_last,
-                                                                     n_features,
-                                                                     feature_mask);
-    }
-    // else if the number of samples is greater than or equal to the minimum number of samples to compute the variance,
-    // compute the variance with the minimum number of samples, which is 3
-    if (n_samples > 2) {
-        const auto random_indices = common::math::random::select_n_elements(indices_range_first, indices_range_last, 3);
-        // return the feature index with the maximum variance
-        return common::math::statistics::argmax_variance_per_feature(random_indices.begin(),
-                                                                     random_indices.end(),
-                                                                     samples_range_first,
-                                                                     samples_range_last,
-                                                                     n_features,
-                                                                     feature_mask);
-    }
-    // select the axis according to the dimension with the most spread between 2 points
-    if (n_samples == 2) {
-        return select_longest_axis_of_two_samples(indices_range_first, samples_range_first, n_features, feature_mask);
-    }
-    // return a random axis if theres only one sample left
-    return common::math::random::uniform_distribution<std::size_t>(0, n_features - 1)();
-}
 template <typename ForwardedIndicesIteratorPair, typename SamplesIterator>
 auto shift_median_to_leftmost_equal_value(std::size_t                    median_index,
                                           ForwardedIndicesIteratorPair&& left_indices_range,
