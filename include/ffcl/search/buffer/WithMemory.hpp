@@ -24,8 +24,8 @@ class WithMemory : public StaticBuffer<WithMemory<DistancesIterator, Bound>> {
     using IndexType    = std::size_t;
     using DistanceType = typename std::iterator_traits<DistancesIterator>::value_type;
 
-    using IndicesType   = std::vector<IndexType>;
-    using DistancesType = std::vector<DistanceType>;
+    using IndicesType   = datastruct::SmallVector<IndexType, kInlineBufferCapacity>;
+    using DistancesType = datastruct::SmallVector<DistanceType, kInlineBufferCapacity>;
 
     using IndicesIteratorType   = typename IndicesType::iterator;
     using DistancesIteratorType = DistancesIterator;
@@ -180,8 +180,8 @@ struct static_base_traits<WithMemory<DistancesIterator, Bound, VisitedIndices>> 
     using IndexType    = std::size_t;
     using DistanceType = typename std::iterator_traits<DistancesIterator>::value_type;
 
-    using IndicesType   = std::vector<IndexType>;
-    using DistancesType = std::vector<DistanceType>;
+    using IndicesType   = datastruct::SmallVector<IndexType, kInlineBufferCapacity>;
+    using DistancesType = datastruct::SmallVector<DistanceType, kInlineBufferCapacity>;
 
     using IndicesIteratorType   = typename IndicesType::iterator;
     using DistancesIteratorType = DistancesIterator;

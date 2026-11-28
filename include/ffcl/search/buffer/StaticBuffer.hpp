@@ -7,12 +7,18 @@
 
 #include "ffcl/datastruct/bounds/UnboundedBall.hpp"  // default bound
 
+#include "ffcl/datastruct/vector/SmallVector.hpp"
+
 #include <cstddef>
 #include <optional>
 #include <tuple>
 #include <vector>
 
 namespace ffcl::search::buffer {
+
+// Number of results a buffer holds inside itself before it spills to the heap. A k-nearest-neighbours
+// query with k up to this value therefore never allocates.
+inline constexpr std::size_t kInlineBufferCapacity = 16;
 
 // https://stackoverflow.com/questions/6006614/c-static-polymorphism-crtp-and-using-typedefs-from-derived-classes
 template <typename DerivedBuffer>

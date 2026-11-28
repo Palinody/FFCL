@@ -147,6 +147,7 @@ set(HEADER_FILES
     include/ffcl/datastruct/matrix/PairwiseDistanceMatrix.hpp
     include/ffcl/datastruct/matrix/PairwiseDistanceMatrixDynamic.hpp
     include/ffcl/datastruct/vector/FeaturesVector.hpp
+    include/ffcl/datastruct/vector/SmallVector.hpp
     include/ffcl/datastruct/vector/FeaturesMask.hpp
     include/ffcl/datastruct/UnionFind.hpp
     include/ffcl/datastruct/Interval.hpp
@@ -215,6 +216,7 @@ if(MODE STREQUAL "gtest")
         test/src/datastruct/UnionFindTest.cpp
         test/src/datastruct/IntervalTest.cpp
         test/src/datastruct/vector/FeaturesVectorTest.cpp
+        test/src/datastruct/vector/SmallVectorTest.cpp
         test/src/datastruct/vector/FeaturesMaskTest.cpp
         test/src/datastruct/matrix/PairwiseDistanceMatrixTest.cpp
         test/src/datastruct/bounds/distance/BoundsDistanceTest.cpp
@@ -258,7 +260,7 @@ if(MODE STREQUAL "gtest")
         PROPERTIES LABELS "utilities"
     )
     set_tests_properties(
-        UnionFindTest IntervalTest FeaturesVectorTest FeaturesMaskTest PairwiseDistanceMatrixTest
+        UnionFindTest IntervalTest FeaturesVectorTest SmallVectorTest FeaturesMaskTest PairwiseDistanceMatrixTest
         BoundsDistanceTest
         PROPERTIES LABELS "datastruct"
     )
