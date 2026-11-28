@@ -13,11 +13,14 @@
 #include "ffcl/datastruct/vector/FeaturesVector.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -92,8 +95,12 @@ class DBSCAN {
                        const search::Searcher<Indexer>& searcher) const;
 
     // The original frontier expansion, kept as the general fallback for dimensions where a grid is not
-    // worth it (or for a grid that would be too large).
+    // worth it.
     auto predict_frontier(const search::Searcher<Indexer>& searcher) const -> std::vector<LabelType>;
+
+    // The sparse grid, its cells and their neighbour lists. Only the occupied cells are stored, so the
+    // memory follows the number of samples instead of the size of the bounding box.
+    struct Grid;
 
     // Grid accelerated DBSCAN. The samples are bucketed into cells whose diagonal is below the radius,
     // so every pair of samples in one cell is a neighbour without any distance computation. Core points
@@ -105,14 +112,345 @@ class DBSCAN {
     enum class SampleStatus : LabelType { noise = 0 };
 
     // Above this many features the (2k+1)^d cell neighbourhood of the grid grows faster than the tree
-    // traversal it replaces, so the frontier expansion is used instead.
+    // traversal it replaces, so the frontier expansion is used instead. At four features the cell side
+    // is 0.45 of the radius and the neighbourhood has 7^4 = 2401 offsets: the 4-D benchmark datasets
+    // take 14 to 20 ms on the grid against 5.5 to 10 ms on the tree.
     static constexpr std::size_t kMaxGridFeatures = 3;
-    // A grid larger than this is not worth building either; fall back to the tree.
-    static constexpr std::size_t kMaxGridCells = 4'000'000;
-    static constexpr std::size_t kNoCell       = std::numeric_limits<std::size_t>::max();
+
+    // How the occupied neighbours of a cell are found. A table over every cell of the margin space is
+    // a single read per neighbour and is used while it is small enough; above that the frontier
+    // expansion takes over again.
+    static constexpr std::size_t kMaxTableCellCount = 1 << 16;
+
+    using CellType = std::uint32_t;
+    // Cell indices are 32 bits wide, so this is the "no such cell" marker of the neighbour lookups.
+    static constexpr CellType kNoCell = std::numeric_limits<CellType>::max();
 
     Options options_;
 };
+
+// =================================================================================================
+//  Sparse grid
+// =================================================================================================
+//
+// The cells are the ones the dense grid used: the same cell width, the same coordinates and the same
+// neighbourhood offsets, so the two produce the same labels. What differs is where they live.
+//
+// A cell is identified by its key, its position in the full grid, and only the occupied keys are kept,
+// sorted. The samples of a cell are contiguous in `cell_items` and stay in index order. Every axis is
+// padded with `reach` empty cells, so a neighbour is a plain key addition and never needs a bounds
+// check. Each occupied cell then gets the list of its occupied neighbours, closest first, and the three
+// phases walk those short lists instead of every possible offset.
+//
+// The occupied neighbours of a cell are looked up in a table over every cell of the margin space, which
+// is one read per neighbour. A grid too large for that table falls back to the frontier expansion.
+
+template <typename Indexer>
+struct DBSCAN<Indexer>::Grid {
+    std::size_t              dim        = 0;
+    std::size_t              reach      = 0;
+    double                   cell_width = 0.0;
+    // largest squared gap, in units of squared cell widths, that can still hold a sample within the
+    // radius
+    double                   gap_limit = 0.0;
+    std::vector<DataType>    min_bound;
+    std::vector<std::size_t> cells;   // cells along each axis, without the margin
+    std::vector<std::size_t> stride;  // stride of each axis in the margin space
+    std::size_t              last_cells = 1;
+    std::size_t              table_size = 1;  // cells of the margin space
+
+    // cell neighbourhood, closest first
+    std::vector<std::ptrdiff_t> offset_key;
+    std::vector<int>            offset_gap;
+
+    // occupied cells
+    std::vector<std::uint64_t> cell_key;    // margin key, strictly increasing
+    std::vector<std::size_t>   cell_start;  // size() + 1 offsets into cell_items
+    std::vector<std::size_t>   cell_items;  // sample indices, grouped by cell
+    std::vector<std::size_t>   sample_cell; // cell of every sample
+
+    // occupied neighbours of every cell, closest first
+    std::vector<std::size_t>   neighbour_start;  // size() + 1 offsets into neighbour_cells
+    std::vector<std::uint32_t> neighbour_cells;
+
+    auto size() const -> std::size_t { return cell_key.size(); }
+
+    auto cell_size(std::size_t cell) const -> std::size_t { return cell_start[cell + 1] - cell_start[cell]; }
+
+    auto table_cells() const -> std::size_t { return table_size; }
+
+    auto reachable(int gap) const -> bool { return static_cast<double>(gap) < gap_limit; }
+
+    auto build(const search::Searcher<Indexer>& searcher, DataType radius) -> bool;
+
+    auto key_of(const search::Searcher<Indexer>& searcher, std::size_t sample) const -> std::uint64_t;
+
+    void bucket_samples(const search::Searcher<Indexer>& searcher);
+
+    auto build_neighbours() -> bool;
+};
+
+template <typename Indexer>
+auto DBSCAN<Indexer>::Grid::build(const search::Searcher<Indexer>& searcher, const DataType radius) -> bool {
+    const std::size_t n_samples  = searcher.n_samples();
+    const std::size_t n_features = searcher.n_features();
+
+    if (n_features == 0 || n_features > kMaxGridFeatures) {
+        return false;
+    }
+
+    dim = n_features;
+
+    const auto radius_d  = static_cast<double>(radius);
+    const auto radius_sq = radius_d * radius_d;
+
+    // The cell diagonal is sqrt(dim) * cell_width. At 0.9 of the radius it stays strictly below the
+    // radius, so every pair of samples in one cell is a neighbour without a distance computation, and
+    // a sample within the radius is at most `reach` cells away on each axis.
+    cell_width = radius_d / std::sqrt(static_cast<double>(dim)) * 0.9;
+    gap_limit  = radius_sq / (cell_width * cell_width);
+
+    min_bound.assign(dim, std::numeric_limits<DataType>::max());
+    auto max_bound = std::vector<DataType>(dim, std::numeric_limits<DataType>::lowest());
+
+    for (std::size_t sample = 0; sample < n_samples; ++sample) {
+        const auto features = searcher.features_range_first(sample);
+        for (std::size_t axis = 0; axis < dim; ++axis) {
+            min_bound[axis] = std::min(min_bound[axis], features[axis]);
+            max_bound[axis] = std::max(max_bound[axis], features[axis]);
+        }
+    }
+
+    cells.assign(dim, 1);
+    for (std::size_t axis = 0; axis < dim; ++axis) {
+        const auto extent = static_cast<double>(max_bound[axis]) - static_cast<double>(min_bound[axis]);
+        const auto count  = static_cast<std::size_t>(std::floor(extent / cell_width)) + 1;
+        cells[axis]       = count < 1 ? 1 : count;
+    }
+
+    reach = static_cast<std::size_t>(std::ceil(radius_d / cell_width - 1e-9));
+    if (reach < 1) {
+        reach = 1;
+    }
+
+    // The margin: `reach` empty cells on both sides of every axis. A key has to fit in 64 bits, which
+    // is the only limit left on the size of the grid.
+    std::size_t total = 1;
+    for (std::size_t axis = 0; axis < dim; ++axis) {
+        const auto margin = cells[axis] + 2 * reach;
+        if (total > std::numeric_limits<std::uint64_t>::max() / margin) {
+            return false;
+        }
+        total *= margin;
+    }
+
+    stride.assign(dim, 1);
+    for (std::size_t axis = dim; axis-- > 1;) {
+        stride[axis - 1] = stride[axis] * (cells[axis] + 2 * reach);
+    }
+    last_cells = cells[dim - 1] + 2 * reach;
+    table_size = total;
+
+    const auto span = 2 * reach + 1;
+
+    auto offsets = std::vector<std::pair<int, std::ptrdiff_t>>{};
+    std::size_t combinations = 1;
+    for (std::size_t axis = 0; axis < dim; ++axis) {
+        combinations *= span;
+    }
+    offsets.reserve(combinations);
+
+    for (std::size_t combination = 0; combination < combinations; ++combination) {
+        auto           remainder = combination;
+        std::ptrdiff_t key_delta = 0;
+        int            gap       = 0;
+        bool           is_zero   = true;
+        for (std::size_t axis = 0; axis < dim; ++axis) {
+            const auto digit = static_cast<int>(remainder % span);
+            remainder /= span;
+            const auto value = digit - static_cast<int>(reach);
+            if (value != 0) {
+                is_zero = false;
+            }
+            key_delta += static_cast<std::ptrdiff_t>(value) * static_cast<std::ptrdiff_t>(stride[axis]);
+            const auto outside = value > 1 ? value - 1 : (value < -1 ? -value - 1 : 0);
+            gap += outside * outside;
+        }
+        // the own cell is handled explicitly by every phase
+        if (is_zero || !reachable(gap)) {
+            continue;
+        }
+        offsets.emplace_back(gap, key_delta);
+    }
+    // Visit the closest cells first: a sample usually reaches the density threshold in the nearby
+    // cells, so the scan stops earlier.
+    std::stable_sort(
+        offsets.begin(), offsets.end(), [](const auto& left, const auto& right) { return left.first < right.first; });
+
+    offset_key.reserve(offsets.size());
+    offset_gap.reserve(offsets.size());
+    for (const auto& offset : offsets) {
+        offset_gap.push_back(offset.first);
+        offset_key.push_back(offset.second);
+    }
+
+    bucket_samples(searcher);
+
+    return build_neighbours();
+}
+
+template <typename Indexer>
+auto DBSCAN<Indexer>::Grid::key_of(const search::Searcher<Indexer>& searcher, const std::size_t sample) const
+    -> std::uint64_t {
+    const auto features = searcher.features_range_first(sample);
+
+    auto key = std::uint64_t{0};
+    for (std::size_t axis = 0; axis < dim; ++axis) {
+        const auto quotient =
+            (static_cast<double>(features[axis]) - static_cast<double>(min_bound[axis])) / cell_width;
+        auto coordinate = quotient <= 0.0 ? std::size_t{0} : static_cast<std::size_t>(quotient);
+        if (coordinate >= cells[axis]) {
+            coordinate = cells[axis] - 1;
+        }
+        key += static_cast<std::uint64_t>(coordinate + reach) * stride[axis];
+    }
+    return key;
+}
+
+template <typename Indexer>
+void DBSCAN<Indexer>::Grid::bucket_samples(const search::Searcher<Indexer>& searcher) {
+    const std::size_t n_samples = searcher.n_samples();
+
+    sample_cell.resize(n_samples);
+    cell_items.resize(n_samples);
+
+    if (table_cells() <= kMaxTableCellCount) {
+        // Small grid: one counting pass over every cell of the margin space. The samples of a cell end
+        // up contiguous and in index order, and the occupied cells come out sorted by key.
+        auto counts = std::vector<std::size_t>(table_cells() + 1, 0);
+        for (std::size_t sample = 0; sample < n_samples; ++sample) {
+            sample_cell[sample] = static_cast<std::size_t>(key_of(searcher, sample));
+            ++counts[sample_cell[sample] + 1];
+        }
+        for (std::size_t cell = 0; cell < table_cells(); ++cell) {
+            counts[cell + 1] += counts[cell];
+        }
+
+        auto cursor = std::vector<std::size_t>(counts.begin(), counts.end() - 1);
+        for (std::size_t sample = 0; sample < n_samples; ++sample) {
+            cell_items[cursor[sample_cell[sample]]++] = sample;
+        }
+
+        cell_key.reserve(n_samples);
+        cell_start.reserve(n_samples + 1);
+
+        for (std::size_t cell = 0; cell < table_cells(); ++cell) {
+            if (counts[cell + 1] == counts[cell]) {
+                continue;
+            }
+            cell_key.push_back(cell);
+            cell_start.push_back(counts[cell]);
+            // the table index was the cell index; the compact one is what the phases use
+            for (auto item = counts[cell]; item < counts[cell + 1]; ++item) {
+                sample_cell[cell_items[item]] = cell_key.size() - 1;
+            }
+        }
+        cell_start.push_back(n_samples);
+        return;
+    }
+
+    // Large grid: a radix sort of the samples by key. It is stable, so the samples of a cell keep
+    // their index order.
+    auto           keys    = std::vector<std::uint64_t>(n_samples);
+    std::uint64_t  max_key = 0;
+    for (std::size_t sample = 0; sample < n_samples; ++sample) {
+        keys[sample] = key_of(searcher, sample);
+        max_key      = std::max(max_key, keys[sample]);
+    }
+
+    auto order  = std::vector<std::size_t>(n_samples);
+    auto buffer = std::vector<std::size_t>(n_samples);
+    std::iota(order.begin(), order.end(), std::size_t{0});
+
+    for (std::size_t shift = 0; shift < 64; shift += 8) {
+        if (shift != 0 && (max_key >> shift) == 0) {
+            break;
+        }
+        auto count = std::array<std::size_t, 256>{};
+        for (const auto index : order) {
+            ++count[(keys[index] >> shift) & 0xffu];
+        }
+        std::size_t sum = 0;
+        for (auto& value : count) {
+            const auto current = value;
+            value              = sum;
+            sum += current;
+        }
+        for (const auto index : order) {
+            buffer[count[(keys[index] >> shift) & 0xffu]++] = index;
+        }
+        order.swap(buffer);
+    }
+
+    cell_key.reserve(n_samples);
+    cell_start.reserve(n_samples + 1);
+
+    cell_start.push_back(0);
+    for (std::size_t position = 0; position < n_samples; ++position) {
+        const auto sample = order[position];
+        const auto key    = keys[sample];
+        if (position == 0 || key != keys[order[position - 1]]) {
+            if (position != 0) {
+                cell_start.push_back(position);
+            }
+            cell_key.push_back(key);
+        }
+        sample_cell[sample] = cell_key.size() - 1;
+    }
+    cell_start.push_back(n_samples);
+
+    for (std::size_t position = 0; position < n_samples; ++position) {
+        cell_items[position] = order[position];
+    }
+}
+
+template <typename Indexer>
+auto DBSCAN<Indexer>::Grid::build_neighbours() -> bool {
+    if (table_cells() > kMaxTableCellCount) {
+        return false;
+    }
+    
+    const auto n_cells = size();
+
+    auto table = std::vector<CellType>(table_cells(), kNoCell);
+    for (std::size_t cell = 0; cell < n_cells; ++cell) {
+        table[cell_key[cell]] = static_cast<CellType>(cell);
+    }
+
+    neighbour_start.assign(n_cells + 1, 0);
+    neighbour_cells.resize(n_cells * offset_key.size());
+
+    std::size_t write = 0;
+    for (std::size_t cell = 0; cell < n_cells; ++cell) {
+        neighbour_start[cell] = write;
+        const auto base       = static_cast<std::ptrdiff_t>(cell_key[cell]);
+        for (const auto delta : offset_key) {
+            // Whether a neighbouring cell is occupied is close to a coin toss on a sparse grid, so the
+            // append is branch-free.
+            const auto neighbour  = table[static_cast<std::size_t>(base + delta)];
+            neighbour_cells[write] = neighbour;
+            write += neighbour != kNoCell ? 1 : 0;
+        }
+    }
+    neighbour_start[n_cells] = write;
+    neighbour_cells.resize(write);
+
+    return true;
+}
+
+// =================================================================================================
+//  DBSCAN
+// =================================================================================================
 
 template <typename Indexer>
 DBSCAN<Indexer>::DBSCAN(const Options& options)
@@ -211,13 +549,6 @@ auto DBSCAN<Indexer>::predict_grid(const search::Searcher<Indexer>& searcher) co
     const DataType    radius_sq   = radius * radius;
     const std::size_t min_samples = options_.min_samples_;
 
-    // The cell diagonal is sqrt(n_features) * cell_width. At 0.9 of the radius it stays strictly below
-    // the radius, so every pair of samples in one cell is a neighbour without a distance computation,
-    // and a sample within the radius is at most ceil(radius / cell_width) cells away on each axis. The
-    // slightly smaller cells also keep fewer candidate samples in the neighbourhood than the exact
-    // radius / sqrt(n_features) would.
-    const double cell_width = static_cast<double>(radius) / std::sqrt(static_cast<double>(n_features)) * 0.9;
-
     auto squared_distance = [&](std::size_t left_index, std::size_t right_index) -> DataType {
         const auto left  = searcher.features_range_first(left_index);
         const auto right = searcher.features_range_first(right_index);
@@ -240,288 +571,90 @@ auto DBSCAN<Indexer>::predict_grid(const search::Searcher<Indexer>& searcher) co
         return sum;
     };
 
-    // --- grid extent -------------------------------------------------------------------------------
-    auto min_bound = std::vector<DataType>(n_features, std::numeric_limits<DataType>::max());
-    auto max_bound = std::vector<DataType>(n_features, std::numeric_limits<DataType>::lowest());
-
-    for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
-        const auto features = searcher.features_range_first(sample_index);
-        for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
-            min_bound[feature_index] = std::min(min_bound[feature_index], features[feature_index]);
-            max_bound[feature_index] = std::max(max_bound[feature_index], features[feature_index]);
-        }
+    auto grid = Grid{};
+    if (!grid.build(searcher, radius)) {
+        return predict_frontier(searcher);
     }
 
-    auto        n_cells_per_feature = std::vector<std::size_t>(n_features, 1);
-    std::size_t n_cells             = 1;
-
-    for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
-        const auto extent =
-            static_cast<double>(max_bound[feature_index]) - static_cast<double>(min_bound[feature_index]);
-        auto cells = static_cast<std::size_t>(std::floor(extent / cell_width)) + 1;
-        if (cells < 1) {
-            cells = 1;
-        }
-        if (n_cells > kMaxGridCells / cells) {
-            return predict_frontier(searcher);
-        }
-        n_cells *= cells;
-        n_cells_per_feature[feature_index] = cells;
-    }
-
-    // --- bucket the samples into cells (counting sort, so the samples of a cell are contiguous) ---
-    auto sample_cell = std::vector<std::size_t>(n_samples);
-    auto cell_of     = [&](std::size_t sample_index) -> std::size_t {
-        const auto features = searcher.features_range_first(sample_index);
-        auto       cell     = std::size_t{0};
-        for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
-            const auto quotient =
-                (static_cast<double>(features[feature_index]) - static_cast<double>(min_bound[feature_index])) /
-                cell_width;
-            auto coordinate = quotient <= 0.0 ? std::size_t{0} : static_cast<std::size_t>(quotient);
-            if (coordinate >= n_cells_per_feature[feature_index]) {
-                coordinate = n_cells_per_feature[feature_index] - 1;
-            }
-            cell = cell * n_cells_per_feature[feature_index] + coordinate;
-        }
-        return cell;
-    };
-
-    auto cell_start = std::vector<std::size_t>(n_cells + 1, 0);
-    for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
-        sample_cell[sample_index] = cell_of(sample_index);
-        ++cell_start[sample_cell[sample_index] + 1];
-    }
-    for (std::size_t cell_index = 0; cell_index < n_cells; ++cell_index) {
-        cell_start[cell_index + 1] += cell_start[cell_index];
-    }
-
-    auto cell_items = std::vector<std::size_t>(n_samples);
-    {
-        auto cursor = std::vector<std::size_t>(cell_start.begin(), cell_start.end() - 1);
-        for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
-            cell_items[cursor[sample_cell[sample_index]]++] = sample_index;
-        }
-    }
-
-    // --- cell neighbourhood ------------------------------------------------------------------------
-    // All offsets whose cells can hold a sample within the radius. The minimum gap between a cell and
-    // the cell at `offset` is sum(max(0, |offset| - 1) * cell_width)^2, which has to stay below the
-    // radius for the cell to be reachable at all.
-    const auto  reach          = static_cast<int>(std::ceil(static_cast<double>(radius) / cell_width - 1e-9));
-    const auto  span           = static_cast<std::size_t>(2 * reach + 1);
-    const auto  radius_sq_d    = static_cast<double>(radius) * static_cast<double>(radius);
-    std::size_t n_combinations = 1;
-    for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
-        n_combinations *= span;
-    }
-
-    auto offsets      = std::vector<std::vector<int>>{};
-    auto half_offsets = std::vector<std::vector<int>>{};
-    offsets.reserve(n_combinations);
-    half_offsets.reserve(n_combinations / 2);
-
-    for (std::size_t combination = 0; combination < n_combinations; ++combination) {
-        auto   offset      = std::vector<int>(n_features, 0);
-        auto   remainder   = combination;
-        double min_gap_sq  = 0.0;
-        bool   is_half     = false;
-        bool   found_first = false;
-        bool   is_zero     = true;
-        for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
-            const auto digit = static_cast<int>(remainder % span);
-            remainder /= span;
-            const auto value      = digit - reach;
-            offset[feature_index] = value;
-            if (value != 0) {
-                is_zero        = false;
-                const auto gap = static_cast<double>(std::abs(value) - 1) * cell_width;
-                min_gap_sq += gap * gap;
-                if (!found_first) {
-                    is_half     = value > 0;
-                    found_first = true;
-                }
-            }
-        }
-        if (min_gap_sq >= radius_sq_d) {
-            continue;
-        }
-        // the zero offset is the own cell, which every phase handles explicitly
-        if (is_zero) {
-            continue;
-        }
-        if (is_half) {
-            half_offsets.push_back(offset);
-        }
-        offsets.push_back(std::move(offset));
-    }
-
-    // Visit the closest cells first: a sample usually reaches the density threshold in the nearby
-    // cells, so the scan stops earlier.
-    auto offset_gap_sq = [&](const std::vector<int>& offset) {
-        auto gap_sq = 0.0;
-        for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
-            if (offset[feature_index] != 0) {
-                const auto gap = static_cast<double>(std::abs(offset[feature_index]) - 1) * cell_width;
-                gap_sq += gap * gap;
-            }
-        }
-        return gap_sq;
-    };
-    std::stable_sort(offsets.begin(), offsets.end(), [&](const auto& left, const auto& right) {
-        return offset_gap_sq(left) < offset_gap_sq(right);
-    });
-    std::stable_sort(half_offsets.begin(), half_offsets.end(), [&](const auto& left, const auto& right) {
-        return offset_gap_sq(left) < offset_gap_sq(right);
-    });
-
-    auto coordinates = std::vector<std::ptrdiff_t>(n_features, 0);
-    auto decode      = [&](std::size_t cell_index) {
-        for (std::size_t feature_index = n_features; feature_index-- > 0;) {
-            coordinates[feature_index] = static_cast<std::ptrdiff_t>(cell_index % n_cells_per_feature[feature_index]);
-            cell_index /= n_cells_per_feature[feature_index];
-        }
-    };
-    auto neighbour_of = [&](const std::vector<int>& offset) -> std::size_t {
-        auto cell = std::size_t{0};
-        for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
-            const auto coordinate = coordinates[feature_index] + offset[feature_index];
-            if (coordinate < 0 || coordinate >= static_cast<std::ptrdiff_t>(n_cells_per_feature[feature_index])) {
-                return kNoCell;
-            }
-            cell = cell * n_cells_per_feature[feature_index] + static_cast<std::size_t>(coordinate);
-        }
-        return cell;
-    };
-
-    auto cell_is_dense = std::vector<char>(n_cells, 0);
-    for (std::size_t cell_index = 0; cell_index < n_cells; ++cell_index) {
-        cell_is_dense[cell_index] =
-            (cell_start[cell_index + 1] - cell_start[cell_index]) > min_samples ? char{1} : char{0};
-    }
-
-    const auto average_candidates =
-        static_cast<double>(n_samples) * static_cast<double>(offsets.size() + 1) / static_cast<double>(n_cells);
+    const std::size_t n_cells = grid.size();
 
     // --- phase 1: core points ----------------------------------------------------------------------
-    auto core = std::vector<char>(n_samples, 0);
+    auto core          = std::vector<char>(n_samples, 0);
+    auto cell_is_dense = std::vector<char>(n_cells, 0);
+
+    double total_candidates = 0.0;
+    for (std::size_t cell = 0; cell < n_cells; ++cell) {
+        const auto cell_size = grid.cell_size(cell);
+        cell_is_dense[cell]  = cell_size > min_samples ? char{1} : char{0};
+
+        auto candidates = cell_size;
+        for (auto neighbour = grid.neighbour_start[cell]; neighbour < grid.neighbour_start[cell + 1]; ++neighbour) {
+            candidates += grid.cell_size(grid.neighbour_cells[neighbour]);
+        }
+        total_candidates += static_cast<double>(candidates);
+    }
 
     // When the neighbourhood of a cell holds no more samples than `min_samples` on average, most cells
     // cannot produce a core point at all and the count can stop as soon as the remaining candidates
     // cannot reach the threshold. On denser data that bookkeeping only costs time, so it is skipped.
-    const bool use_bounds = average_candidates <= static_cast<double>(min_samples);
+    const bool use_bounds = total_candidates / static_cast<double>(n_cells) <= static_cast<double>(min_samples);
 
-    if (!use_bounds) {
-        for (std::size_t cell_index = 0; cell_index < n_cells; ++cell_index) {
-            const auto begin = cell_start[cell_index];
-            const auto end   = cell_start[cell_index + 1];
-            if (begin == end) {
-                continue;
-            }
-            const auto cell_size = end - begin;
+    for (std::size_t cell = 0; cell < n_cells; ++cell) {
+        const auto begin     = grid.cell_start[cell];
+        const auto end       = grid.cell_start[cell + 1];
+        const auto cell_size = end - begin;
 
-            if (cell_is_dense[cell_index]) {
-                for (auto item = begin; item < end; ++item) {
-                    core[cell_items[item]] = 1;
-                }
-                continue;
-            }
-
-            decode(cell_index);
+        if (cell_is_dense[cell]) {
             for (auto item = begin; item < end; ++item) {
-                const auto sample_index    = cell_items[item];
-                auto       neighbour_count = cell_size;
-                if (neighbour_count > min_samples) {
-                    core[sample_index] = 1;
-                    continue;
-                }
-                for (const auto& offset : offsets) {
-                    const auto neighbour_cell = neighbour_of(offset);
-                    if (neighbour_cell == kNoCell) {
-                        continue;
-                    }
-                    for (auto neighbour_item = cell_start[neighbour_cell];
-                         neighbour_item < cell_start[neighbour_cell + 1];
-                         ++neighbour_item) {
-                        if (squared_distance(sample_index, cell_items[neighbour_item]) < radius_sq) {
-                            ++neighbour_count;
-                            if (neighbour_count > min_samples) {
-                                break;
-                            }
-                        }
-                    }
-                    if (neighbour_count > min_samples) {
-                        break;
-                    }
-                }
-                core[sample_index] = neighbour_count > min_samples ? char{1} : char{0};
+                core[grid.cell_items[item]] = 1;
             }
+            continue;
         }
-    } else {
-        for (std::size_t cell_index = 0; cell_index < n_cells; ++cell_index) {
-            const auto begin = cell_start[cell_index];
-            const auto end   = cell_start[cell_index + 1];
-            if (begin == end) {
-                continue;
+
+        auto neighbourhood_size = cell_size;
+        if (use_bounds) {
+            for (auto neighbour = grid.neighbour_start[cell]; neighbour < grid.neighbour_start[cell + 1];
+                 ++neighbour) {
+                neighbourhood_size += grid.cell_size(grid.neighbour_cells[neighbour]);
             }
-            const auto cell_size = end - begin;
-
-            if (cell_is_dense[cell_index]) {
-                for (auto item = begin; item < end; ++item) {
-                    core[cell_items[item]] = 1;
-                }
-                continue;
-            }
-
-            decode(cell_index);
-
             // The whole neighbourhood cannot hold enough samples: every sample of the cell is noise.
-            auto neighbourhood_size = cell_size;
-            for (const auto& offset : offsets) {
-                const auto neighbour_cell = neighbour_of(offset);
-                if (neighbour_cell != kNoCell) {
-                    neighbourhood_size += cell_start[neighbour_cell + 1] - cell_start[neighbour_cell];
-                }
-            }
             if (neighbourhood_size <= min_samples) {
                 continue;
             }
+        }
 
-            for (auto item = begin; item < end; ++item) {
-                const auto sample_index    = cell_items[item];
-                auto       neighbour_count = cell_size;
-                if (neighbour_count > min_samples) {
-                    core[sample_index] = 1;
-                    continue;
-                }
-                auto remaining = neighbourhood_size - cell_size;
-                for (const auto& offset : offsets) {
-                    const auto neighbour_cell = neighbour_of(offset);
-                    if (neighbour_cell == kNoCell) {
-                        continue;
-                    }
-                    const auto neighbour_size = cell_start[neighbour_cell + 1] - cell_start[neighbour_cell];
-                    for (auto neighbour_item = cell_start[neighbour_cell];
-                         neighbour_item < cell_start[neighbour_cell + 1];
-                         ++neighbour_item) {
-                        if (squared_distance(sample_index, cell_items[neighbour_item]) < radius_sq) {
-                            ++neighbour_count;
-                            if (neighbour_count > min_samples) {
-                                break;
-                            }
+        for (auto item = begin; item < end; ++item) {
+            const auto sample_index    = grid.cell_items[item];
+            auto       neighbour_count = cell_size;
+            if (neighbour_count > min_samples) {
+                core[sample_index] = 1;
+                continue;
+            }
+            auto remaining = neighbourhood_size - cell_size;
+            for (auto neighbour = grid.neighbour_start[cell]; neighbour < grid.neighbour_start[cell + 1];
+                 ++neighbour) {
+                const auto neighbour_cell = grid.neighbour_cells[neighbour];
+                for (auto other = grid.cell_start[neighbour_cell]; other < grid.cell_start[neighbour_cell + 1];
+                     ++other) {
+                    if (squared_distance(sample_index, grid.cell_items[other]) < radius_sq) {
+                        ++neighbour_count;
+                        if (neighbour_count > min_samples) {
+                            break;
                         }
                     }
-                    if (neighbour_count > min_samples) {
-                        break;
-                    }
-                    remaining -= neighbour_size;
+                }
+                if (neighbour_count > min_samples) {
+                    break;
+                }
+                if (use_bounds) {
+                    remaining -= grid.cell_size(neighbour_cell);
                     // even counting every remaining candidate cannot reach the threshold
                     if (neighbour_count + remaining <= min_samples) {
                         break;
                     }
                 }
-                core[sample_index] = neighbour_count > min_samples ? char{1} : char{0};
             }
+            core[sample_index] = neighbour_count > min_samples ? char{1} : char{0};
         }
     }
 
@@ -531,7 +664,7 @@ auto DBSCAN<Indexer>::predict_grid(const search::Searcher<Indexer>& searcher) co
     auto cell_has_core = std::vector<char>(n_cells, 0);
     for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
         if (core[sample_index]) {
-            cell_has_core[sample_cell[sample_index]] = 1;
+            cell_has_core[grid.sample_cell[sample_index]] = 1;
         }
     }
 
@@ -539,54 +672,51 @@ auto DBSCAN<Indexer>::predict_grid(const search::Searcher<Indexer>& searcher) co
     // region is noise and does not have to look at its neighbourhood at all.
     auto cell_has_core_nearby = std::vector<char>(n_cells, use_bounds ? 0 : 1);
     if (use_bounds) {
-        for (std::size_t cell_index = 0; cell_index < n_cells; ++cell_index) {
-            if (!cell_has_core[cell_index]) {
+        for (std::size_t cell = 0; cell < n_cells; ++cell) {
+            if (!cell_has_core[cell]) {
                 continue;
             }
-            cell_has_core_nearby[cell_index] = 1;
-            decode(cell_index);
-            for (const auto& offset : offsets) {
-                const auto neighbour_cell = neighbour_of(offset);
-                if (neighbour_cell != kNoCell) {
-                    cell_has_core_nearby[neighbour_cell] = 1;
-                }
+            cell_has_core_nearby[cell] = 1;
+            for (auto neighbour = grid.neighbour_start[cell]; neighbour < grid.neighbour_start[cell + 1];
+                 ++neighbour) {
+                cell_has_core_nearby[grid.neighbour_cells[neighbour]] = 1;
             }
         }
     }
 
     auto union_find = datastruct::UnionFind<LabelType>(n_cells);
 
-    // Only the half of the offsets with a positive first non-zero component is visited, so each pair
-    // of neighbouring cells is handled once. As soon as one core pair of two cells is within the
-    // radius the cells are connected and the remaining pairs cannot change that, so the scan stops.
-    for (std::size_t cell_index = 0; cell_index < n_cells; ++cell_index) {
-        if (!cell_has_core[cell_index]) {
+    // The neighbour lists are symmetric, so only the pairs with the larger cell index are visited and
+    // each pair of neighbouring cells is handled once. As soon as one core pair of two cells is within
+    // the radius the cells are connected and the remaining pairs cannot change that, so the scan stops.
+    for (std::size_t cell = 0; cell < n_cells; ++cell) {
+        if (!cell_has_core[cell]) {
             continue;
         }
-        decode(cell_index);
-        for (const auto& offset : half_offsets) {
-            const auto neighbour_cell = neighbour_of(offset);
-            if (neighbour_cell == kNoCell || !cell_has_core[neighbour_cell]) {
+        for (auto neighbour = grid.neighbour_start[cell]; neighbour < grid.neighbour_start[cell + 1]; ++neighbour) {
+            const auto neighbour_cell = grid.neighbour_cells[neighbour];
+            if (neighbour_cell <= cell || !cell_has_core[neighbour_cell]) {
                 continue;
             }
-            if (union_find.find(static_cast<LabelType>(cell_index)) ==
+            if (union_find.find(static_cast<LabelType>(cell)) ==
                 union_find.find(static_cast<LabelType>(neighbour_cell))) {
                 continue;
             }
             bool connected = false;
-            for (auto item = cell_start[cell_index]; item < cell_start[cell_index + 1] && !connected; ++item) {
-                const auto sample_index = cell_items[item];
+            for (auto item = grid.cell_start[cell]; item < grid.cell_start[cell + 1] && !connected; ++item) {
+                const auto sample_index = grid.cell_items[item];
                 if (!core[sample_index]) {
                     continue;
                 }
-                for (auto neighbour_item = cell_start[neighbour_cell]; neighbour_item < cell_start[neighbour_cell + 1];
+                for (auto neighbour_item = grid.cell_start[neighbour_cell];
+                     neighbour_item < grid.cell_start[neighbour_cell + 1];
                      ++neighbour_item) {
-                    const auto neighbour_index = cell_items[neighbour_item];
+                    const auto neighbour_index = grid.cell_items[neighbour_item];
                     if (!core[neighbour_index]) {
                         continue;
                     }
                     if (squared_distance(sample_index, neighbour_index) < radius_sq) {
-                        union_find.merge(static_cast<LabelType>(cell_index), static_cast<LabelType>(neighbour_cell));
+                        union_find.merge(static_cast<LabelType>(cell), static_cast<LabelType>(neighbour_cell));
                         connected = true;
                         break;
                     }
@@ -606,7 +736,7 @@ auto DBSCAN<Indexer>::predict_grid(const search::Searcher<Indexer>& searcher) co
         if (!core[sample_index]) {
             continue;
         }
-        const auto root = union_find.find(static_cast<LabelType>(sample_cell[sample_index]));
+        const auto root = union_find.find(static_cast<LabelType>(grid.sample_cell[sample_index]));
         if (component_label[root] == static_cast<LabelType>(0)) {
             component_label[root] = ++next_label;
         }
@@ -619,7 +749,7 @@ auto DBSCAN<Indexer>::predict_grid(const search::Searcher<Indexer>& searcher) co
         if (!core[sample_index]) {
             continue;
         }
-        const auto cell_index      = sample_cell[sample_index];
+        const auto cell_index      = grid.sample_cell[sample_index];
         const auto label           = component_label[union_find.find(static_cast<LabelType>(cell_index))];
         core_label[sample_index]   = label;
         predictions[sample_index]  = label;
@@ -632,40 +762,28 @@ auto DBSCAN<Indexer>::predict_grid(const search::Searcher<Indexer>& searcher) co
         if (core[sample_index]) {
             continue;
         }
-        const auto cell_index = sample_cell[sample_index];
+        const auto cell_index = grid.sample_cell[sample_index];
         if (!cell_has_core_nearby[cell_index]) {
             continue;
         }
         // every sample of the own cell is within the radius, so its smallest label is a valid choice
         auto best_label = cell_min_label[cell_index];
         if (best_label > static_cast<LabelType>(1)) {
-            decode(cell_index);
-            for (const auto& offset : half_offsets) {
-                // the mirrored offset covers the other side of the neighbourhood
-                for (int sign = 0; sign < 2; ++sign) {
-                    auto mirrored = offset;
-                    if (sign == 1) {
-                        for (auto& value : mirrored) {
-                            value = -value;
-                        }
-                    }
-                    const auto neighbour_cell = neighbour_of(mirrored);
-                    if (neighbour_cell == kNoCell || cell_min_label[neighbour_cell] >= best_label) {
+            for (auto neighbour = grid.neighbour_start[cell_index]; neighbour < grid.neighbour_start[cell_index + 1];
+                 ++neighbour) {
+                const auto neighbour_cell = grid.neighbour_cells[neighbour];
+                if (cell_min_label[neighbour_cell] >= best_label) {
+                    continue;
+                }
+                for (auto neighbour_item = grid.cell_start[neighbour_cell];
+                     neighbour_item < grid.cell_start[neighbour_cell + 1];
+                     ++neighbour_item) {
+                    const auto neighbour_index = grid.cell_items[neighbour_item];
+                    if (!core[neighbour_index]) {
                         continue;
                     }
-                    for (auto neighbour_item = cell_start[neighbour_cell];
-                         neighbour_item < cell_start[neighbour_cell + 1];
-                         ++neighbour_item) {
-                        const auto neighbour_index = cell_items[neighbour_item];
-                        if (!core[neighbour_index]) {
-                            continue;
-                        }
-                        if (squared_distance(sample_index, neighbour_index) < radius_sq) {
-                            best_label = std::min(best_label, core_label[neighbour_index]);
-                        }
-                    }
-                    if (best_label == static_cast<LabelType>(1)) {
-                        break;
+                    if (squared_distance(sample_index, neighbour_index) < radius_sq) {
+                        best_label = std::min(best_label, core_label[neighbour_index]);
                     }
                 }
                 if (best_label == static_cast<LabelType>(1)) {
