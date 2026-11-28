@@ -75,9 +75,10 @@ def check_environment():
     The rows are only meaningful when all of them were measured in the same run, so a missing package
     is an error here instead of a silently skipped stage.
     """
-    required = ["numpy", "sklearn", "scipy", "hdbscan"]
+    # module name, distribution name (they differ for scikit-learn)
+    required = [("numpy", "numpy"), ("sklearn", "scikit-learn"), ("scipy", "scipy"), ("hdbscan", "hdbscan")]
     missing = []
-    for module in required:
+    for module, _ in required:
         try:
             importlib.import_module(module)
         except ImportError:
@@ -89,7 +90,7 @@ def check_environment():
             "an interpreter that has them"
         )
 
-    versions = ", ".join(f"{name} {importlib.metadata.version(name)}" for name in required)
+    versions = ", ".join(f"{name} {importlib.metadata.version(name)}" for _, name in required)
     print(f"python {sys.version.split()[0]} ({sys.executable}), {versions}")
 
 
