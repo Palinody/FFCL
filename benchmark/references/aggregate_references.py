@@ -29,6 +29,10 @@ import math
 import os
 import platform
 import subprocess
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "scripts"))
+import cpu_topology  # noqa: E402 - needs the scripts directory on the path first
 
 DATASETS = [
     "noisy_circles",
@@ -344,17 +348,22 @@ def main():
     out.append("dendrogram and HDBSCAN. The tables are a pure function of the JSON the runners write;")
     out.append("nothing here is hand-edited. See [Reproducing](#reproducing) for the commands.\n")
     out.append("## Context\n")
-    out.append(f"- **CPU** {cpu_model()}, 6 cores, no SMT, governor `performance`.")
+    out.append(f"- **CPU** {cpu_model()}, {cpu_topology.description()}, governor `performance`.")
     out.append(f"- **Compiler** {compiler()}, `-O3 -march=native`, OpenMP on.")
     out.append("- **Datasets** the 7 generated sets of `MakeClusteringDatasets.py`, 10 000 samples each,")
-    out.append("  at 2, 3 and 4 features. Same seed and generators, only the dimension changes.")
+    out.append("  at 2, 3 and 4 features. Same seed and generators, only the dimension changes; the two")
+    out.append("  two-feature generators (`noisy_circles`, `noisy_moons`) get independent Gaussian columns")
+    out.append("  at their own noise level for the higher dimensions, so no 2-D set is mixed into them.")
     out.append("- **Leaf size** 40 for every tree that has one (sklearn's and hdbscan's default). mlpack's")
     out.append("  DBSCAN and EMST build their internal tree at mlpack's own default of 20, which the public")
     out.append("  constructors do not expose; that is noted where it applies.")
-    out.append("- **Threads** 1 and 6, pinned with `taskset`, `OMP_NUM_THREADS` / `PARLAY_NUM_THREADS` set")
-    out.append("  per row. nanoflann, FLANN, pico_tree and mlpack are single-threaded by construction.")
-    out.append("- **Timing** 3 tries, geometric mean over the 7 datasets, in ms. Index build is included in")
-    out.append("  every clustering row and excluded from the standalone kNN/radius rows.")
+    out.append("- **Threads** 1 and 6, pinned with `taskset` to one hardware thread per physical core,")
+    out.append("  `OMP_NUM_THREADS` / `PARLAY_NUM_THREADS` set per row and the OpenMP threads bound to those")
+    out.append("  CPUs with `OMP_PROC_BIND` / `OMP_PLACES`. nanoflann, FLANN, pico_tree and mlpack are")
+    out.append("  single-threaded by construction.")
+    out.append("- **Timing** 3 tries per run, geometric mean over the 7 datasets, in ms; every multi-thread")
+    out.append("  row is the best of 5 whole runs, ranked by median. Index build is included in every")
+    out.append("  clustering row and excluded from the standalone kNN/radius rows.")
     out.append("- **Conventions** kNN 1 000 queries k = 2 with k counting the sample itself; DBSCAN radius")
     out.append("  0.5 with min_pts = 5 including the sample; MST over mutual reachability with k = 2;")
     out.append("  HDBSCAN `min_cluster_size` = 20, `min_samples` = 1 (k = 2).")
@@ -430,9 +439,9 @@ def main():
     out.append("parallel build, so their FFCL MST and HDBSCAN rows are pessimistic by that factor.\n")
 
     out.append("**FFCL is not the leader against the specialised C++ trees, but it is close on MST.**")
-    out.append("pico_tree wins the build and the kNN query at every dimension; ArborX wins the MST and the")
-    out.append("dendrogram. FFCL's own wins are full HDBSCAN against the Python `hdbscan` at every")
-    out.append("dimension, and DBSCAN at 2-D and 4-D.\n")
+    out.append("pico_tree wins the build and the kNN query at every dimension on one thread, and ArborX")
+    out.append("wins the MST and the dendrogram. FFCL's own wins are the threaded kNN row, full HDBSCAN")
+    out.append("against the Python `hdbscan` at every dimension, and DBSCAN at 2-D and 4-D.\n")
 
     out.append("**kNN.** FFCL (serial) is behind nanoflann by")
     out.append(", ".join(f"{ratio(m.get('ffcl-ser','kdtree','knn',d,1), m.get('nanoflann','kdtree','knn',d,1)):.2f}x at {d}-D"
@@ -442,7 +451,10 @@ def main():
     out.append(", ".join(f"{ratio(m.get('sklearn','kdtree','knn',d,1), m.get('ffcl-ser','kdtree','knn',d,1)):.2f}x at {d}-D"
                          for d in DIMS) + " and scipy by")
     out.append(", ".join(f"{ratio(m.get('scipy','kdtree','knn',d,1), m.get('ffcl-ser','kdtree','knn',d,1)):.2f}x at {d}-D"
-                         for d in DIMS) + ". It is 5th of the 8 kNN implementations, also behind FLANN and ArborX.\n")
+                         for d in DIMS) + ". It is 5th of the 8 kNN implementations, also behind FLANN and ArborX.")
+    out.append("The parallel build's kNN row is threaded now, so at six threads it is the fastest kNN at")
+    out.append(", ".join(f"{d}-D ({m.get('ffcl-par','kdtree','knn',d,6):.2f} ms against ArborX's "
+                         f"{m.get('arborx','kdtree','knn',d,6):.2f})" for d in DIMS) + ".\n")
 
     out.append("**Build.** FFCL builds in")
     out.append(", ".join(f"{m.get('ffcl-ser','kdtree','tree_build',d,1):.2f} ms at {d}-D" for d in DIMS) + ", against")
@@ -522,9 +534,13 @@ def main():
     out.append("python3 benchmark/references/aggregate_references.py   # writes benchmark/references/README.md")
     out.append("```")
     out.append("")
-    out.append("The Python reference rows need numpy, sklearn, scipy and hdbscan. The bundled venv at")
-    out.append("`benchmark_references/hdbscan_bench_venv` was created for python3.14 and does not run on")
-    out.append("this machine's python3.10, so the existing `reference_<d>d.json` files were reused.\n")
+    out.append("The Python reference rows need numpy, sklearn, scipy and hdbscan. `run_matrix.sh` takes the")
+    out.append("interpreter from `FFCL_PYTHON`, checks every package before measuring and deletes the stale")
+    out.append("`reference_<d>d.json` first, so a missing package stops the run instead of silently reusing an")
+    out.append("older file:\n")
+    out.append("```sh")
+    out.append("FFCL_PYTHON=/path/to/venv/bin/python ./benchmark/scripts/run_matrix.sh ./build_bench /tmp/perf/matrix_new")
+    out.append("```")
 
     out.append("## Caveats and what did not work\n")
     out.append("- **mlpack's MST is a plain Euclidean MST**, not a mutual-reachability one. It is still")

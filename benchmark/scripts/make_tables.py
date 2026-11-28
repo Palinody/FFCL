@@ -21,6 +21,9 @@ BENCHMARK_DIR = os.path.dirname(SCRIPTS_DIR)
 RESULTS_DIR = os.environ.get("FFCL_RESULTS_DIR") or os.path.join(BENCHMARK_DIR, "bin", "results")
 README_PATH = os.path.join(BENCHMARK_DIR, "README.md")
 
+sys.path.insert(0, SCRIPTS_DIR)
+import cpu_topology  # noqa: E402 - needs SCRIPTS_DIR on the path first
+
 DATASET_NAMES = [
     "noisy_circles",
     "noisy_moons",
@@ -58,10 +61,6 @@ def cpu_description():
     except OSError:
         pass
     return platform.processor() or "unknown CPU"
-
-
-def core_count():
-    return os.cpu_count() or 0
 
 
 def cell(measurement):
@@ -180,7 +179,7 @@ def main():
     lines.append("")
     lines.append("## How to read this")
     lines.append("")
-    lines.append(f"- **Machine**: {cpu_description()}, {core_count()} cores, no SMT.")
+    lines.append(f"- **Machine**: {cpu_description()}, {cpu_topology.description()}.")
     lines.append("- **Threads**: every measurement is single threaded (`threads: 1`).")
     lines.append(
         "- **Timing policy**: each workload runs **3 times**; every cell is `mean / median` in seconds."
@@ -373,6 +372,8 @@ def main():
     lines.append("cmake --build build_bench -j")
     lines.append("./build_bench/ffcl_benchmark all                            # -> bin/results/ffcl.json")
     lines.append("python3 benchmark/scripts/benchmark_reference.py            # -> bin/results/reference.json")
+    lines.append("# or, with the interpreter that has numpy/sklearn/scipy/hdbscan:")
+    lines.append("FFCL_PYTHON=/path/to/venv/bin/python python3 benchmark/scripts/benchmark_reference.py")
     lines.append("python3 benchmark/scripts/make_tables.py                    # -> benchmark/README.md")
     lines.append("```")
     lines.append("")
