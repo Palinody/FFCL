@@ -235,20 +235,13 @@ void TreeTraverser<ReferenceIndexer>::single_tree_traversal(ReferenceNodePtr ref
     // still reach it. Same visiting order and same pruning test as the descend-then-climb traversal this
     // replaces, without the climb: the recursion returns through the call stack instead of through parent
     // links.
-    const auto closest_child = reference_node->select_closest_child(reference_indexer_.begin(),
-                                                                    reference_indexer_.end(),
-                                                                    reference_indexer_.n_features(),
-                                                                    buffer.centroid_begin(),
-                                                                    buffer.centroid_end());
+    const auto closest_child = reference_node->select_closest_child(buffer.centroid_begin(), buffer.centroid_end());
 
     single_tree_traversal(closest_child, buffer);
 
     // the sibling of the child just visited, not of this node: `select_sibling_node` answers for the node
     // it is called on
-    if (const auto sibling_node = closest_child->select_sibling_node(reference_indexer_.begin(),
-                                                                     reference_indexer_.end(),
-                                                                     reference_indexer_.n_features(),
-                                                                     buffer)) {
+    if (const auto sibling_node = closest_child->select_sibling_node(buffer)) {
         single_tree_traversal(sibling_node, buffer);
     }
 }

@@ -3,6 +3,7 @@
 #include "ffcl/common/math/heuristics/Distances.hpp"
 
 #include "ffcl/datastruct/bounds/AABB.hpp"
+#include "ffcl/datastruct/bounds/AABBSegmentsView.hpp"
 #include "ffcl/datastruct/bounds/AABBWithCentroid.hpp"
 #include "ffcl/datastruct/bounds/Ball.hpp"
 #include "ffcl/datastruct/bounds/UnboundedBall.hpp"
@@ -19,6 +20,21 @@ namespace ffcl::datastruct::bounds {
 
 // Squared variants. The dual-tree Boruvka pass only ever compares distances, so it works in squared space
 // and takes the square root once per final edge instead of once per candidate.
+
+// Two node boxes of the tree, both windows into the same flat segment array.
+template <typename FirstSegment, typename SecondSegment>
+constexpr auto squared_min_distance(const AABBSegmentsView<FirstSegment>&  first_view,
+                                    const AABBSegmentsView<SecondSegment>& second_view) {
+    return first_view.squared_min_distance(second_view);
+}
+
+// A single query point against a node box.
+template <typename FeaturesIterator, typename Segment>
+constexpr auto squared_min_distance(const FeaturesIterator&              features_range_first,
+                                    const FeaturesIterator&              features_range_last,
+                                    const AABBSegmentsView<Segment>&     view) {
+    return view.squared_min_distance(features_range_first, features_range_last);
+}
 template <typename FirstSegment, typename SecondSegment, std::size_t NFeatures = 0>
 constexpr auto squared_min_distance(const AABBWithCentroid<FirstSegment, NFeatures>&  first_aabb_with_centroids,
                                     const AABBWithCentroid<SecondSegment, NFeatures>& second_aabb_with_centroids) {

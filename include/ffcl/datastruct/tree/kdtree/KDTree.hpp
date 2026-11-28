@@ -7,6 +7,7 @@
 #include "ffcl/datastruct/bounds/StaticBoundWithCentroid.hpp"
 
 #include "ffcl/datastruct/bounds/AABBWithCentroid.hpp"
+#include "ffcl/datastruct/bounds/AABBSegmentsView.hpp"
 #include "ffcl/datastruct/bounds/segment/LowerBoundAndUpperBound.hpp"
 
 #include "ffcl/datastruct/tree/kdtree/policy/AxisSelectionPolicy.hpp"
@@ -51,13 +52,18 @@ class KDTree {
     static_assert(std::is_trivial_v<IndexType>, "IndexType must be trivial.");
     static_assert(std::is_trivial_v<DataType>, "DataType must be trivial.");
 
-    using BoundType = bounds::AABBWithCentroid<bounds::segment::LowerBoundAndUpperBound<DataType>>;
+    using SegmentType = bounds::segment::LowerBoundAndUpperBound<DataType>;
+    // The box the build recurses with. It is a full object because the build mutates it in place while
+    // descending; the nodes themselves only keep a view into the flat segment array.
+    using BoundType = bounds::AABBWithCentroid<SegmentType>;
 
     static_assert(common::is_crtp_of<BoundType, bounds::StaticBoundWithCentroid>::value,
                   "Provided a BoundType that does not inherit from StaticBoundWithCentroid<Derived>");
 
-    using NodeType = typename KDNodeView<IndicesIterator, BoundType>::NodeType;
-    using NodePtr  = typename KDNodeView<IndicesIterator, BoundType>::NodePtr;
+    using NodeType = typename KDNodeView<IndicesIterator, SegmentType>::NodeType;
+    using NodePtr  = typename KDNodeView<IndicesIterator, SegmentType>::NodePtr;
+    // The box a node stores: a 16-byte window into the tree's flat segment array.
+    using NodeBoundType = typename NodeType::BoundType;
 
     struct Options {
         Options()
@@ -179,6 +185,13 @@ class KDTree {
 
     void reserve_nodes();
 
+    // Append one box worth of segments to the flat array and return where they start.
+    auto append_node_segments(const BoundType& bound) -> SegmentType*;
+
+    // Where a node's box lives in the flat segment array. Node ids are pre-order and the segments are
+    // appended in the same order, so the id is also the block index.
+    auto node_segments_of(const NodePtr& kdnode) -> SegmentType*;
+
     NodePtr build(const IndicesIterator& indices_range_first,
                   const IndicesIterator& indices_range_last,
                   std::size_t            feature_cut_index,
@@ -200,6 +213,10 @@ class KDTree {
     // Every node of the tree, in one container whose addresses stay valid as it grows. Shared so that
     // copying a tree keeps the same nodes, the way copies used to share the root.
     std::shared_ptr<std::vector<NodeType>> nodes_;
+    // Every node's box, `n_features_` segments per node in node order, in one flat array. The nodes hold
+    // views into it, so it is reserved to its final size before the first node is created and never
+    // reallocates.
+    std::shared_ptr<std::vector<SegmentType>> node_segments_;
     // A hyperrectangle (bounding box) specifying the value bounds of the subset of data represented by the index array
     // from the entire dataset. This hyperrectangle is defined with respect to each dimension.
     BoundType bound_;
@@ -230,6 +247,7 @@ KDTree<IndicesIterator, SamplesIterator>::KDTree(IndicesIterator indices_range_f
   , n_features_{n_features}
   , n_nodes_{0}
   , nodes_{std::make_shared<std::vector<NodeType>>()}
+  , node_segments_{std::make_shared<std::vector<SegmentType>>()}
   , bound_{make_tight_bound<IndicesIteratorType, SamplesIteratorType, BoundType>(indices_range_first,
                                                                                  indices_range_last,
                                                                                  samples_range_first_,
@@ -251,7 +269,9 @@ KDTree<IndicesIterator, SamplesIterator>::KDTree(IndicesIterator indices_range_f
     // (it still contains the subtree's samples) and strictly smaller bound, which strengthens the box
     // distance used to prune node pairs in the dual-tree traversals and the radius visits of DBSCAN.
     tighten_bounds(root_);
-    bound_ = root_->bound_;
+    // The tree's own box is the root's tight box, in the full bound type the serialiser and the callers
+    // read segments from.
+    bound_ = BoundType{std::vector<SegmentType>(root_->bound_.segments_begin(), root_->bound_.segments_end())};
 }
 
 template <typename IndicesIterator, typename SamplesIterator>
@@ -263,6 +283,7 @@ KDTree<IndicesIterator, SamplesIterator>::KDTree(const KDTree& other)
   , n_features_{other.n_features_}
   , n_nodes_{other.n_nodes_}
   , nodes_{other.nodes_}
+  , node_segments_{other.node_segments_}
   , bound_{other.bound_}
   , root_{other.root_} {}
 
@@ -275,6 +296,7 @@ KDTree<IndicesIterator, SamplesIterator>::KDTree(KDTree&& other) noexcept
   , n_features_{std::move(other.n_features_)}
   , n_nodes_{std::move(other.n_nodes_)}
   , nodes_{std::move(other.nodes_)}
+  , node_segments_{std::move(other.node_segments_)}
   , bound_{std::move(other.bound_)}
   , root_{std::move(other.root_)} {}
 
@@ -283,30 +305,30 @@ void KDTree<IndicesIterator, SamplesIterator>::tighten_bounds(NodePtr kdnode) {
     if (!kdnode) {
         return;
     }
+    auto* segments = node_segments_of(kdnode);
+
     if (kdnode->is_leaf()) {
-        kdnode->bound_ =
-            make_tight_bound<IndicesIteratorType, SamplesIteratorType, BoundType>(kdnode->indices_range_.first,
-                                                                                  kdnode->indices_range_.second,
-                                                                                  samples_range_first_,
-                                                                                  samples_range_last_,
-                                                                                  n_features_);
+        // The node's own segments are rewritten in place, so the box needs no storage of its own.
+        for (std::size_t feature_index = 0; feature_index < n_features_; ++feature_index) {
+            segments[feature_index] = make_tight_segment<IndicesIteratorType, SamplesIteratorType, SegmentType>(
+                kdnode->indices_range_.first,
+                kdnode->indices_range_.second,
+                samples_range_first_,
+                samples_range_last_,
+                n_features_,
+                feature_index);
+        }
     } else {
         tighten_bounds(kdnode->left_);
         tighten_bounds(kdnode->right_);
-
-        using SegmentType = typename BoundType::SegmentType;
-
-        auto segments = std::vector<SegmentType>{};
-        segments.reserve(n_features_);
 
         for (std::size_t feature_index = 0; feature_index < n_features_; ++feature_index) {
             const auto& left_segment  = kdnode->left_->bound_.segment_at(feature_index);
             const auto& right_segment = kdnode->right_->bound_.segment_at(feature_index);
 
-            segments.emplace_back(std::min(left_segment.lower_bound(), right_segment.lower_bound()),
-                                  std::max(left_segment.upper_bound(), right_segment.upper_bound()));
+            segments[feature_index] = SegmentType{std::min(left_segment.lower_bound(), right_segment.lower_bound()),
+                                                  std::max(left_segment.upper_bound(), right_segment.upper_bound())};
         }
-        kdnode->bound_ = BoundType{std::move(segments)};
     }
     kdnode->diameter_ = kdnode->bound_.diameter();
 }
@@ -372,8 +394,30 @@ void KDTree<IndicesIterator, SamplesIterator>::reserve_nodes() {
     // means the node array never reallocates, so the raw child and parent pointers stay valid and the
     // build makes no node allocation at all.
     if (nodes_->capacity() == 0) {
-        nodes_->reserve(n_samples_ > 1 ? 2 * n_samples_ - 1 : 1);
+        const auto max_nodes = n_samples_ > 1 ? 2 * n_samples_ - 1 : 1;
+
+        nodes_->reserve(max_nodes);
+        // One box worth of segments per node. Reserving the maximum keeps every node's view valid for
+        // the whole build, because the array then never reallocates.
+        node_segments_->reserve(max_nodes * n_features_);
     }
+}
+
+template <typename IndicesIterator, typename SamplesIterator>
+auto KDTree<IndicesIterator, SamplesIterator>::append_node_segments(const BoundType& bound) -> SegmentType* {
+    const auto offset = node_segments_->size();
+
+    for (std::size_t feature_index = 0; feature_index < n_features_; ++feature_index) {
+        const auto& segment = bound.segment_at(feature_index);
+
+        node_segments_->emplace_back(segment.lower_bound(), segment.upper_bound());
+    }
+    return node_segments_->data() + offset;
+}
+
+template <typename IndicesIterator, typename SamplesIterator>
+auto KDTree<IndicesIterator, SamplesIterator>::node_segments_of(const NodePtr& kdnode) -> SegmentType* {
+    return node_segments_->data() + kdnode->node_id() * n_features_;
 }
 
 template <typename IndicesIterator, typename SamplesIterator>
@@ -415,11 +459,15 @@ typename KDTree<IndicesIterator, SamplesIterator>::NodePtr KDTree<IndicesIterato
             samples_range_first_[cut_indices_range.first[0] * n_features_ + feature_cut_index];
 
         // make the current node. Its pivot sample is owned by the left child (so that the leaves of the
-        // tree cover every sample exactly once) and only its index is kept here for the query routing.
+        // tree cover every sample exactly once); the node keeps the pivot's index for serialisation and
+        // its cut value for the query routing.
         {
+            const auto* node_segments = append_node_segments(bound);
+
             kdnode = &nodes_->emplace_back(std::make_pair(indices_range_first, indices_range_first),
-                                           feature_cut_index,
-                                           bound);
+                                           static_cast<std::ptrdiff_t>(feature_cut_index),
+                                           feature_cut_value,
+                                           NodeBoundType{node_segments, n_features_});
             kdnode->set_pivot_index(static_cast<std::size_t>(cut_indices_range.first[0]));
             kdnode->set_node_id(n_nodes_++);
         }
@@ -452,7 +500,12 @@ typename KDTree<IndicesIterator, SamplesIterator>::NodePtr KDTree<IndicesIterato
                 .update_lower_bound(kdnode->bound_.segment_at(feature_cut_index).lower_bound());
         }
     } else {
-        kdnode = &nodes_->emplace_back(std::make_pair(indices_range_first, indices_range_last), bound);
+        const auto* node_segments = append_node_segments(bound);
+
+        kdnode = &nodes_->emplace_back(std::make_pair(indices_range_first, indices_range_last),
+                                       std::ptrdiff_t{-1},
+                                       DataType{},
+                                       NodeBoundType{node_segments, n_features_});
         kdnode->set_node_id(n_nodes_++);
     }
     return kdnode;

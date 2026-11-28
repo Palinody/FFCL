@@ -4,47 +4,50 @@
 
 #include "ffcl/search/buffer/StaticBuffer.hpp"
 
-#include "ffcl/datastruct/bounds/StaticBoundWithCentroid.hpp"
+#include "ffcl/datastruct/bounds/AABBSegmentsView.hpp"
+#include "ffcl/datastruct/bounds/segment/StaticSegment.hpp"
 
 #include <algorithm>
 #include <cstddef>  // std::ptrdiff_t
 #include <memory>
+#include <utility>
 
 #include "rapidjson/writer.h"
 
 namespace ffcl::datastruct {
 
-template <typename IndicesIterator, typename Bound>
+// One node of a KD-tree.
+//
+// The tree owns every node in one vector and links them with raw pointers, so a node is walked through
+// thousands of times per query and has to stay small. Its box is not stored here: the tree keeps all
+// boxes in one flat array of segments and the node only holds a 16-byte view into it.
+template <typename IndicesIterator, typename Segment>
 struct KDNodeView {
     using IndicesIteratorType = IndicesIterator;
 
     static_assert(common::is_iterator<IndicesIteratorType>::value, "IndicesIteratorType is not an iterator");
 
     using IndexType = typename std::iterator_traits<IndicesIterator>::value_type;
-    using DataType  = typename Bound::ValueType;
 
     static_assert(std::is_trivial_v<IndexType>, "IndexType must be trivial.");
+    static_assert(common::is_crtp_of<Segment, bounds::segment::StaticSegment>::value,
+                  "Provided a Segment that does not inherit from segment::StaticSegment<Derived>");
+
+    using SegmentType = Segment;
+    using DataType    = typename SegmentType::ValueType;
+
     static_assert(std::is_trivial_v<DataType>, "DataType must be trivial.");
 
-    using NodeType = KDNodeView<IndicesIterator, Bound>;
-    // The tree owns every node in one container with stable addresses, so links are plain pointers:
-    // no reference counting on the way down or up the tree, and nothing to keep alive per node.
-    using NodePtr = NodeType*;
+    using NodeType  = KDNodeView<IndicesIterator, Segment>;
+    using NodePtr   = NodeType*;
+    using BoundType = bounds::AABBSegmentsView<SegmentType>;
 
     using IteratorPairType = std::pair<IndicesIterator, IndicesIterator>;
 
-    using BoundType = Bound;
-
-    static_assert(common::is_crtp_of<BoundType, bounds::StaticBoundWithCentroid>::value,
-                  "Provided a BoundType that does not inherit from StaticBoundWithCentroid<Derived>");
-
-    KDNodeView(const IteratorPairType& indices_range, const BoundType& bound);
-
-    KDNodeView(const IteratorPairType& indices_range, std::ptrdiff_t cut_axis_feature_index, const BoundType& bound);
-
-    KDNodeView(const IteratorPairType&& indices_range, const BoundType& bound);
-
-    KDNodeView(const IteratorPairType&& indices_range, std::ptrdiff_t cut_axis_feature_index, const BoundType& bound);
+    KDNodeView(const IteratorPairType& indices_range,
+               std::ptrdiff_t          cut_axis_feature_index,
+               const DataType&         cut_value,
+               const BoundType&        bound);
 
     KDNodeView(const KDNodeView&) = delete;
     // Only needed so that the tree can keep its nodes in a vector; with the array reserved to its final
@@ -55,7 +58,7 @@ struct KDNodeView {
 
     constexpr auto end() const;
 
-    constexpr auto diameter() const;
+    auto diameter() const -> DataType;
 
     bool is_empty() const;
 
@@ -83,11 +86,8 @@ struct KDNodeView {
 
     bool has_children() const;
 
-    template <typename ReferenceSamplesIterator, typename QueryBuffer>
-    auto select_sibling_node(const ReferenceSamplesIterator& reference_samples_range_first,
-                             const ReferenceSamplesIterator& reference_samples_range_last,
-                             std::size_t                     reference_n_features,
-                             const QueryBuffer&              query_buffer) const
+    template <typename QueryBuffer>
+    auto select_sibling_node(const QueryBuffer& query_buffer) const
         -> std::enable_if_t<common::is_crtp_of<QueryBuffer, search::buffer::StaticBuffer>::value, NodePtr>;
 
     // Whether a query bound reaches into a node's bounding box. The boxes the tree stores contain
@@ -95,12 +95,9 @@ struct KDNodeView {
     template <typename QueryBuffer>
     static bool reaches_bound(const KDNodeView& node, const QueryBuffer& query_buffer);
 
-    template <typename ReferenceSamplesIterator, typename QuerySamplesIterator>
-    auto select_closest_child(const ReferenceSamplesIterator& reference_samples_range_first,
-                              const ReferenceSamplesIterator& reference_samples_range_last,
-                              std::size_t                     reference_n_features,
-                              const QuerySamplesIterator&     query_features_range_first,
-                              const QuerySamplesIterator&     query_features_range_last) const -> NodePtr;
+    template <typename QuerySamplesIterator>
+    auto select_closest_child(const QuerySamplesIterator& query_features_range_first,
+                              const QuerySamplesIterator& query_features_range_last) const -> NodePtr;
 
     template <typename ReferenceSamplesIterator>
     void serialize(rapidjson::Writer<rapidjson::StringBuffer>& writer,
@@ -112,21 +109,21 @@ struct KDNodeView {
     // This window is the set of samples *owned* by the node: the whole bucket for a leaf, and empty for an
     // internal node (its pivot sample also lives in a leaf, see `pivot_index_`).
     IteratorPairType indices_range_;
-    // Sample index of the pivot of an internal node. It is the value the queries are routed against. It is
-    // stored explicitly instead of being read from `indices_range_` because the pivot is also part of the
-    // left child range, and the child's quickselect rearranges that position.
+    // Sample index of the pivot of an internal node. It is kept for serialisation only: the queries are
+    // routed against `cut_value_`.
     std::size_t pivot_index_;
     // Dense identifier of the node in its tree (pre-order). It lets the search buffers keep their per-node
     // caches in flat vectors instead of hash maps keyed by node pointer.
     std::size_t node_id_;
     // Cached AABB diagonal length. `diameter()` is called for every node combination of the dual-tree
     // traversal, so it must not be recomputed from the segments each time.
-    typename Bound::ValueType diameter_;
+    DataType diameter_;
+    // Coordinate of the pivot along the cut axis. Routing a query against this value instead of reading
+    // the pivot sample keeps the pivot's features out of the query's cache footprint.
+    DataType cut_value_;
     // The index of the feature dimension selected for cutting the dataset at this node. -1 means no cut (leaf node)
     std::ptrdiff_t cut_axis_feature_index_;
-    // A 1D bounding box window that stores the actual dataset values referred to by the indices_range_.
-    // The first value in this range represents the minimum value, while the second value represents the maximum value
-    // within the dataset along the cut dimension for this node.
+    // The node's box, a window into the tree's flat segment array.
     BoundType bound_;
     // A child node representing the left partition of the dataset concerning the chosen cut dimension.
     // This child node may be empty if no further partitioning occurs.
@@ -143,128 +140,78 @@ struct KDNodeView {
     bool is_right_child() const;
 };
 
-template <typename IteratorPairType, typename Bound>
-KDNodeView(const IteratorPairType&, const Bound&)
-    -> KDNodeView<typename std::iterator_traits<typename IteratorPairType::first_type>::value_type, Bound>;
-
-template <typename IteratorPairType, typename Bound>
-KDNodeView(const IteratorPairType&, std::ptrdiff_t, const Bound&)
-    -> KDNodeView<typename std::iterator_traits<typename IteratorPairType::first_type>::value_type, Bound>;
-
-template <typename IteratorPairType, typename Bound>
-KDNodeView(IteratorPairType&&, const Bound&)
-    -> KDNodeView<typename std::iterator_traits<typename IteratorPairType::first_type>::value_type, Bound>;
-
-template <typename IteratorPairType, typename Bound>
-KDNodeView(IteratorPairType&&, std::ptrdiff_t, const Bound&)
-    -> KDNodeView<typename std::iterator_traits<typename IteratorPairType::first_type>::value_type, Bound>;
-
-template <typename IndicesIterator, typename Bound>
-KDNodeView<IndicesIterator, Bound>::KDNodeView(const IteratorPairType& indices_range, const BoundType& bound)
+template <typename IndicesIterator, typename Segment>
+KDNodeView<IndicesIterator, Segment>::KDNodeView(const IteratorPairType& indices_range,
+                                                 std::ptrdiff_t          cut_axis_feature_index,
+                                                 const DataType&         cut_value,
+                                                 const BoundType&        bound)
   : indices_range_{indices_range}
   , pivot_index_{0}
   , node_id_{0}
   , diameter_{bound.diameter()}
-  , cut_axis_feature_index_{-1}
-  , bound_{bound} {}
-
-template <typename IndicesIterator, typename Bound>
-KDNodeView<IndicesIterator, Bound>::KDNodeView(const IteratorPairType& indices_range,
-                                               std::ptrdiff_t          cut_axis_feature_index,
-                                               const BoundType&        bound)
-  : indices_range_{indices_range}
-  , pivot_index_{0}
-  , node_id_{0}
-  , diameter_{bound.diameter()}
+  , cut_value_{cut_value}
   , cut_axis_feature_index_{cut_axis_feature_index}
   , bound_{bound} {}
 
-template <typename IndicesIterator, typename Bound>
-KDNodeView<IndicesIterator, Bound>::KDNodeView(const IteratorPairType&& indices_range, const BoundType& bound)
-  : indices_range_{std::move(indices_range)}
-  , pivot_index_{0}
-  , node_id_{0}
-  , diameter_{bound.diameter()}
-  , cut_axis_feature_index_{-1}
-  , bound_{bound} {}
-
-template <typename IndicesIterator, typename Bound>
-KDNodeView<IndicesIterator, Bound>::KDNodeView(const IteratorPairType&& indices_range,
-                                               std::ptrdiff_t           cut_axis_feature_index,
-                                               const BoundType&         bound)
-  : indices_range_{std::move(indices_range)}
-  , pivot_index_{0}
-  , node_id_{0}
-  , diameter_{bound.diameter()}
-  , cut_axis_feature_index_{cut_axis_feature_index}
-  , bound_{bound} {}
-
-template <typename IndicesIterator, typename Bound>
-constexpr auto KDNodeView<IndicesIterator, Bound>::begin() const {
+template <typename IndicesIterator, typename Segment>
+constexpr auto KDNodeView<IndicesIterator, Segment>::begin() const {
     return indices_range_.first;
 }
 
-template <typename IndicesIterator, typename Bound>
-constexpr auto KDNodeView<IndicesIterator, Bound>::end() const {
+template <typename IndicesIterator, typename Segment>
+constexpr auto KDNodeView<IndicesIterator, Segment>::end() const {
     return indices_range_.second;
 }
 
-template <typename IndicesIterator, typename Bound>
-constexpr auto KDNodeView<IndicesIterator, Bound>::diameter() const {
+template <typename IndicesIterator, typename Segment>
+auto KDNodeView<IndicesIterator, Segment>::diameter() const -> DataType {
     return diameter_;
 }
 
-template <typename IndicesIterator, typename Bound>
-bool KDNodeView<IndicesIterator, Bound>::is_empty() const {
+template <typename IndicesIterator, typename Segment>
+bool KDNodeView<IndicesIterator, Segment>::is_empty() const {
     return n_samples() == static_cast<std::size_t>(0);
 }
 
-template <typename IndicesIterator, typename Bound>
-std::size_t KDNodeView<IndicesIterator, Bound>::n_samples() const {
+template <typename IndicesIterator, typename Segment>
+std::size_t KDNodeView<IndicesIterator, Segment>::n_samples() const {
     return std::distance(indices_range_.first, indices_range_.second);
 }
 
-template <typename IndicesIterator, typename Bound>
-bool KDNodeView<IndicesIterator, Bound>::is_leaf() const {
+template <typename IndicesIterator, typename Segment>
+bool KDNodeView<IndicesIterator, Segment>::is_leaf() const {
     return !left_ && !right_;
 }
 
-template <typename IndicesIterator, typename Bound>
-bool KDNodeView<IndicesIterator, Bound>::is_left_child() const {
+template <typename IndicesIterator, typename Segment>
+bool KDNodeView<IndicesIterator, Segment>::is_left_child() const {
     assert(has_parent());
 
     return this == parent_->left_;
 }
 
-template <typename IndicesIterator, typename Bound>
-bool KDNodeView<IndicesIterator, Bound>::is_right_child() const {
+template <typename IndicesIterator, typename Segment>
+bool KDNodeView<IndicesIterator, Segment>::is_right_child() const {
     assert(has_parent());
 
     return this == parent_->right_;
 }
 
-template <typename IndicesIterator, typename Bound>
-bool KDNodeView<IndicesIterator, Bound>::has_parent() const {
+template <typename IndicesIterator, typename Segment>
+bool KDNodeView<IndicesIterator, Segment>::has_parent() const {
     return parent_ != nullptr;
 }
 
-template <typename IndicesIterator, typename Bound>
-bool KDNodeView<IndicesIterator, Bound>::has_children() const {
+template <typename IndicesIterator, typename Segment>
+bool KDNodeView<IndicesIterator, Segment>::has_children() const {
     return left_ && right_;
 }
 
-template <typename IndicesIterator, typename Bound>
-template <typename ReferenceSamplesIterator, typename QueryBuffer>
-auto KDNodeView<IndicesIterator, Bound>::select_sibling_node(
-    const ReferenceSamplesIterator& reference_samples_range_first,
-    const ReferenceSamplesIterator& reference_samples_range_last,
-    std::size_t                     reference_n_features,
-    const QueryBuffer&              query_buffer) const
+template <typename IndicesIterator, typename Segment>
+template <typename QueryBuffer>
+auto KDNodeView<IndicesIterator, Segment>::select_sibling_node(const QueryBuffer& query_buffer) const
     -> std::enable_if_t<common::is_crtp_of<QueryBuffer, search::buffer::StaticBuffer>::value, NodePtr> {
-    static_assert(common::is_iterator<ReferenceSamplesIterator>::value, "ReferenceSamplesIterator is not an iterator");
-
     assert(has_parent());
-    common::ignore_parameters(reference_samples_range_last);
 
     const auto parent_node = parent_;
 
@@ -282,11 +229,8 @@ auto KDNodeView<IndicesIterator, Bound>::select_sibling_node(
             return sibling_node && reaches_bound(*sibling_node, query_buffer) ? sibling_node : nullptr;
 
         } else {
-            // get the pivot sample index in the dataset
-            const auto pivot_index = parent_node->pivot_index_;
             // get the split value according to the current split dimension
-            const auto pivot_split_value = reference_samples_range_first[pivot_index * reference_n_features +
-                                                                         parent_node->cut_axis_feature_index_];
+            const auto pivot_split_value = parent_node->cut_value_;
             // get the value of the query according to the split dimension
             const auto query_split_value = query_buffer.centroid_begin()[parent_node->cut_axis_feature_index_];
 
@@ -305,9 +249,9 @@ auto KDNodeView<IndicesIterator, Bound>::select_sibling_node(
     return nullptr;
 }
 
-template <typename IndicesIterator, typename Bound>
+template <typename IndicesIterator, typename Segment>
 template <typename QueryBuffer>
-bool KDNodeView<IndicesIterator, Bound>::reaches_bound(const KDNodeView& node, const QueryBuffer& query_buffer) {
+bool KDNodeView<IndicesIterator, Segment>::reaches_bound(const KDNodeView& node, const QueryBuffer& query_buffer) {
     const auto bound_of_query = query_buffer.bound().centroid_to_furthest_bound_distance();
 
     const auto query_features_first = query_buffer.centroid_begin();
@@ -335,38 +279,29 @@ bool KDNodeView<IndicesIterator, Bound>::reaches_bound(const KDNodeView& node, c
     return squared_gap <= bound_of_query * bound_of_query;
 }
 
-template <typename IndicesIterator, typename Bound>
-template <typename ReferenceSamplesIterator, typename QuerySamplesIterator>
-auto KDNodeView<IndicesIterator, Bound>::select_closest_child(
-    const ReferenceSamplesIterator& reference_samples_range_first,
-    const ReferenceSamplesIterator& reference_samples_range_last,
-    std::size_t                     reference_n_features,
-    const QuerySamplesIterator&     query_features_range_first,
-    const QuerySamplesIterator&     query_features_range_last) const -> NodePtr {
-    static_assert(common::is_iterator<ReferenceSamplesIterator>::value, "ReferenceSamplesIterator is not an iterator");
+template <typename IndicesIterator, typename Segment>
+template <typename QuerySamplesIterator>
+auto KDNodeView<IndicesIterator, Segment>::select_closest_child(
+    const QuerySamplesIterator& query_features_range_first,
+    const QuerySamplesIterator& query_features_range_last) const -> NodePtr {
     static_assert(common::is_iterator<QuerySamplesIterator>::value, "QuerySamplesIterator is not an iterator");
 
-    common::ignore_parameters(reference_samples_range_last, query_features_range_last);
+    common::ignore_parameters(query_features_range_last);
 
-    // get the pivot sample index in the dataset
-    const auto pivot_index = pivot_index_;
-    // get the split value according to the current split dimension
-    const auto pivot_split_value =
-        reference_samples_range_first[pivot_index * reference_n_features + cut_axis_feature_index_];
     // get the value of the query according to the split dimension
     const auto query_split_value = query_features_range_first[cut_axis_feature_index_];
 
     // traverse either the left or right child node depending on where the target sample is located relatively
     // to the cut value
-    return query_split_value < pivot_split_value ? left_ : right_;
+    return query_split_value < cut_value_ ? left_ : right_;
 }
 
-template <typename IndicesIterator, typename Bound>
+template <typename IndicesIterator, typename Segment>
 template <typename ReferenceSamplesIterator>
-void KDNodeView<IndicesIterator, Bound>::serialize(rapidjson::Writer<rapidjson::StringBuffer>& writer,
-                                                   const ReferenceSamplesIterator& reference_samples_range_first,
-                                                   const ReferenceSamplesIterator& reference_samples_range_last,
-                                                   std::size_t                     reference_n_features) const {
+void KDNodeView<IndicesIterator, Segment>::serialize(rapidjson::Writer<rapidjson::StringBuffer>& writer,
+                                                     const ReferenceSamplesIterator& reference_samples_range_first,
+                                                     const ReferenceSamplesIterator& reference_samples_range_last,
+                                                     std::size_t reference_n_features) const {
     static_assert(common::is_iterator<ReferenceSamplesIterator>::value, "ReferenceSamplesIterator is not an iterator");
 
     const auto [indices_range_first, indices_range_last] = indices_range_;
