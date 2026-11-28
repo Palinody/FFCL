@@ -334,6 +334,57 @@ auto gapped_grid_nd(std::size_t n_side, std::size_t n_features) -> std::vector<d
     return data;
 }
 
+// A box `extent` wide in `n_features` dimensions, holding short chains of samples `spacing` apart and
+// isolated noise. A third of the chains sit on the faces and in the corners of the box, where the
+// neighbour search is clamped by the margin, and the chains run along a different axis each time so
+// that every axis of the neighbour search is exercised.
+//
+// The spacing is what makes the fixture sensitive to the reach: consecutive members are neighbours,
+// members two apart are not, and a spacing between one and two cell widths puts consecutive members
+// two cells apart on some axes.
+auto boxed_clusters(std::size_t n_features,
+                    dType       extent,
+                    dType       spacing,
+                    std::size_t n_clusters,
+                    std::size_t cluster_size,
+                    std::size_t n_noise) -> std::vector<dType> {
+    auto        data  = std::vector<dType>{};
+    std::size_t state = 987654321;
+
+    auto next_random = [&state]() {
+        state = state * 1103515245 + 12345;
+        return static_cast<dType>((state / 65536) % 1000) / 1000.0F;
+    };
+
+    for (std::size_t cluster = 0; cluster < n_clusters; ++cluster) {
+        auto centre = std::vector<dType>(n_features);
+        for (std::size_t axis = 0; axis < n_features; ++axis) {
+            if (cluster % 3 == 0) {
+                centre[axis] = (cluster / 3 + axis) % 2 == 0 ? dType{0} : extent;
+            } else {
+                centre[axis] = 0.1F * extent + 0.8F * extent * next_random();
+            }
+        }
+        const auto chain_axis = cluster % n_features;
+        const auto direction  = (cluster / n_features) % 2 == 0 ? dType{1} : dType{-1};
+
+        for (std::size_t member = 0; member < cluster_size; ++member) {
+            for (std::size_t axis = 0; axis < n_features; ++axis) {
+                const auto offset = axis == chain_axis ? direction * static_cast<dType>(member) * spacing : dType{0};
+                data.push_back(centre[axis] + offset);
+            }
+        }
+    }
+
+    for (std::size_t noise = 0; noise < n_noise; ++noise) {
+        for (std::size_t axis = 0; axis < n_features; ++axis) {
+            data.push_back(extent * next_random());
+        }
+    }
+
+    return data;
+}
+
 auto run_dbscan(std::vector<dType>& data, std::size_t n_features, dType radius, std::size_t min_samples)
     -> std::vector<std::size_t> {
     auto indices = Fixture::make_indices(data.size() / n_features);
@@ -425,6 +476,98 @@ TEST(DBSCANTest, BorderPointBetweenTwoClustersJoinsTheEarlierOne) {
     EXPECT_NE(actual[11], 0u) << "the bridge point is a border point, not noise";
     EXPECT_EQ(actual[11], actual[0]) << "and it joins the first chain";
     EXPECT_NE(actual[0], actual[12]) << "the chains stay separate";
+    EXPECT_EQ(actual, expected);
+}
+
+// The three ways the sparse grid finds the occupied neighbours of a cell have to agree with the
+// all-pairs reference. Which one is used follows from the size of the grid: a table over every cell
+// while the margin space has at most 2^16 cells, a table over the rows while the grid has at most 2^16
+// rows, and a cursor walk over the sorted cells above that.
+//
+// A 3-D box of a few dozen cells per side: with radius 1 the cell side is 0.52, so the 40 unit box has
+// 78 cells per axis and 82^3 = 551 000 margin cells, over the table limit, but only 82^2 = 6 724 rows.
+TEST(DBSCANTest, MatchesReferenceInAThreeDimensionalBoxUsingTheRowTable) {
+    const auto n_features  = std::size_t{3};
+    const auto radius      = 1.0F;
+    const auto min_samples = std::size_t{2};
+    auto       data        = boxed_clusters(n_features, /*extent=*/40.0F, /*spacing=*/0.7F, 24, 8, 30);
+
+    const auto expected = reference_dbscan(data, n_features, radius, min_samples);
+    const auto actual   = run_dbscan(data, n_features, radius, min_samples);
+
+    ASSERT_EQ(actual.size(), expected.size());
+    for (std::size_t sample_index = 0; sample_index < actual.size(); ++sample_index) {
+        EXPECT_EQ(actual[sample_index] == 0, expected[sample_index] == 0)
+            << "sample " << sample_index << " disagrees on being noise";
+    }
+    EXPECT_TRUE(Fixture::same_partition(actual, expected));
+    EXPECT_EQ(actual, expected);
+    EXPECT_GT(Fixture::count_clusters(actual, std::size_t{0}), 1u) << "the fixture must split";
+    EXPECT_LT(std::count(actual.begin(), actual.end(), std::size_t{0}), actual.size()) << "and must not be all noise";
+}
+
+// A 3-D box hundreds of cells wide: with radius 0.5 the cell side is 0.26, so the 200 unit box has 770
+// cells per axis and 774^2 = 599 000 rows, over the row limit. The cursor walk is used.
+TEST(DBSCANTest, MatchesReferenceInAVeryWideThreeDimensionalBox) {
+    const auto n_features  = std::size_t{3};
+    const auto radius      = 0.5F;
+    const auto min_samples = std::size_t{2};
+    auto       data        = boxed_clusters(n_features, /*extent=*/200.0F, /*spacing=*/0.35F, 30, 8, 40);
+
+    const auto expected = reference_dbscan(data, n_features, radius, min_samples);
+    const auto actual   = run_dbscan(data, n_features, radius, min_samples);
+
+    ASSERT_EQ(actual.size(), expected.size());
+    for (std::size_t sample_index = 0; sample_index < actual.size(); ++sample_index) {
+        EXPECT_EQ(actual[sample_index] == 0, expected[sample_index] == 0)
+            << "sample " << sample_index << " disagrees on being noise";
+    }
+    EXPECT_TRUE(Fixture::same_partition(actual, expected));
+    EXPECT_EQ(actual, expected);
+    EXPECT_GT(Fixture::count_clusters(actual, std::size_t{0}), 1u) << "the fixture must split";
+    EXPECT_GT(std::count(actual.begin(), actual.end(), std::size_t{0}), 0) << "and must keep its noise";
+}
+
+// The same wide box in 2-D: 633^2 = 400 000 margin cells is over the table limit, but 633 rows is not,
+// so the row table is used in two dimensions too.
+TEST(DBSCANTest, MatchesReferenceInAVeryWideTwoDimensionalBox) {
+    const auto n_features  = std::size_t{2};
+    const auto radius      = 0.5F;
+    const auto min_samples = std::size_t{2};
+    auto       data        = boxed_clusters(n_features, /*extent=*/200.0F, /*spacing=*/0.35F, 30, 8, 40);
+
+    const auto expected = reference_dbscan(data, n_features, radius, min_samples);
+    const auto actual   = run_dbscan(data, n_features, radius, min_samples);
+
+    ASSERT_EQ(actual.size(), expected.size());
+    for (std::size_t sample_index = 0; sample_index < actual.size(); ++sample_index) {
+        EXPECT_EQ(actual[sample_index] == 0, expected[sample_index] == 0)
+            << "sample " << sample_index << " disagrees on being noise";
+    }
+    EXPECT_TRUE(Fixture::same_partition(actual, expected));
+    EXPECT_EQ(actual, expected);
+    EXPECT_GT(Fixture::count_clusters(actual, std::size_t{0}), 1u) << "the fixture must split";
+    EXPECT_GT(std::count(actual.begin(), actual.end(), std::size_t{0}), 0) << "and must keep its noise";
+}
+
+// A 3-D box of a few dozen cells per side with a threshold no thin neighbourhood can reach, so the
+// "cannot reach min_samples" bound is used and most cells are skipped without a distance computation.
+// The blobs are dense enough that their cells are core without one either.
+TEST(DBSCANTest, MatchesReferenceWithADenseThresholdInAThreeDimensionalBox) {
+    const auto n_features  = std::size_t{3};
+    const auto radius      = 1.0F;
+    const auto min_samples = std::size_t{12};
+    auto       data        = boxed_clusters(n_features, /*extent=*/40.0F, /*spacing=*/0.05F, 40, 20, 40);
+
+    const auto expected = reference_dbscan(data, n_features, radius, min_samples);
+    const auto actual   = run_dbscan(data, n_features, radius, min_samples);
+
+    ASSERT_EQ(actual.size(), expected.size());
+    for (std::size_t sample_index = 0; sample_index < actual.size(); ++sample_index) {
+        EXPECT_EQ(actual[sample_index] == 0, expected[sample_index] == 0)
+            << "sample " << sample_index << " disagrees on being noise";
+    }
+    EXPECT_TRUE(Fixture::same_partition(actual, expected));
     EXPECT_EQ(actual, expected);
 }
 
