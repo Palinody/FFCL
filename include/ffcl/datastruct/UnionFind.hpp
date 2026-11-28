@@ -19,6 +19,13 @@ class UnionFind {
 
     Index find(Index index) const;
 
+    // Representative lookup that only reads the parent array. `find` halves the paths it walks, which
+    // writes, so it cannot be called by several threads on the same structure even though it is const.
+    // This variant is safe to call concurrently and is used wherever a step resolves the component of
+    // every sample from more than one thread. It leaves the tree as it is, so paths stay longer than
+    // they would after `find`.
+    Index find_without_compression(Index index) const;
+
     Index merge(const Index& index_1, const Index& index_2);
 
     bool try_merge(const Index& index_1, const Index& index_2);
@@ -53,6 +60,14 @@ Index UnionFind<Index>::find(Index index) const {
         const auto temp = parents_[index];
         parents_[index] = parents_[temp];
         index           = temp;
+    }
+    return index;
+}
+
+template <typename Index>
+Index UnionFind<Index>::find_without_compression(Index index) const {
+    while (index != parents_[index]) {
+        index = parents_[index];
     }
     return index;
 }

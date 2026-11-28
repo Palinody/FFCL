@@ -4,6 +4,12 @@
 
 #include "base_fixtures/ClusteringFixtures.hpp"
 
+#include <vector>
+
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#include <omp.h>
+#endif
+
 namespace {
 
 using dType = float;
@@ -11,12 +17,15 @@ using dType = float;
 namespace Fixture = ffcl::fixtures;
 
 // With two centres and two well separated squares, the converged centroids are the centre of each
-// square regardless of the algorithm or the initialisation.
+// square for a good initialisation. A single random k-means++ start can put both centres in the same
+// square and then converges to a local optimum, which is a property of the algorithm and not of the
+// implementation, so the test asks for several restarts and keeps the best one.
 TEST(KMeansTest, ConvergesToTheTwoSquareCentres) {
     auto& data             = Fixture::two_blobs();
     const auto  n_features = std::size_t{2};
 
     auto kmeans = ffcl::KMeans<dType>(2);
+    kmeans.set_options(typename ffcl::KMeans<dType>::Options().n_init(10));
 
     const auto centroids = kmeans.fit(data.begin(), data.end(), n_features);
 
@@ -42,6 +51,7 @@ TEST(KMeansTest, PredictAssignsEachSquareToOneCluster) {
     const auto  n_features = std::size_t{2};
 
     auto kmeans = ffcl::KMeans<dType>(2);
+    kmeans.set_options(typename ffcl::KMeans<dType>::Options().n_init(10));
     kmeans.fit(data.begin(), data.end(), n_features);
 
     const auto predictions = kmeans.predict(data.begin(), data.end(), n_features);
@@ -79,6 +89,42 @@ TEST(KMeansTest, LloydAndHamerlyAgree) {
 
             EXPECT_EQ(same_group_lloyd, same_group_hamerly) << "samples " << i << " and " << j;
         }
+    }
+}
+
+// The per-thread accumulators are merged in a fixed chunk order, so the result must not depend on how
+// many threads ran the assignment pass. This is what makes an exact-convergence run terminate: with a
+// completion-order reduction the floating point sums would drift between iterations.
+TEST(KMeansTest, ResultDoesNotDependOnTheThreadCount) {
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
+
+    // a fixed initialisation, so the two runs differ only in the thread count
+    const auto initial_centroids = std::vector<dType>{0.0f, 0.0f, 9.0f, 9.0f};
+
+    const auto fit_with_threads = [&](int n_threads) {
+        auto kmeans = ffcl::KMeans<dType>(2, initial_centroids);
+        kmeans.set_options(typename ffcl::KMeans<dType>::Options().max_iter(100).tolerance(0.0f).patience(1));
+
+#if defined(_OPENMP) && THREADS_ENABLED == true
+        const auto previous_threads = omp_get_max_threads();
+        omp_set_num_threads(n_threads);
+#else
+        ffcl::common::ignore_parameters(n_threads);
+#endif
+        const auto centroids = kmeans.fit(data.begin(), data.end(), n_features);
+#if defined(_OPENMP) && THREADS_ENABLED == true
+        omp_set_num_threads(previous_threads);
+#endif
+        return centroids;
+    };
+
+    const auto one_thread  = fit_with_threads(1);
+    const auto many_thread = fit_with_threads(4);
+
+    ASSERT_EQ(one_thread.size(), many_thread.size());
+    for (std::size_t index = 0; index < one_thread.size(); ++index) {
+        EXPECT_EQ(one_thread[index], many_thread[index]) << "centroid feature " << index;
     }
 }
 

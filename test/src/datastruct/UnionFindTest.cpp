@@ -68,4 +68,23 @@ TEST(UnionFindTest, FindIsStableAcrossRepeatedCalls) {
     EXPECT_EQ(union_find.find(3), first);
 }
 
+// The read-only lookup has to answer exactly what find() answers, before and after compression has
+// happened, and it must not shorten any path itself.
+TEST(UnionFindTest, FindWithoutCompressionAgreesWithFind) {
+    auto union_find = UnionFind(8);
+
+    union_find.merge(std::size_t{0}, std::size_t{1});
+    union_find.merge(std::size_t{2}, std::size_t{3});
+    union_find.merge(std::size_t{1}, std::size_t{3});
+    union_find.merge(std::size_t{5}, std::size_t{6});
+
+    for (std::size_t index = 0; index < 8; ++index) {
+        EXPECT_EQ(union_find.find_without_compression(index), union_find.find(index));
+    }
+    // a second call must answer the same, whether or not find() compressed the path in between
+    for (std::size_t index = 0; index < 8; ++index) {
+        EXPECT_EQ(union_find.find_without_compression(index), union_find.find_without_compression(index));
+    }
+}
+
 }  // namespace

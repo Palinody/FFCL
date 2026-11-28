@@ -101,6 +101,7 @@ set(HEADER_FILES
     include/ffcl/kmedoids/FasterMSC.hpp
     include/ffcl/kmedoids/FasterPAM.hpp
     include/ffcl/kmedoids/KMedoids.hpp
+    include/ffcl/kmedoids/EagerSwapLoop.hpp
     include/ffcl/kmedoids/PAMUtils.hpp
     include/ffcl/kmedoids/PAMBuild.hpp
 
@@ -131,6 +132,7 @@ set(HEADER_FILES
     include/ffcl/datastruct/graph/spanning_tree/MSTBuilder.hpp
     include/ffcl/datastruct/graph/spanning_tree/MinimumSpanningTree.hpp
     include/ffcl/datastruct/graph/spanning_tree/CoreDistances.hpp
+    include/ffcl/datastruct/graph/spanning_tree/ComponentShortestEdges.hpp
 
     include/ffcl/datastruct/bounds/AABB.hpp
     include/ffcl/datastruct/bounds/AABBWithCentroid.hpp
@@ -151,6 +153,7 @@ set(HEADER_FILES
     include/ffcl/datastruct/vector/SmallVector.hpp
     include/ffcl/datastruct/vector/FeaturesMask.hpp
     include/ffcl/datastruct/UnionFind.hpp
+    include/ffcl/datastruct/ConcurrentUnionFind.hpp
     include/ffcl/datastruct/Interval.hpp
 
     include/ffcl/common/Utils.hpp
@@ -215,6 +218,7 @@ if(MODE STREQUAL "gtest")
         test/src/common/math/heuristics/SilhouetteMethodTest.cpp
 
         test/src/datastruct/UnionFindTest.cpp
+        test/src/datastruct/ConcurrentUnionFindTest.cpp
         test/src/datastruct/IntervalTest.cpp
         test/src/datastruct/vector/FeaturesVectorTest.cpp
         test/src/datastruct/vector/SmallVectorTest.cpp
@@ -230,6 +234,7 @@ if(MODE STREQUAL "gtest")
         test/src/datastruct/tree/single_linkage_cluster_tree/SingleLinkageClusterTreeTest.cpp
         test/src/datastruct/tree/condensed_cluster_tree/CondensedClusterTreeTest.cpp
         test/src/datastruct/graph/spanning_tree/BoruvkasAlgorithmTest.cpp
+        test/src/datastruct/graph/spanning_tree/ComponentShortestEdgesTest.cpp
 
         test/src/search/SearchTest.cpp
         test/src/search/buffer/UnsortedTest.cpp
@@ -261,8 +266,8 @@ if(MODE STREQUAL "gtest")
         PROPERTIES LABELS "utilities"
     )
     set_tests_properties(
-        UnionFindTest IntervalTest FeaturesVectorTest SmallVectorTest FeaturesMaskTest PairwiseDistanceMatrixTest
-        BoundsDistanceTest
+        UnionFindTest ConcurrentUnionFindTest IntervalTest FeaturesVectorTest SmallVectorTest FeaturesMaskTest
+        PairwiseDistanceMatrixTest BoundsDistanceTest
         PROPERTIES LABELS "datastruct"
     )
     set_tests_properties(
@@ -271,6 +276,7 @@ if(MODE STREQUAL "gtest")
     )
     set_tests_properties(
         SingleLinkageClusterTreeTest CondensedClusterTreeTest BoruvkasAlgorithmTest
+        ComponentShortestEdgesTest
         PROPERTIES LABELS "datastruct"
     )
     set_tests_properties(
