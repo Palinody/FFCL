@@ -1,0 +1,102 @@
+#pragma once
+
+// Speculative eager swap loop shared by FasterPAM and both FasterMSC branches.
+//
+// The eager swap search is sequential by construction: an accepted swap changes the buffers every later
+// candidate is evaluated against, so the candidates cannot simply be split between threads. The loop is
+// therefore run in batches:
+//
+//   1. collect the next `batch_size` candidates that pass `skip` against the current buffers,
+//   2. evaluate all of them in parallel (evaluation only reads the buffers),
+//   3. walk the batch in index order and apply the first accepted result,
+//   4. restart right after that candidate, or after the whole batch when none was accepted.
+//
+// Every candidate before the accepted one saw exactly the state the sequential loop would have shown
+// it and was rejected, so the sequence of applied swaps is the same as the sequential one.
+
+#include "ffcl/common/Utils.hpp"
+
+#include <cstddef>
+#include <vector>
+
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#include <omp.h>
+#endif
+
+namespace ffcl::kmedoids {
+
+// Candidates evaluated per thread and per batch. A batch is only useful when improving swaps are rare,
+// which is the case once the medoids have settled, so the batch is kept modest.
+inline constexpr std::size_t kCandidatesPerThread = 16;
+
+inline auto eager_swap_batch_size(std::size_t n_samples) -> std::size_t {
+#if defined(_OPENMP) && THREADS_ENABLED == true
+    const auto n_threads = static_cast<std::size_t>(std::max(1, omp_get_max_threads()));
+
+    return std::min(n_samples, std::max<std::size_t>(1, kCandidatesPerThread * n_threads));
+#else
+    common::ignore_parameters(n_samples);
+    return 1;
+#endif
+}
+
+// `skip(candidate)` decides whether a candidate is evaluated at all, `evaluate(candidate)` computes the
+// swap result against the current buffers, `accept(result)` decides whether it is applied and
+// `apply(candidate, result)` performs the swap and refreshes the buffers.
+template <typename ResultType, typename Skip, typename Evaluate, typename Accept, typename Apply>
+void eager_swap_loop(std::size_t   n_samples,
+                     std::size_t   batch_size,
+                     const Skip&   skip,
+                     const Evaluate& evaluate,
+                     const Accept&   accept,
+                     const Apply&    apply) {
+    auto candidates = std::vector<std::size_t>{};
+    auto results    = std::vector<ResultType>{};
+
+    candidates.reserve(batch_size);
+    results.resize(batch_size);
+
+    std::size_t next_index = 0;
+
+    while (next_index < n_samples) {
+        candidates.clear();
+
+        // the skip test is evaluated against the buffers as they are now, which is what the sequential
+        // loop would see for these candidates
+        while (next_index < n_samples && candidates.size() < batch_size) {
+            if (!skip(next_index)) {
+                candidates.emplace_back(next_index);
+            }
+            ++next_index;
+        }
+        if (candidates.empty()) {
+            continue;
+        }
+        const auto batch_count = candidates.size();
+
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#pragma omp parallel for schedule(static)
+#endif
+        for (std::size_t batch_index = 0; batch_index < batch_count; ++batch_index) {
+            results[batch_index] = evaluate(candidates[batch_index]);
+        }
+
+        auto accepted_index = batch_count;
+
+        for (std::size_t batch_index = 0; batch_index < batch_count; ++batch_index) {
+            if (accept(results[batch_index])) {
+                accepted_index = batch_index;
+                break;
+            }
+        }
+        if (accepted_index == batch_count) {
+            continue;
+        }
+        apply(candidates[accepted_index], results[accepted_index]);
+
+        // everything after the applied candidate has to be re-evaluated against the new buffers
+        next_index = candidates[accepted_index] + 1;
+    }
+}
+
+}  // namespace ffcl::kmedoids

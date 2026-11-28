@@ -101,6 +101,7 @@ set(HEADER_FILES
     include/ffcl/kmedoids/FasterMSC.hpp
     include/ffcl/kmedoids/FasterPAM.hpp
     include/ffcl/kmedoids/KMedoids.hpp
+    include/ffcl/kmedoids/EagerSwapLoop.hpp
     include/ffcl/kmedoids/PAMUtils.hpp
     include/ffcl/kmedoids/PAMBuild.hpp
 

@@ -191,10 +191,11 @@ std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(
         pairwise_distance_matrix_ptr =
             std::make_unique<datastruct::PairwiseDistanceMatrix<SamplesIterator>>(dataset_descriptor);
     }
-#if defined(_OPENMP) && THREADS_ENABLED == true
-#pragma omp parallel for
-#endif
-    for (std::size_t medoid_index = 0; medoid_index < medoids_candidates.size(); ++medoid_index) {
+    // Run one initialisation to convergence and return its loss. A single restart is run directly rather
+    // than through a parallel loop: the loop would build a thread team for one iteration, and the restart
+    // would then run inside it, so every parallel region of the algorithm would become a nested team
+    // rebuilt at each iteration.
+    const auto run_candidate = [&](std::size_t medoid_index) -> Data {
         auto kmedoids_algorithm =
             PrecomputePairwiseDistanceMatrix
                 ? KMedoidsAlgorithm(*pairwise_distance_matrix_ptr, medoids_candidates[medoid_index])
@@ -230,7 +231,21 @@ std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(
         std::cout << "\n";
 #endif
         // save the loss for each candidate
-        candidates_losses[medoid_index] = kmedoids_algorithm.total_deviation();
+        return kmedoids_algorithm.total_deviation();
+    };
+
+    if (medoids_candidates.size() == 1) {
+        candidates_losses[0] = run_candidate(0);
+
+    } else {
+        // several independent initialisations: parallelise over the restarts only, so a single level of
+        // parallelism stays active
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#pragma omp parallel for
+#endif
+        for (std::size_t medoid_index = 0; medoid_index < medoids_candidates.size(); ++medoid_index) {
+            candidates_losses[medoid_index] = run_candidate(medoid_index);
+        }
     }
     // find the index of the medoids indices container with the lowest loss
     const std::size_t min_loss_index =
@@ -282,10 +297,9 @@ std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(
     // need to initialize with vectors of infinities because
     auto medoids_candidates_prev = std::vector<std::vector<std::size_t>>(medoids_candidates.size());
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
-#pragma omp parallel for
-#endif
-    for (std::size_t medoid_index = 0; medoid_index < medoids_candidates.size(); ++medoid_index) {
+    // Run one initialisation to convergence and return its loss. See the comment on the sample-range
+    // overload: a single restart is run directly, several are run in parallel.
+    const auto run_candidate = [&](std::size_t medoid_index) -> Data {
         auto kmedoids_algorithm = KMedoidsAlgorithm(pairwise_distance_matrix, medoids_candidates[medoid_index]);
 
         std::size_t patience_iteration = 0;
@@ -318,7 +332,19 @@ std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(
         std::cout << "\n";
 #endif
         // save the loss for each candidate
-        candidates_losses[medoid_index] = kmedoids_algorithm.total_deviation();
+        return kmedoids_algorithm.total_deviation();
+    };
+
+    if (medoids_candidates.size() == 1) {
+        candidates_losses[0] = run_candidate(0);
+
+    } else {
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#pragma omp parallel for
+#endif
+        for (std::size_t medoid_index = 0; medoid_index < medoids_candidates.size(); ++medoid_index) {
+            candidates_losses[medoid_index] = run_candidate(medoid_index);
+        }
     }
     // find the index of the medoids indices container with the lowest loss
     const std::size_t min_loss_index =

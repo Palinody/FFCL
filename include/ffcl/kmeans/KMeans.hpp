@@ -179,10 +179,11 @@ std::vector<Data> KMeans<Data>::fit(const SamplesIterator& samples_range_first,
     // initialize with vectors of infinities
     auto centroids_candidates_prev = std::vector<std::vector<Data>>(centroids_candidates.size());
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
-#pragma omp parallel for
-#endif
-    for (std::size_t centroid_index = 0; centroid_index < centroids_candidates.size(); ++centroid_index) {
+    // Run one initialisation to convergence and return its loss. A single restart is run directly rather
+    // than through a parallel loop: the loop would build a thread team for one iteration, and the restart
+    // would then run inside it, so every parallel region of the algorithm would become a nested team
+    // rebuilt at each iteration.
+    const auto run_candidate = [&](std::size_t centroid_index) -> Data {
 #if defined(VERBOSE) && VERBOSE == true
         printf("---\nAttempt(%ld/%ld): ", centroid_index + 1, centroids_candidates.size());
 #endif
@@ -218,7 +219,21 @@ std::vector<Data> KMeans<Data>::fit(const SamplesIterator& samples_range_first,
         printf("%.3f\n", kmeans_algorithm.total_deviation());
 #endif
         // save the loss for each candidate
-        candidates_losses[centroid_index] = kmeans_algorithm.total_deviation();
+        return kmeans_algorithm.total_deviation();
+    };
+
+    if (centroids_candidates.size() == 1) {
+        candidates_losses[0] = run_candidate(0);
+
+    } else {
+        // several independent initialisations: parallelise over the restarts only, so a single level of
+        // parallelism stays active
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#pragma omp parallel for
+#endif
+        for (std::size_t centroid_index = 0; centroid_index < centroids_candidates.size(); ++centroid_index) {
+            candidates_losses[centroid_index] = run_candidate(centroid_index);
+        }
     }
     // find the index of the centroids container with the lowest loss
     const std::size_t min_loss_index =

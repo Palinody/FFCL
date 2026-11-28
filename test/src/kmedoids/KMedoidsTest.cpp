@@ -4,6 +4,12 @@
 
 #include "base_fixtures/ClusteringFixtures.hpp"
 
+#include <vector>
+
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#include <omp.h>
+#endif
+
 namespace {
 
 using dType = float;
@@ -75,6 +81,51 @@ TEST(KMedoidsTest, FasterPAMAndFasterMSCAgree) {
         << "FasterPAM never split the two squares in 40 random starts";
     EXPECT_TRUE(finds_one_medoid_per_square<ffcl::FasterMSC>(data, n_features))
         << "FasterMSC never split the two squares in 40 random starts";
+}
+
+// The speculative eager swap loop evaluates a batch of candidates in parallel and then applies the first
+// accepted one in index order, so it must reproduce the sequential loop exactly. A fixed initialisation
+// removes the random start from the comparison.
+template <template <typename> class Algorithm>
+void expect_same_medoids_for_any_thread_count(const std::vector<dType>& data, std::size_t n_features, std::size_t k) {
+    auto initial_medoids = std::vector<std::size_t>{};
+    for (std::size_t medoid_index = 0; medoid_index < k; ++medoid_index) {
+        initial_medoids.push_back(medoid_index);
+    }
+    const auto fit_with_threads = [&](int n_threads) {
+        auto kmedoids = ffcl::KMedoids<dType>(k, initial_medoids);
+        kmedoids.set_options(typename ffcl::KMedoids<dType>::Options().max_iter(100));
+
+#if defined(_OPENMP) && THREADS_ENABLED == true
+        const auto previous_threads = omp_get_max_threads();
+        omp_set_num_threads(n_threads);
+#else
+        ffcl::common::ignore_parameters(n_threads);
+#endif
+        const auto medoids = kmedoids.fit<Algorithm>(data.begin(), data.end(), n_features);
+#if defined(_OPENMP) && THREADS_ENABLED == true
+        omp_set_num_threads(previous_threads);
+#endif
+        return medoids;
+    };
+
+    EXPECT_EQ(fit_with_threads(1), fit_with_threads(4));
+}
+
+TEST(KMedoidsTest, FasterPAMDoesNotDependOnTheThreadCount) {
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
+
+    expect_same_medoids_for_any_thread_count<ffcl::FasterPAM>(data, n_features, 2);
+    expect_same_medoids_for_any_thread_count<ffcl::FasterPAM>(data, n_features, 3);
+}
+
+TEST(KMedoidsTest, FasterMSCDoesNotDependOnTheThreadCount) {
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
+
+    expect_same_medoids_for_any_thread_count<ffcl::FasterMSC>(data, n_features, 2);
+    expect_same_medoids_for_any_thread_count<ffcl::FasterMSC>(data, n_features, 3);
 }
 
 // The precomputed pairwise distance matrix is the optimisation KMedoids relies on; its entries must
