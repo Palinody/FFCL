@@ -17,12 +17,15 @@ using dType = float;
 namespace Fixture = ffcl::fixtures;
 
 // With two centres and two well separated squares, the converged centroids are the centre of each
-// square regardless of the algorithm or the initialisation.
+// square for a good initialisation. A single random k-means++ start can put both centres in the same
+// square and then converges to a local optimum, which is a property of the algorithm and not of the
+// implementation, so the test asks for several restarts and keeps the best one.
 TEST(KMeansTest, ConvergesToTheTwoSquareCentres) {
     auto& data             = Fixture::two_blobs();
     const auto  n_features = std::size_t{2};
 
     auto kmeans = ffcl::KMeans<dType>(2);
+    kmeans.set_options(typename ffcl::KMeans<dType>::Options().n_init(10));
 
     const auto centroids = kmeans.fit(data.begin(), data.end(), n_features);
 
@@ -48,6 +51,7 @@ TEST(KMeansTest, PredictAssignsEachSquareToOneCluster) {
     const auto  n_features = std::size_t{2};
 
     auto kmeans = ffcl::KMeans<dType>(2);
+    kmeans.set_options(typename ffcl::KMeans<dType>::Options().n_init(10));
     kmeans.fit(data.begin(), data.end(), n_features);
 
     const auto predictions = kmeans.predict(data.begin(), data.end(), n_features);

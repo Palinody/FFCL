@@ -231,7 +231,7 @@ void assign_samples(const SamplesIterator&                                      
     cluster_sums.reset();
 
 #if defined(_OPENMP) && THREADS_ENABLED == true
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(static) if (n_samples >= kMinParallelSamples)
 #endif
     for (std::size_t chunk = 0; chunk < cluster_sums.n_chunks(); ++chunk) {
         for (std::size_t sample_index = cluster_sums.chunk_begin(chunk); sample_index < cluster_sums.chunk_end(chunk);

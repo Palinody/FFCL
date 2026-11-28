@@ -14,20 +14,13 @@
 
 #include "ffcl/search/Search.hpp"
 
-#include <cassert>
-#include <cstddef>
-#include <functional>
-#include <memory>
-#include <numeric>
-#include <tuple>
-#include <unordered_map>
-#include <unordered_set>
-#include <vector>
-
 #include <algorithm>
+#include <cassert>
 #include <cmath>
+#include <cstddef>
 #include <memory>
-#include <unordered_map>
+#include <tuple>
+#include <vector>
 
 #if defined(_OPENMP) && THREADS_ENABLED == true
 #include <omp.h>
@@ -346,7 +339,8 @@ void BoruvkasAlgorithm<Indexer>::step_dual_tree_parallel(
     // Each thread prepares its own buffer inside the region: the preparation resolves the component of
     // every sample and seeds the buffer, both O(n), so doing it once per thread per step is the cheapest
     // place for it. Preparing the buffers one after another outside the region would serialise that work.
-    // the buffers already hold the core distances, so the array itself is not needed here
+    //
+    // The buffers already hold the core distances, so the array itself is not needed here.
     common::ignore_parameters(squared_core_distances);
 
     const auto query_indexer = searcher.indexer();
@@ -356,7 +350,10 @@ void BoruvkasAlgorithm<Indexer>::step_dual_tree_parallel(
 #pragma omp parallel
     {
         const auto thread_index = static_cast<std::size_t>(omp_get_thread_num());
-        auto&      edge_buffer  = *edge_buffers[thread_index];
+
+        // the buffers were sized by `omp_get_max_threads()`, which bounds any team size
+        assert(thread_index < edge_buffers.size());
+        auto& edge_buffer = *edge_buffers[thread_index];
 
         edge_buffer.prepare();
 

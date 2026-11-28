@@ -141,6 +141,9 @@ void Hamerly<SamplesIterator>::swap_bounds() {
     const auto [samples_range_first, samples_range_last, n_features] = dataset_descriptor_;
 
     const auto n_centroids = common::get_n_samples(centroids_.begin(), centroids_.end(), n_features);
+    // only the OpenMP build reads it, in the loop's `if` clause
+    [[maybe_unused]] const auto n_samples =
+        common::get_n_samples(samples_range_first, samples_range_last, n_features);
 
     cluster_deltas.reset();
 
@@ -149,7 +152,7 @@ void Hamerly<SamplesIterator>::swap_bounds() {
     // loss are not touched here: each chunk records its own deltas and they are applied afterwards in
     // chunk order.
 #if defined(_OPENMP) && THREADS_ENABLED == true
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(static) if (n_samples >= kmeans::utils::kMinParallelSamples)
 #endif
     for (std::size_t chunk = 0; chunk < cluster_deltas.n_chunks(); ++chunk) {
         for (std::size_t sample_index = cluster_deltas.chunk_begin(chunk);
@@ -316,7 +319,7 @@ auto Hamerly<SamplesIterator>::update_bounds() {
     // every sample updates only its own two bounds, so the loop needs no accumulation and is parallel
     // over the sample range
 #if defined(_OPENMP) && THREADS_ENABLED == true
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(static) if (n_samples >= kmeans::utils::kMinParallelSamples)
 #endif
     for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
         const auto assigned_centroid_index = samples_to_nearest_centroid_indices[sample_index];

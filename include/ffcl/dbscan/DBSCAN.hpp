@@ -9,7 +9,6 @@
 #include "ffcl/search/Search.hpp"
 
 #include "ffcl/datastruct/ConcurrentUnionFind.hpp"
-#include "ffcl/datastruct/UnionFind.hpp"
 
 #include "ffcl/datastruct/vector/FeaturesVector.hpp"
 
@@ -228,8 +227,9 @@ auto DBSCAN<Indexer>::predict_tree_phases(const search::Searcher<Indexer>& searc
     const std::size_t min_samples = options_.min_samples_;
     const DataType    radius      = options_.radius_;
 
-    // a radius query that keeps at most `min_samples + 1` candidates: once it holds that many the sample
-    // is core, so the rest of its neighbourhood does not have to be collected
+    // A radius query that keeps at most `max_capacity` candidates; a capacity of zero is the buffer's
+    // "unbounded" sentinel. Phase 1 caps at `min_samples + 1`, so once the buffer holds that many the
+    // sample is known to be core and the rest of its neighbourhood is not collected.
     const auto make_neighbourhood_query = [&](std::size_t sample_index, std::size_t max_capacity) {
         return search::buffer::Unsorted(
             datastruct::bounds::BallView(searcher.features_range_first(sample_index),
