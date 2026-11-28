@@ -368,6 +368,15 @@ FFCL_PYTHON=/path/to/venv/bin/python ./benchmark/scripts/run_matrix.sh ./build_b
 - **ArborX's HDBSCAN stops at the dendrogram.** It has no flat-cluster extraction, so its
   HDBSCAN row is the dendrogram construction only and is marked †.
 
+- **ArborX runs in single precision.** `ArborX::Point<D>` is `float` by default, and the
+  mutual-reachability code (`cluster/detail/ArborX_MutualReachabilityDistance.hpp`)
+  hardcodes `float` core distances, so `Point<D, double>` does not even compile for the MST
+  and HDBSCAN rows. The adapter converts the double datasets once, outside the timed region.
+  Every other library and FFCL use double. Against mlpack's double-precision DBSCAN at
+  radius 0.5 and `min_pts` = 5, ArborX agrees exactly on `aniso`, `blobs` and
+  `noisy_circles` and differs by 2-3 clusters and 5-10 noise points out of 10 000 on the
+  other four sets. Timing is unaffected.
+
 - **pico_tree and pargeo have no DBSCAN.** pico_tree's radius row is the DBSCAN primitive,
   not a full DBSCAN; pargeo only does MST and dendrogram.
 
