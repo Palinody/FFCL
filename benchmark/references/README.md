@@ -14,8 +14,8 @@ nothing here is hand-edited. See [Reproducing](#reproducing) for the commands.
   two-feature generators (`noisy_circles`, `noisy_moons`) get independent Gaussian columns
   at their own noise level for the higher dimensions, so no 2-D set is mixed into them.
 - **Leaf size** 40 for every tree that has one (sklearn's and hdbscan's default). mlpack's
-  DBSCAN and EMST build their internal tree at mlpack's own default of 20, which the public
-  constructors do not expose; that is noted where it applies.
+  DBSCAN cannot be set to it and stays at mlpack's own default of 20; that is noted where it
+  applies.
 - **Threads** 1 and 6, pinned with `taskset` to one hardware thread per physical core,
   `OMP_NUM_THREADS` / `PARLAY_NUM_THREADS` set per row and the OpenMP threads bound to those
   CPUs with `OMP_PROC_BIND` / `OMP_PLACES`. nanoflann, FLANN, pico_tree and mlpack are
@@ -43,7 +43,7 @@ nothing here is hand-edited. See [Reproducing](#reproducing) for the commands.
 | build | 1.08 | 1.09 | 1.35 | 0.77 | 0.51 | 0.71 | 1.25 | — | — | 1.92 | 1.46 | — | **pico** (1.38x over next) |
 | kNN | 0.49 | 0.48 | 0.36 | 0.39 | 0.31 | 0.34 | 3.59 | — | — | 1.21 | 0.72 | — | **pico** (1.09x over next) |
 | radius | — | — | — | — | 0.79 | 1.81 | — | — | — | — | — | — | **pico** (2.29x over next) |
-| MST | 25.2 | 246 | — | — | — | 18.2 | 30.9 † | — | 21.7 | — | — | 125 | **arborx** (1.19x over next) |
+| MST | 25.2 | 246 | — | — | — | 18.2 | 44.7 † | — | 21.7 | — | — | 125 | **arborx** (1.19x over next) |
 | dendrogram | — | — | — | — | — | 0.48 | — | — | 0.66 | — | — | — | **arborx** (1.36x over next) |
 | HDBSCAN | 26.5 | 241 | — | — | — | 18.9 † | — | — | — | — | — | 118 | **ffcl-ser** (4.46x over next) |
 | DBSCAN | 3.27 | 3.24 | — | — | — | 9.10 | 24.3 | 7.29 | — | 39.7 | — | — | **ffcl-par** (2.25x over next) |
@@ -55,7 +55,7 @@ nothing here is hand-edited. See [Reproducing](#reproducing) for the commands.
 | build | 1.15 | 1.15 | 1.49 | 0.90 | 0.61 | 0.79 | 1.38 | — | — | 2.60 | 1.59 | — | **pico** (1.30x over next) |
 | kNN | 0.66 | 0.66 | 0.56 | 0.53 | 0.46 | 0.56 | 4.87 | — | — | 1.88 | 0.96 | — | **pico** (1.17x over next) |
 | radius | — | — | — | — | 0.57 | 1.46 | — | — | — | — | — | — | **pico** (2.58x over next) |
-| MST | 45.1 | 371 | — | — | — | 33.3 | 59.8 † | — | 39.0 | — | — | 226 | **arborx** (1.17x over next) |
+| MST | 45.1 | 371 | — | — | — | 33.3 | 79.8 † | — | 39.0 | — | — | 226 | **arborx** (1.17x over next) |
 | dendrogram | — | — | — | — | — | 0.49 | — | — | 0.68 | — | — | — | **arborx** (1.39x over next) |
 | HDBSCAN | 46.3 | 369 | — | — | — | 34.5 † | — | — | — | — | — | 193 | **ffcl-ser** (4.18x over next) |
 | DBSCAN | 21.1 | 21.1 | — | — | — | 12.6 | 16.0 | 12.2 | — | 41.0 | — | — | **pdbscan** (1.03x over next) |
@@ -67,7 +67,7 @@ nothing here is hand-edited. See [Reproducing](#reproducing) for the commands.
 | build | 1.21 | 1.74 | 1.61 | 1.01 | 0.63 | 0.84 | 1.37 | — | — | 3.05 | 1.58 | — | **pico** (1.35x over next) |
 | kNN | 1.00 | 1.23 | 0.83 | 0.75 | 0.67 | 0.96 | 7.73 | — | — | 2.71 | 1.28 | — | **pico** (1.12x over next) |
 | radius | — | — | — | — | 0.43 | 1.10 | — | — | — | — | — | — | **pico** (2.59x over next) |
-| MST | 74.3 | 495 | — | — | — | 58.0 | 109 † | — | 70.1 | — | — | 338 | **arborx** (1.21x over next) |
+| MST | 74.3 | 495 | — | — | — | 58.0 | 138 † | — | 70.1 | — | — | 338 | **arborx** (1.21x over next) |
 | dendrogram | — | — | — | — | — | 0.47 | — | — | 0.68 | — | — | — | **arborx** (1.46x over next) |
 | HDBSCAN | 75.5 | 507 | — | — | — | 59.3 † | — | — | — | — | — | 300 | **ffcl-ser** (3.97x over next) |
 | DBSCAN | 7.87 | 7.90 | — | — | — | 11.0 | 12.6 | 11.7 | — | 40.8 | — | — | **ffcl-ser** (1.40x over next) |
@@ -157,7 +157,7 @@ one row. `—` means the library has no implementation for that workload.
 | ffcl-ser | 25.2 | 45.1 | 74.3 |
 | ffcl-par | 246 | 371 | 495 |
 | arborx | 18.2 | 33.3 | 58.0 |
-| mlpack | 30.9 † | 59.8 † | 109 † |
+| mlpack | 44.7 † | 79.8 † | 138 † |
 | pargeo | 21.7 | 39.0 | 70.1 |
 | hdbscan | 125 | 226 | 338 |
 
@@ -362,7 +362,7 @@ FFCL_PYTHON=/path/to/venv/bin/python ./benchmark/scripts/run_matrix.sh ./build_b
 
 - **mlpack's MST is a plain Euclidean MST**, not a mutual-reachability one. It is still
   slower than FFCL's MR-MST (
-31 vs 25 ms at 2-D, 60 vs 45 ms at 3-D, 109 vs 74 ms at 4-D
+45 vs 25 ms at 2-D, 80 vs 45 ms at 3-D, 138 vs 74 ms at 4-D
 ) despite doing less work, so it is not the interesting comparison it looks like.
 
 - **ArborX's HDBSCAN stops at the dendrogram.** It has no flat-cluster extraction, so its
@@ -380,8 +380,9 @@ FFCL_PYTHON=/path/to/venv/bin/python ./benchmark/scripts/run_matrix.sh ./build_b
 - **pico_tree and pargeo have no DBSCAN.** pico_tree's radius row is the DBSCAN primitive,
   not a full DBSCAN; pargeo only does MST and dendrogram.
 
-- **mlpack's DBSCAN and EMST use leaf 20**, mlpack's own default. The public constructors do
-  not expose the leaf size, so those two rows are not at the reference leaf of 40.
+- **mlpack's DBSCAN uses leaf 20**, mlpack's own default. Its public constructor does not
+  expose the leaf size and `Cluster()` rebuilds the tree regardless, so that row is not at
+  the reference leaf of 40. The EMST row is, through `DualTreeBoruvka(Tree*)`.
 
 - **One executable per library.** Linking mlpack/armadillo into the same binary as
   nanoflann slowed the nanoflann 4-D kNN loop from 0.68 to 0.86 ms (26%), which would have

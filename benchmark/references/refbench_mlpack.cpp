@@ -15,6 +15,9 @@ namespace {
 using MlpackTree = mlpack::KDTree<mlpack::EuclideanDistance,
                                   mlpack::NeighborSearchStat<mlpack::NearestNeighborSort>,
                                   arma::mat>;
+// DualTreeBoruvka carries its own statistic, so it needs its own tree type. Unlike DBSCAN it
+// accepts a pre-built tree, which is how the EMST row gets the suite's leaf size.
+using MlpackMstTree = mlpack::KDTree<mlpack::EuclideanDistance, mlpack::DTBStat, arma::mat>;
 
 auto to_arma(const Dataset& dataset) -> arma::mat {
     auto matrix = arma::mat(dataset.n_features, dataset.n_samples);
@@ -61,14 +64,15 @@ void run(const Dataset& dataset, const char* workload, std::size_t threads) {
     }
 
     if (std::strcmp(workload, "mst") == 0) {
-        measure("mlpack", "mst", "full", dataset, 20, threads, [&] {
+        measure("mlpack", "mst", "full", dataset, kLeaf, threads, [&] {
             // Plain Euclidean MST, not mutual reachability: DualTreeBoruvka has no core-distance
             // notion. Reported with that caveat rather than silently compared to FFCL's MR-MST.
-            auto boruvka = mlpack::DualTreeBoruvka<>(data);
+            auto tree    = MlpackMstTree(data, kLeaf);
+            auto boruvka = mlpack::DualTreeBoruvka<>(&tree);
             auto results = arma::mat{};
             boruvka.ComputeMST(results);
             if (results.n_cols == 0) std::abort();
-        }, "euclidean MST (not mutual reachability) leaf=20 (mlpack default)");
+        }, "euclidean MST (not mutual reachability) leaf=40");
         return;
     }
 
