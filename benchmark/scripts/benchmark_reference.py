@@ -21,8 +21,13 @@ Reference libraries, and what each one stands in for:
 
 Not measured here: PCL (its KD-tree is a FLANN wrapper, so the FLANN row already covers it) and
 MLPACK (not installed; the hdbscan row is its Boruvka implementation ported to Cython).
+
+Run it with the interpreter that has the packages; run_matrix.sh passes FFCL_PYTHON for that. Every
+row is measured on every run: a missing package is an error, never a reason to reuse an older file.
 """
 
+import importlib
+import importlib.metadata
 import json
 import os
 import statistics
@@ -62,6 +67,30 @@ DATASET_NAMES = [
     "no_structure",
     "unbalanced_blobs",
 ]
+
+
+def check_environment():
+    """Fail before measuring if a reference package is missing.
+
+    The rows are only meaningful when all of them were measured in the same run, so a missing package
+    is an error here instead of a silently skipped stage.
+    """
+    required = ["numpy", "sklearn", "scipy", "hdbscan"]
+    missing = []
+    for module in required:
+        try:
+            importlib.import_module(module)
+        except ImportError:
+            missing.append(module)
+
+    if missing:
+        sys.exit(
+            f"{sys.executable} is missing {', '.join(missing)}: install them or point FFCL_PYTHON at "
+            "an interpreter that has them"
+        )
+
+    versions = ", ".join(f"{name} {importlib.metadata.version(name)}" for name in required)
+    print(f"python {sys.version.split()[0]} ({sys.executable}), {versions}")
 
 
 def time_workload(workload, tries=TRIES):
@@ -230,6 +259,7 @@ def benchmark_kmedoids(out):
 
 
 def main():
+    check_environment()
     os.makedirs(RESULTS_DIR, exist_ok=True)
 
     which = sys.argv[1] if len(sys.argv) > 1 else "all"
