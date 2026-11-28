@@ -296,19 +296,18 @@ template <typename SamplesIterator, typename DataType>
 void SparseGrid<SamplesIterator, DataType>::bucket_samples_by_table() {
     // Small grid: one counting pass over every cell of the padded space. The samples of a cell end up
     // contiguous and in index order, and the occupied cells come out sorted by key.
-    auto counts = std::vector<std::size_t>(table_cells() + 1, 0);
+    auto order = std::vector<std::size_t>(n_samples_);
+    std::iota(order.begin(), order.end(), std::size_t{0});
     for (std::size_t sample = 0; sample < n_samples_; ++sample) {
         sample_cell_[sample] = static_cast<std::size_t>(key_of(sample));
-        ++counts[sample_cell_[sample] + 1];
-    }
-    for (std::size_t cell = 0; cell < table_cells(); ++cell) {
-        counts[cell + 1] += counts[cell];
     }
 
-    auto cursor = std::vector<std::size_t>(counts.begin(), counts.end() - 1);
-    for (std::size_t sample = 0; sample < n_samples_; ++sample) {
-        cell_items_[cursor[sample_cell_[sample]]++] = sample;
-    }
+    const auto cell_start = common::algorithms::counting_sort_by_key(
+        table_cells(),
+        order,
+        [&](const std::size_t sample) { return sample_cell_[sample]; },
+        [](const std::size_t sample) { return sample; },
+        cell_items_);
 
     cell_key_.reserve(n_samples_);
     cell_start_.reserve(n_samples_ + 1);
@@ -316,15 +315,15 @@ void SparseGrid<SamplesIterator, DataType>::bucket_samples_by_table() {
     cell_last_.reserve(n_samples_);
 
     for (std::size_t cell = 0; cell < table_cells(); ++cell) {
-        if (counts[cell + 1] == counts[cell]) {
+        if (cell_start[cell + 1] == cell_start[cell]) {
             continue;
         }
         cell_key_.push_back(cell);
-        cell_start_.push_back(counts[cell]);
+        cell_start_.push_back(cell_start[cell]);
         cell_row_.push_back(static_cast<std::uint32_t>(cell / last_cells_));
         cell_last_.push_back(static_cast<std::uint32_t>(cell % last_cells_));
         // the table index was the cell index; the compact one is what the phases use
-        for (auto item = counts[cell]; item < counts[cell + 1]; ++item) {
+        for (auto item = cell_start[cell]; item < cell_start[cell + 1]; ++item) {
             sample_cell_[cell_items_[item]] = cell_key_.size() - 1;
         }
     }

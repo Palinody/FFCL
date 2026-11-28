@@ -16,6 +16,8 @@
 // The strategy is chosen from the grid's size, or forced, which the tests need.
 
 #include "ffcl/common/Parallel.hpp"
+
+#include "ffcl/common/algorithms/Sorting.hpp"
 #include "ffcl/common/Utils.hpp"
 
 #include "ffcl/datastruct/grid/CellStencil.hpp"
@@ -363,27 +365,19 @@ void CellAdjacency<Grid>::sort_pairs(const Grid& grid, std::vector<CellPair>& pa
     const auto n_gaps  = static_cast<std::size_t>(grid.dim() * grid.reach() * grid.reach()) + 1;
 
     // Counting sort by cell and by gap: the lists come out closest first without a comparison sort.
-    auto counts = std::vector<std::uint32_t>(n_cells * n_gaps, 0);
-    for (const auto& pair : pairs) {
-        ++counts[pair.cell * n_gaps + pair.gap];
-    }
+    const auto gap_start = common::algorithms::counting_sort_by_key(
+        n_cells * n_gaps,
+        pairs,
+        [n_gaps](const CellPair& pair) { return static_cast<std::size_t>(pair.cell) * n_gaps + pair.gap; },
+        [](const CellPair& pair) { return pair.neighbour; },
+        neighbour_cells_);
 
-    neighbour_start_.assign(n_cells + 1, 0);
-    std::size_t total = 0;
+    // The lists are indexed by cell, so the per-gap starts are collapsed to one start per cell.
+    neighbour_start_.resize(n_cells + 1);
     for (std::size_t cell = 0; cell < n_cells; ++cell) {
-        neighbour_start_[cell] = total;
-        for (std::size_t gap = 0; gap < n_gaps; ++gap) {
-            const auto count            = counts[cell * n_gaps + gap];
-            counts[cell * n_gaps + gap] = static_cast<std::uint32_t>(total);
-            total += count;
-        }
+        neighbour_start_[cell] = gap_start[cell * n_gaps];
     }
-    neighbour_start_[n_cells] = total;
-
-    neighbour_cells_.resize(total);
-    for (const auto& pair : pairs) {
-        neighbour_cells_[counts[pair.cell * n_gaps + pair.gap]++] = pair.neighbour;
-    }
+    neighbour_start_[n_cells] = gap_start[n_cells * n_gaps];
 }
 
 }  // namespace ffcl::datastruct::grid
