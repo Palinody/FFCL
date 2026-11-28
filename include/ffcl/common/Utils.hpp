@@ -230,6 +230,22 @@ struct is_iterator<
 template <typename T>
 inline constexpr bool is_iterator_v = is_iterator<T>::value;
 
+// A random access iterator supports `it + n`, which the flat sample array is read with.
+template <typename T, typename = void>
+struct is_random_access_iterator {
+    static constexpr bool value = false;
+};
+
+template <typename T>
+struct is_random_access_iterator<T, std::enable_if_t<is_iterator_v<T>>> {
+    static constexpr bool value =
+        std::is_base_of_v<std::random_access_iterator_tag,
+                          typename std::iterator_traits<T>::iterator_category>;
+};
+
+template <typename T>
+inline constexpr bool is_random_access_iterator_v = is_random_access_iterator<T>::value;
+
 // Example usage
 /*
 static_assert(is_iterator_v<std::vector<int>::iterator>, "std::vector<int>::iterator should be an iterator");

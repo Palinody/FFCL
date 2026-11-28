@@ -38,8 +38,12 @@ class DBSCAN {
     using LabelType = typename Indexer::IndexType;
     using DataType  = typename Indexer::DataType;
 
+    using SamplesIteratorType = typename Indexer::SamplesIteratorType;
+
     static_assert(std::is_trivial_v<LabelType>, "LabelType must be trivial.");
     static_assert(std::is_trivial_v<DataType>, "DataType must be trivial.");
+    static_assert(common::is_random_access_iterator_v<SamplesIteratorType>,
+                  "SamplesIteratorType must be a random access iterator");
 
     struct Options {
         Options() = default;
@@ -89,7 +93,29 @@ class DBSCAN {
      */
     auto predict(Indexer&& indexer) const;
 
+    /**
+     * @brief Predicts the cluster label of every sample of a flat sample array.
+     *
+     * The same clustering as `predict(Indexer&&)`, but the indexer is built here and only when it is
+     * needed: the grid path works on the samples directly, so a caller that has no other use for the
+     * tree does not pay for building it. The tree is built for more than `kMaxGridFeatures` features,
+     * for a radius of zero, and for a grid whose keys would not fit in 64 bits.
+     *
+     * @param samples_range_first first element of the flat, row-major sample array
+     * @param samples_range_last one past the last element of the sample array
+     * @param n_features number of features per sample
+     * @param indexer_options options of the indexer built for the tree path
+     * @return auto std::vector<LabelType> with one label per sample
+     */
+    auto predict(SamplesIteratorType               samples_range_first,
+                 SamplesIteratorType               samples_range_last,
+                 std::size_t                       n_features,
+                 const typename Indexer::Options&  indexer_options = typename Indexer::Options()) const
+        -> std::vector<LabelType>;
+
   private:
+    // Whether the grid can be used at all for this number of features and this radius.
+    auto grid_is_worth_it(std::size_t n_features) const -> bool;
     template <typename NeighborsIndices, typename VisitedIndices, typename Predictions>
     void predict_inner(NeighborsIndices&                neighbors_indices,
                        VisitedIndices&                  visited_indices,
@@ -97,6 +123,11 @@ class DBSCAN {
                        const LabelType&                 cluster_label,
                        const LabelType&                 entry_point_index,
                        const search::Searcher<Indexer>& searcher) const;
+
+    // The tree path: the three parallel phases when several threads are available, the frontier
+    // expansion otherwise. Used for more than `kMaxGridFeatures` features and for a grid whose keys
+    // would not fit in 64 bits.
+    auto predict_tree(const search::Searcher<Indexer>& searcher) const -> std::vector<LabelType>;
 
     // The original frontier expansion, kept as the general fallback for dimensions where a grid is not
     // worth it, for a grid whose keys would not fit in 64 bits, and for a single thread.
@@ -116,7 +147,7 @@ class DBSCAN {
     // are found cell by cell, connected with a union-find over core-core pairs, and the labels are
     // assigned afterwards: core samples take their component's label, the others take the label of the
     // earliest component that reaches them, or stay noise.
-    auto predict_grid(const search::Searcher<Indexer>& searcher) const -> std::vector<LabelType>;
+    auto predict_grid(const Grid& grid) const -> std::vector<LabelType>;
 
     enum class SampleStatus : LabelType { noise = 0 };
 
@@ -170,7 +201,10 @@ struct DBSCAN<Indexer>::Grid {
         std::uint32_t gap;
     };
 
-    std::size_t dim        = 0;
+    // The flat sample array the grid indexes into, and how many samples it holds.
+    SamplesIteratorType samples_first{};
+    std::size_t         n_samples = 0;
+    std::size_t         dim       = 0;
     std::size_t reach      = 0;
     double      cell_width = 0.0;
     // largest gap, in the same units as CellPair::gap, that can still hold a sample within the radius
@@ -220,11 +254,18 @@ struct DBSCAN<Indexer>::Grid {
     // than the reach on that axis.
     auto last_axis_gap(std::uint32_t left, std::uint32_t right) const -> int;
 
-    auto build(const search::Searcher<Indexer>& searcher, DataType radius) -> bool;
+    auto features_of(std::size_t sample) const -> SamplesIteratorType {
+        return samples_first + static_cast<std::ptrdiff_t>(sample * dim);
+    }
 
-    auto key_of(const search::Searcher<Indexer>& searcher, std::size_t sample) const -> std::uint64_t;
+    auto build(SamplesIteratorType samples_range_first,
+               std::size_t        n_samples,
+               std::size_t        n_features,
+               DataType           radius) -> bool;
 
-    void bucket_samples(const search::Searcher<Indexer>& searcher);
+    auto key_of(std::size_t sample) const -> std::uint64_t;
+
+    void bucket_samples();
 
     void build_neighbours();
 
@@ -263,15 +304,17 @@ auto DBSCAN<Indexer>::Grid::last_axis_gap(const std::uint32_t left, const std::u
 }
 
 template <typename Indexer>
-auto DBSCAN<Indexer>::Grid::build(const search::Searcher<Indexer>& searcher, const DataType radius) -> bool {
-    const std::size_t n_samples  = searcher.n_samples();
-    const std::size_t n_features = searcher.n_features();
-
+auto DBSCAN<Indexer>::Grid::build(const SamplesIteratorType samples_range_first,
+                                  const std::size_t         sample_count,
+                                  const std::size_t         n_features,
+                                  const DataType            radius) -> bool {
     if (n_features == 0 || n_features > kMaxGridFeatures) {
         return false;
     }
 
-    dim = n_features;
+    samples_first = samples_range_first;
+    n_samples     = sample_count;
+    dim           = n_features;
 
     const auto radius_d  = static_cast<double>(radius);
     const auto radius_sq = radius_d * radius_d;
@@ -286,7 +329,7 @@ auto DBSCAN<Indexer>::Grid::build(const search::Searcher<Indexer>& searcher, con
     auto max_bound = std::vector<DataType>(dim, std::numeric_limits<DataType>::lowest());
 
     for (std::size_t sample = 0; sample < n_samples; ++sample) {
-        const auto features = searcher.features_range_first(sample);
+        const auto features = features_of(sample);
         for (std::size_t axis = 0; axis < dim; ++axis) {
             min_bound[axis] = std::min(min_bound[axis], features[axis]);
             max_bound[axis] = std::max(max_bound[axis], features[axis]);
@@ -414,16 +457,15 @@ auto DBSCAN<Indexer>::Grid::build(const search::Searcher<Indexer>& searcher, con
         row_offset_key.push_back(offset.second);
     }
 
-    bucket_samples(searcher);
+    bucket_samples();
     build_neighbours();
 
     return true;
 }
 
 template <typename Indexer>
-auto DBSCAN<Indexer>::Grid::key_of(const search::Searcher<Indexer>& searcher, const std::size_t sample) const
-    -> std::uint64_t {
-    const auto features = searcher.features_range_first(sample);
+auto DBSCAN<Indexer>::Grid::key_of(const std::size_t sample) const -> std::uint64_t {
+    const auto features = features_of(sample);
 
     auto key = std::uint64_t{0};
     for (std::size_t axis = 0; axis < dim; ++axis) {
@@ -438,9 +480,7 @@ auto DBSCAN<Indexer>::Grid::key_of(const search::Searcher<Indexer>& searcher, co
 }
 
 template <typename Indexer>
-void DBSCAN<Indexer>::Grid::bucket_samples(const search::Searcher<Indexer>& searcher) {
-    const std::size_t n_samples = searcher.n_samples();
-
+void DBSCAN<Indexer>::Grid::bucket_samples() {
     sample_cell.resize(n_samples);
     cell_items.resize(n_samples);
 
@@ -449,7 +489,7 @@ void DBSCAN<Indexer>::Grid::bucket_samples(const search::Searcher<Indexer>& sear
         // up contiguous and in index order, and the occupied cells come out sorted by key.
         auto counts = std::vector<std::size_t>(table_cells() + 1, 0);
         for (std::size_t sample = 0; sample < n_samples; ++sample) {
-            sample_cell[sample] = static_cast<std::size_t>(key_of(searcher, sample));
+            sample_cell[sample] = static_cast<std::size_t>(key_of(sample));
             ++counts[sample_cell[sample] + 1];
         }
         for (std::size_t cell = 0; cell < table_cells(); ++cell) {
@@ -488,7 +528,7 @@ void DBSCAN<Indexer>::Grid::bucket_samples(const search::Searcher<Indexer>& sear
     auto          keys    = std::vector<std::uint64_t>(n_samples);
     std::uint64_t max_key = 0;
     for (std::size_t sample = 0; sample < n_samples; ++sample) {
-        keys[sample] = key_of(searcher, sample);
+        keys[sample] = key_of(sample);
         max_key      = std::max(max_key, keys[sample]);
     }
 
@@ -820,19 +860,56 @@ auto DBSCAN<Indexer>::predict(Indexer&& indexer) const {
         return std::vector<LabelType>{};
     }
 
-    const bool grid_is_worth_it =
-        n_features > 0 && n_features <= kMaxGridFeatures && options_.radius_ > static_cast<DataType>(0);
-
-    if (!grid_is_worth_it) {
-#if defined(_OPENMP) && THREADS_ENABLED == true
-        if (omp_get_max_threads() > 1) {
-            return predict_tree_phases(searcher);
+    if (grid_is_worth_it(n_features)) {
+        auto grid = Grid{};
+        // The indexer already holds the flat sample array, so the grid only needs its first element.
+        if (grid.build(searcher.features_range_first(0), n_samples, n_features, options_.radius_)) {
+            return predict_grid(grid);
         }
-#endif
-        return predict_frontier(searcher);
+    }
+    return predict_tree(searcher);
+}
+
+template <typename Indexer>
+auto DBSCAN<Indexer>::predict(const SamplesIteratorType          samples_range_first,
+                              const SamplesIteratorType          samples_range_last,
+                              const std::size_t                  n_features,
+                              const typename Indexer::Options&   indexer_options) const -> std::vector<LabelType> {
+    const std::size_t n_samples = common::get_n_samples(samples_range_first, samples_range_last, n_features);
+
+    if (n_samples == 0) {
+        return std::vector<LabelType>{};
     }
 
-    return predict_grid(searcher);
+    if (grid_is_worth_it(n_features)) {
+        auto grid = Grid{};
+        if (grid.build(samples_range_first, n_samples, n_features, options_.radius_)) {
+            return predict_grid(grid);
+        }
+    }
+
+    // The tree is only built here: the grid path above never touches it.
+    auto indices = std::vector<LabelType>(n_samples);
+    std::iota(indices.begin(), indices.end(), static_cast<LabelType>(0));
+
+    auto indexer = Indexer(indices.begin(), indices.end(), samples_range_first, samples_range_last, n_features, indexer_options);
+
+    return predict_tree(search::Searcher(std::move(indexer)));
+}
+
+template <typename Indexer>
+auto DBSCAN<Indexer>::grid_is_worth_it(const std::size_t n_features) const -> bool {
+    return n_features > 0 && n_features <= kMaxGridFeatures && options_.radius_ > static_cast<DataType>(0);
+}
+
+template <typename Indexer>
+auto DBSCAN<Indexer>::predict_tree(const search::Searcher<Indexer>& searcher) const -> std::vector<LabelType> {
+#if defined(_OPENMP) && THREADS_ENABLED == true
+    if (omp_get_max_threads() > 1) {
+        return predict_tree_phases(searcher);
+    }
+#endif
+    return predict_frontier(searcher);
 }
 
 template <typename Indexer>
@@ -999,16 +1076,16 @@ auto DBSCAN<Indexer>::predict_tree_phases(const search::Searcher<Indexer>& searc
 }
 
 template <typename Indexer>
-auto DBSCAN<Indexer>::predict_grid(const search::Searcher<Indexer>& searcher) const -> std::vector<LabelType> {
-    const std::size_t n_samples   = searcher.n_samples();
-    const std::size_t n_features  = searcher.n_features();
+auto DBSCAN<Indexer>::predict_grid(const Grid& grid) const -> std::vector<LabelType> {
+    const std::size_t n_samples   = grid.n_samples;
+    const std::size_t n_features  = grid.dim;
     const DataType    radius      = options_.radius_;
     const DataType    radius_sq   = radius * radius;
     const std::size_t min_samples = options_.min_samples_;
 
     auto squared_distance = [&](std::size_t left_index, std::size_t right_index) -> DataType {
-        const auto left  = searcher.features_range_first(left_index);
-        const auto right = searcher.features_range_first(right_index);
+        const auto left  = grid.features_of(left_index);
+        const auto right = grid.features_of(right_index);
         if (n_features == 2) {
             const auto dx = left[0] - right[0];
             const auto dy = left[1] - right[1];
@@ -1027,11 +1104,6 @@ auto DBSCAN<Indexer>::predict_grid(const search::Searcher<Indexer>& searcher) co
         }
         return sum;
     };
-
-    auto grid = Grid{};
-    if (!grid.build(searcher, radius)) {
-        return predict_frontier(searcher);
-    }
 
     const std::size_t n_cells = grid.size();
 

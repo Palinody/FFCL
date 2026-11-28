@@ -652,4 +652,59 @@ TEST(DBSCANTest, MatchesReferenceAcrossRadiiAndMinSamples) {
     }
 }
 
+// The samples-first entry point builds the indexer itself, and only when the grid cannot be used. It
+// must produce exactly the labels of the indexer-first entry point, on the grid path (one to three
+// features) and on the tree path (four features).
+TEST(DBSCANTest, SamplesFirstEntryPointMatchesTheIndexerFirstOne) {
+    const auto radius      = 1.05F;
+    const auto min_samples = std::size_t{4};
+
+    auto data_1d = std::vector<dType>{};
+    for (std::size_t i = 0; i < 60; ++i) {
+        data_1d.push_back(static_cast<dType>(i % 7) + 0.01F * static_cast<dType>(i));
+    }
+
+    for (const auto n_features : {std::size_t{1}, std::size_t{2}, std::size_t{3}, std::size_t{4}}) {
+        auto data = std::vector<dType>{};
+        if (n_features == 1) {
+            data = data_1d;
+        } else {
+            data = gapped_grid_nd(/*n_side=*/4, n_features);
+        }
+
+        auto indices = Fixture::make_indices(data.size() / n_features);
+        auto indexer = Fixture::make_kdtree(data, indices, n_features);
+
+        using IndexerType = decltype(indexer);
+        auto dbscan       = ffcl::DBSCAN<IndexerType>();
+        dbscan.set_options(typename ffcl::DBSCAN<IndexerType>::Options().radius(radius).min_samples(min_samples));
+
+        const auto from_indexer = dbscan.predict(std::move(indexer));
+        const auto from_samples = dbscan.predict(data.begin(), data.end(), n_features);
+
+        EXPECT_EQ(from_indexer, from_samples) << "n_features " << n_features;
+    }
+}
+
+// The tree is only built when the grid cannot be used, so the samples-first entry point must also
+// agree with the reference above three features.
+TEST(DBSCANTest, SamplesFirstEntryPointMatchesTheReferenceInFourDimensions) {
+    auto       data       = gapped_grid_4d(/*n_side=*/4);
+    const auto n_features = std::size_t{4};
+
+    const auto expected = reference_dbscan(data, n_features, 1.05F, 4);
+
+    auto indices = Fixture::make_indices(data.size() / n_features);
+    auto indexer = Fixture::make_kdtree(data, indices, n_features);
+
+    using IndexerType = decltype(indexer);
+    auto dbscan       = ffcl::DBSCAN<IndexerType>();
+    dbscan.set_options(typename ffcl::DBSCAN<IndexerType>::Options().radius(1.05F).min_samples(4));
+
+    const auto actual = dbscan.predict(data.begin(), data.end(), n_features);
+
+    ASSERT_EQ(actual.size(), expected.size());
+    EXPECT_EQ(actual, expected);
+}
+
 }  // namespace
