@@ -88,7 +88,9 @@ class TreeTraverser {
 
     // Same traversal but restricted to a caller-provided set of query nodes and writing into a
     // caller-provided buffer. This is what lets the Boruvka step be parallelised over disjoint query
-    // subtrees: each thread owns its buffer, so no state is shared.
+    // subtrees: each thread owns its buffer, so no state is shared. The buffer must already be prepared
+    // for the current step (`EdgesBuffer::prepare`), which each thread does once inside the parallel
+    // region.
     template <typename QueryIndexer, typename EdgesBuffer>
     void dtt_shortest_edge(const QueryIndexer&                  query_indexer,
                            const std::vector<ReferenceNodePtr>& query_nodes,
@@ -370,8 +372,6 @@ void TreeTraverser<ReferenceIndexer>::dtt_shortest_edge(const QueryIndexer&     
                                                         EdgesBuffer&                         edge_buffer) const {
     common::ignore_parameters(query_indexer);
 
-    edge_buffer.seed();
-
     for (const auto& query_node : query_nodes) {
         dual_tree_traversal_with_core_distances(query_node,
                                                 reference_indexer_.root(),
@@ -392,7 +392,7 @@ auto TreeTraverser<ReferenceIndexer>::dtt_shortest_edge(const QueryIndexer&     
     auto edge_buffer =
         buffer::make_edge_buffer(query_indexer, reference_indexer_, union_find_const_ref, squared_core_distances_ptr);
 
-    edge_buffer.seed();
+    edge_buffer.prepare();
 
     dual_tree_traversal_with_core_distances(query_indexer.root(),
                                             reference_indexer_.root(),
