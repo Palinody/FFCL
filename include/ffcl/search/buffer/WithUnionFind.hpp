@@ -65,6 +65,12 @@ class WithUnionFind : public StaticBuffer<WithUnionFind<DistancesIterator, Bound
                                     : union_find_const_ref_.find(index_candidate);
     }
 
+    // Every candidate's mutual reachability distance is at least the query's own core distance, so a
+    // full buffer holding a candidate at that distance cannot be improved.
+    auto distance_floor() const -> DistanceType {
+        return core_distances_ptr_ ? core_distances_ptr_[query_index_] : DistanceType{};
+    }
+
     auto mutual_reachability_distance(const IndexType& index_candidate, DistanceType distance_candidate) const
         -> DistanceType {
         if (!core_distances_ptr_) {

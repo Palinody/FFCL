@@ -149,6 +149,14 @@ class StaticBuffer {
         return furthest_distance();
     }
 
+    // A lower bound on the distance of any candidate the buffer could still accept. A full buffer whose
+    // furthest candidate already sits at the floor cannot be improved, so the traversal stops there.
+    // Zero for a plain k-nearest-neighbours buffer, the query's own core distance for the union-find
+    // buffer: mutual reachability is never below it.
+    DistanceType distance_floor() const {
+        return DistanceType{};
+    }
+
     // `squared_distance_candidate` is the squared distance the bound reported for the candidate.
     void update(const IndexType& index_candidate, const DistanceType& squared_distance_candidate) {
         static_base_traits<DerivedBuffer>::call_update(static_cast<DerivedBuffer*>(this),

@@ -237,6 +237,12 @@ auto KDNodeView<IndicesIterator, Segment>::select_sibling_node(const QueryBuffer
             // if the axiswise distance is equal to the current furthest nearest neighbor distance, there could be a
             // nearest neighbor to the other side of the hyperrectangle since the values that are equal to the pivot are
             // put to the right
+            // A full buffer that already holds a candidate at the distance floor cannot be improved by
+            // anything on the other side of the plane.
+            if (!query_buffer.remaining_capacity() &&
+                query_buffer.furthest_distance() <= query_buffer.distance_floor()) {
+                return nullptr;
+            }
             auto visit_sibling = [&]() {
                 return is_left_child_ret ? common::abs(pivot_split_value - query_split_value) <=
                                                query_buffer.furthest_distance(parent_node->cut_axis_feature_index_)
