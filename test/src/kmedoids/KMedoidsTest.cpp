@@ -128,6 +128,60 @@ TEST(KMedoidsTest, FasterMSCDoesNotDependOnTheThreadCount) {
     expect_same_medoids_for_any_thread_count<ffcl::FasterMSC>(data, n_features, 3);
 }
 
+// FasterMSC with two medoids stores the distances by medoid position and starts from the silhouette
+// loss (the sum of nearest-over-second-nearest ratios), not from the total deviation. The first
+// comparison after a swap is between two silhouette losses, so the starting value has to be one too.
+TEST(KMedoidsTest, FasterMSCTwoMedoidsStartFromTheSilhouetteLoss) {
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
+
+    // one medoid per square
+    const auto medoids = std::vector<std::size_t>{0, 4};
+
+    auto msc = ffcl::FasterMSC<std::vector<dType>::iterator>(
+        std::make_tuple(data.begin(), data.end(), n_features), medoids);
+
+    // the silhouette loss of this start, computed by hand
+    auto expected = 0.0;
+    for (std::size_t sample_index = 0; sample_index < data.size() / n_features; ++sample_index) {
+        auto distances = std::vector<double>{};
+        for (const auto medoid : medoids) {
+            auto squared = 0.0;
+            for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
+                const auto difference = static_cast<double>(data[sample_index * n_features + feature_index]) -
+                                        static_cast<double>(data[medoid * n_features + feature_index]);
+                squared += difference * difference;
+            }
+            distances.push_back(std::sqrt(squared));
+        }
+        std::sort(distances.begin(), distances.end());
+        expected += distances[0] / distances[1];
+    }
+    EXPECT_NEAR(msc.total_deviation(), expected, 1e-4);
+}
+
+// "Is this sample already a medoid?" has to compare the sample index with the sample index of its
+// nearest medoid, not with the position of that medoid in the list. The two coincide only when the
+// medoids happen to start at sample 0 in order. Starting from {4, 5}, both medoids sit in the second
+// square and sample 0 is a real candidate whose index equals the position of its nearest medoid, so the
+// old test skipped it.
+TEST(KMedoidsTest, BothAlgorithmsLeaveAStartWithBothMedoidsInOneSquare) {
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
+
+    for (const auto algorithm : {0, 1}) {
+        auto kmedoids = ffcl::KMedoids<dType>(2, std::vector<std::size_t>{4, 5});
+
+        const auto indices = algorithm == 0 ? kmedoids.fit<ffcl::FasterPAM>(data.begin(), data.end(), n_features)
+                                            : kmedoids.fit<ffcl::FasterMSC>(data.begin(), data.end(), n_features);
+
+        ASSERT_EQ(indices.size(), 2u);
+        EXPECT_NE(indices[0] < 4, indices[1] < 4)
+            << "algorithm " << algorithm << " left both medoids in one square: " << indices[0] << " and "
+            << indices[1];
+    }
+}
+
 // The precomputed pairwise distance matrix is the optimisation KMedoids relies on; its entries must
 // match the distances the algorithms compute directly.
 TEST(KMedoidsTest, PairwiseDistanceMatrixMatchesDirectDistances) {

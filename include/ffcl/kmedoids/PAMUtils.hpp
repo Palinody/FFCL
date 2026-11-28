@@ -354,6 +354,38 @@ std::vector<typename std::iterator_traits<SamplesIterator>::value_type> samples_
     return distances;
 }
 
+// --- rescans --------------------------------------------------------------------------------------
+
+// The nearest medoid of a sample among the medoid positions that are not excluded. The scan starts from
+// `fallback`, so a tie keeps the fallback position. This is the rescan the swap code needs after a medoid
+// has been replaced: the buffers of the other samples still hold the old medoid.
+template <typename DataType, typename DistanceOf>
+auto rescan_nearest_medoid(std::size_t                        n_medoids,
+                           const DistanceOf&                  distance_of,
+                           std::initializer_list<std::size_t> excluded,
+                           std::size_t                        fallback_index,
+                           const DataType&                    fallback_distance) -> std::pair<std::size_t, DataType> {
+    auto best_index    = fallback_index;
+    auto best_distance = fallback_distance;
+
+    for (std::size_t medoid_index = 0; medoid_index < n_medoids; ++medoid_index) {
+        auto is_excluded = false;
+        for (const auto excluded_index : excluded) {
+            is_excluded = is_excluded || medoid_index == excluded_index;
+        }
+        if (is_excluded) {
+            continue;
+        }
+        const auto candidate = distance_of(medoid_index);
+
+        if (candidate < best_distance) {
+            best_index    = medoid_index;
+            best_distance = candidate;
+        }
+    }
+    return {best_index, best_distance};
+}
+
 // --- losses ---------------------------------------------------------------------------------------
 
 template <typename DataType>
