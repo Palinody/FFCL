@@ -70,7 +70,6 @@ run_library() {
         runs="$MULTI_THREAD_RUNS"
     fi
 
-    : > "$out"
     if [ "$runs" -eq 1 ]; then
         run_one "$lib" "$workload" "$dim" "$threads" "$out"
         return
@@ -89,6 +88,7 @@ run_library() {
 
 for dim in ${FFCL_MATRIX_DIMS:-2 3 4}; do
     for lib in $SERIAL_LIBS; do
+        : > "$OUT/${lib}_${dim}d_t1.json"
         for workload in $(workloads_for "$lib"); do
             run_library "$lib" "$workload" "$dim" 1
         done
@@ -96,6 +96,7 @@ for dim in ${FFCL_MATRIX_DIMS:-2 3 4}; do
     done
     for lib in $PARALLEL_LIBS; do
         for threads in ${FFCL_MATRIX_THREADS:-1 6}; do
+            : > "$OUT/${lib}_${dim}d_t${threads}.json"
             for workload in $(workloads_for "$lib"); do
                 run_library "$lib" "$workload" "$dim" "$threads"
             done
