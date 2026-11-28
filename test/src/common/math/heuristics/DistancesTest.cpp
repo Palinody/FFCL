@@ -129,4 +129,31 @@ TEST(DistancesTest, MutualReachabilityIsTheLargestOfTheThree) {
                     heuristics::mutual_reachability_distance(1.0F, 3.0F, 2.0F));
 }
 
+// The Manhattan distance from the origin has to work for unsigned data: it asserted a signed input and
+// therefore did not compile for the type it is meant for.
+TEST(DistancesTest, UnsignedManhattanDistanceFromOrigin) {
+    const auto values = std::vector<unsigned int>{1u, 2u, 3u};
+
+    EXPECT_EQ(heuristics::unsigned_manhattan_distance_from_origin(values.begin(), values.end()), 6u);
+}
+
+// Both from-origin distances used to return `decltype(std::declval<T>())`, which is `T&&`: a reference to
+// a temporary. Taking the address of the result and reading it back catches that.
+TEST(DistancesTest, FromOriginDistancesReturnValues) {
+    const auto signed_values   = std::vector<int>{-1, 2, -3};
+    const auto unsigned_values = std::vector<unsigned int>{4u, 5u};
+
+    const auto signed_distance   = heuristics::manhattan_distance_from_origin(signed_values.begin(), signed_values.end());
+    const auto unsigned_distance = heuristics::unsigned_manhattan_distance_from_origin(unsigned_values.begin(), unsigned_values.end());
+
+    EXPECT_EQ(signed_distance, 6);
+    EXPECT_EQ(unsigned_distance, 9u);
+
+    // the results are independent copies, not views into a temporary
+    const auto& signed_reference   = signed_distance;
+    const auto& unsigned_reference = unsigned_distance;
+    EXPECT_EQ(signed_reference, 6);
+    EXPECT_EQ(unsigned_reference, 9u);
+}
+
 }  // namespace

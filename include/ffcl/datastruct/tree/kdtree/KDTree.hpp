@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ffcl/common/IteratorRange.hpp"
+#include "ffcl/common/Json.hpp"
 #include "ffcl/common/Utils.hpp"
 
 #include "ffcl/datastruct/tree/kdtree/KDNodeView.hpp"
@@ -576,14 +577,7 @@ void KDTree<IndicesIterator, SamplesIterator>::serialize(const fs::path& filepat
     static_assert(std::is_floating_point_v<DataType> || std::is_integral_v<DataType>,
                   "Unsupported type during kdtree serialization");
 
-    rapidjson::Document document;
-
-    rapidjson::StringBuffer buffer;
-
-    rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
-
-    writer.StartObject();
-    {
+    common::write_json_file(filepath, [&](auto& writer) {
         writer.String("n_samples");
         writer.Int64(n_samples_);
 
@@ -611,20 +605,7 @@ void KDTree<IndicesIterator, SamplesIterator>::serialize(const fs::path& filepat
 
         writer.String("root");
         serialize(root_, writer);
-    }
-    writer.EndObject();
-
-    document.Parse(buffer.GetString());
-
-    std::ofstream output_file(filepath);
-
-    rapidjson::OStreamWrapper output_stream_wrapper(output_file);
-
-    rapidjson::Writer<rapidjson::OStreamWrapper> filewriter(output_stream_wrapper);
-
-    document.Accept(filewriter);
-
-    output_file.close();
+    });
 }
 
 }  // namespace ffcl::datastruct

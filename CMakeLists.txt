@@ -126,6 +126,7 @@ set(HEADER_FILES
     include/ffcl/datastruct/tree/single_linkage_cluster_tree/SingleLinkageClusterTree.hpp
     include/ffcl/datastruct/tree/single_linkage_cluster_tree/SingleLinkageClusterNode.hpp
     include/ffcl/datastruct/tree/condensed_cluster_tree/CondensedClusterTree.hpp
+    include/ffcl/datastruct/tree/LeafVisitor.hpp
     include/ffcl/datastruct/tree/condensed_cluster_tree/CondensedClusterNode.hpp
 
     include/ffcl/datastruct/graph/spanning_tree/BoruvkasAlgorithm.hpp
@@ -163,6 +164,7 @@ set(HEADER_FILES
     include/ffcl/common/Utils.hpp
     include/ffcl/common/Parallel.hpp
     include/ffcl/common/IteratorRange.hpp
+    include/ffcl/common/Json.hpp
     include/ffcl/common/Timer.hpp
     include/ffcl/common/algorithms/Sorting.hpp
     include/ffcl/common/algorithms/NthNearest.hpp

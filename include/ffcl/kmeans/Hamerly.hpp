@@ -255,27 +255,10 @@ void Hamerly<SamplesIterator>::apply_cluster_deltas() {
 
 template <typename SamplesIterator>
 void Hamerly<SamplesIterator>::update_centroids() {
-    const std::size_t n_features  = std::get<2>(dataset_descriptor_);
-    const std::size_t n_centroids = common::get_n_samples(centroids_.begin(), centroids_.end(), n_features);
-
-    const auto& cluster_sizes         = buffers_ptr_->cluster_sizes_;
-    const auto& cluster_position_sums = buffers_ptr_->cluster_position_sums_;
-
-    // Update the centroids using the assigned samples
-    for (std::size_t centroid_index = 0; centroid_index < n_centroids; ++centroid_index) {
-        const auto feature_index_start = centroid_index * n_features;
-        const auto feature_index_end   = feature_index_start + n_features;
-
-        if (cluster_sizes[centroid_index]) {
-            // Compute the new centroid position for the centroid that has more than 1 associated sample
-            std::transform(cluster_position_sums.begin() + feature_index_start,
-                           cluster_position_sums.begin() + feature_index_end,
-                           centroids_.begin() + feature_index_start,
-                           [cluster_size = cluster_sizes[centroid_index]](const auto& sum) {
-                               return sum / static_cast<DataType>(cluster_size);
-                           });
-        }
-    }
+    kmeans::utils::update_centroids_from_sums(buffers_ptr_->cluster_sizes_,
+                                              buffers_ptr_->cluster_position_sums_,
+                                              std::get<2>(dataset_descriptor_),
+                                              centroids_);
 }
 
 template <typename SamplesIterator>

@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "ffcl/kmeans/KMeans.hpp"
+#include "ffcl/kmeans/KMeansUtils.hpp"
 
 #include "base_fixtures/ClusteringFixtures.hpp"
 

@@ -2,6 +2,7 @@
 
 #include "ffcl/common/Utils.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
+#include "ffcl/common/math/statistics/Statistics.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -36,17 +37,11 @@ auto get_cluster_sizes(const ClusterLabelsIterator& cluster_labels_range_first,
 
     static_assert(std::is_integral<ClusterLabelType>::value, "Cluster labels must be integer.");
 
-    // n_centroids = 1 + greatest_centroid_index
-    const auto n_centroids = 1 + *std::max_element(cluster_labels_range_first, cluster_labels_range_last);
-    // n_labels = 1 + largest_label_index
-    auto labels_histogram = std::vector<ClusterLabelType>(n_centroids);
+    // one bin past the largest label
+    const auto histogram = ffcl::common::math::statistics::label_histogram(cluster_labels_range_first,
+                                                                           cluster_labels_range_last);
 
-    auto cluster_labels_range_it = cluster_labels_range_first;
-
-    while (cluster_labels_range_it != cluster_labels_range_last) {
-        ++labels_histogram[*(cluster_labels_range_it++)];
-    }
-    return labels_histogram;
+    return std::vector<ClusterLabelType>(histogram.begin(), histogram.end());
 }
 /**
  * @brief The cohesion can be interpreted as a measure of how well each data samples are assigned to a cluster.

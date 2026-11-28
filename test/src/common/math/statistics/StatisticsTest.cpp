@@ -192,6 +192,22 @@ TYPED_TEST(MathStatisticsTestFixture, MaskedArgmaxReturnsTheFeatureNotTheMaskPos
               2u);
 }
 
+// The label histogram is the cluster-size count both KMeans and the silhouette method use.
+TEST(MathStatisticsTest, LabelHistogram) {
+    const auto labels = std::vector<std::size_t>{2, 2, 1, 0, 0, 1, 0, 2, 0, 5};
+
+    // one bin past the largest label
+    EXPECT_EQ(ffcl::common::math::statistics::label_histogram(labels.begin(), labels.end()),
+              (std::vector<std::size_t>{4, 2, 3, 0, 0, 1}));
+
+    // a fixed bin count keeps the empty bins at the end
+    EXPECT_EQ(ffcl::common::math::statistics::label_histogram(labels.begin(), labels.end(), 8),
+              (std::vector<std::size_t>{4, 2, 3, 0, 0, 1, 0, 0}));
+
+    // an empty range has no bins
+    EXPECT_TRUE(ffcl::common::math::statistics::label_histogram(labels.begin(), labels.begin()).empty());
+}
+
 int main(int argc, char** argv) {
     testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();

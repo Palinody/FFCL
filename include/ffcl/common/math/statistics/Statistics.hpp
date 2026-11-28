@@ -137,6 +137,31 @@ auto find_nth_smallest_index_and_element(const Iterator& first, const Iterator& 
     return {index, nth_smallest};
 }
 
+// Histogram of integral labels. `n_bins` of zero means "one bin past the largest label", which is what the
+// silhouette method needs; a positive `n_bins` keeps every bin up to that count, including the empty ones
+// at the end, which is what the KMeans cluster sizes need.
+template <typename LabelsIterator>
+auto label_histogram(const LabelsIterator& labels_range_first,
+                     const LabelsIterator& labels_range_last,
+                     std::size_t           n_bins = 0) -> std::vector<std::size_t> {
+    using LabelType = typename std::iterator_traits<LabelsIterator>::value_type;
+
+    static_assert(std::is_integral_v<LabelType>, "Cluster labels must be integral.");
+
+    if (n_bins == 0) {
+        if (labels_range_first == labels_range_last) {
+            return {};
+        }
+        n_bins = static_cast<std::size_t>(*std::max_element(labels_range_first, labels_range_last)) + 1;
+    }
+    auto histogram = std::vector<std::size_t>(n_bins);
+
+    for (auto label_it = labels_range_first; label_it != labels_range_last; ++label_it) {
+        ++histogram[static_cast<std::size_t>(*label_it)];
+    }
+    return histogram;
+}
+
 // --- per-feature sums over a selection of samples and features -------------------------------------
 //
 // The mean, the variance and the "feature of largest variance" were each written three times: over every

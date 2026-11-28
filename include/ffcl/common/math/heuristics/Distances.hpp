@@ -182,14 +182,16 @@ auto euclidean_distance(const LeftFeaturesIterator&  left_features_range_first,
                                                 right_features_range_last));
 }
 
+// The result type is the feature type itself, not a reference to a temporary: the previous
+// `decltype(std::declval<T>())` spelling deduced `T&&` and returned a dangling reference.
 template <typename FeaturesIterator>
 auto manhattan_distance_from_origin(const FeaturesIterator& features_range_first,
                                     const FeaturesIterator& features_range_last)
-    -> decltype(std::declval<typename std::iterator_traits<FeaturesIterator>::value_type>()) {
+    -> typename std::iterator_traits<FeaturesIterator>::value_type {
     static_assert(std::is_signed<typename std::iterator_traits<FeaturesIterator>::value_type>::value,
                   "Input must be signed.");
 
-    using ResultType = decltype(std::declval<typename std::iterator_traits<FeaturesIterator>::value_type>());
+    using ResultType = typename std::iterator_traits<FeaturesIterator>::value_type;
 
     return std::transform_reduce(features_range_first,
                                  features_range_last,
@@ -223,14 +225,16 @@ auto manhattan_distance(const LeftFeaturesIterator&  left_features_range_first,
                                  [](const auto& lhs, const auto& rhs) { return std::abs(lhs - rhs); });
 }
 
+// The unsigned Manhattan distance from the origin. It asserted a *signed* input, so it did not compile
+// for the unsigned data it is meant for.
 template <typename FeaturesIterator>
 auto unsigned_manhattan_distance_from_origin(const FeaturesIterator& features_range_first,
                                              const FeaturesIterator& features_range_last)
-    -> decltype(std::declval<typename std::iterator_traits<FeaturesIterator>::value_type>()) {
-    static_assert(std::is_signed<typename std::iterator_traits<FeaturesIterator>::value_type>::value,
-                  "Input must be signed.");
+    -> typename std::iterator_traits<FeaturesIterator>::value_type {
+    static_assert(std::is_unsigned<typename std::iterator_traits<FeaturesIterator>::value_type>::value,
+                  "Input must be unsigned.");
 
-    using ResultType = decltype(std::declval<typename std::iterator_traits<FeaturesIterator>::value_type>());
+    using ResultType = typename std::iterator_traits<FeaturesIterator>::value_type;
 
     return std::transform_reduce(features_range_first,
                                  features_range_last,
