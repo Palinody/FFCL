@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <numeric>
+
 #include "ffcl/datastruct/Interval.hpp"
 
 namespace {
@@ -42,6 +44,32 @@ TEST(IntervalTest, TightSegmentOverASubsetOfIndices) {
 
     EXPECT_NEAR(segment.lower_bound(), 1.0f, 1e-6f);
     EXPECT_NEAR(segment.upper_bound(), 2.0f, 1e-6f);
+}
+
+// The whole-array and the index-range forms of the tight segment and the tight bound have to agree.
+TEST(IntervalTest, TightSegmentAndBoundAgreeForBothSelections) {
+    auto indices = std::vector<std::size_t>(kData.size() / 2);
+    std::iota(indices.begin(), indices.end(), std::size_t{0});
+
+    for (std::size_t feature_index = 0; feature_index < 2; ++feature_index) {
+        const auto from_samples = ffcl::datastruct::make_tight_segment(kData.begin(), kData.end(), 2, feature_index);
+        const auto from_indices = ffcl::datastruct::make_tight_segment(
+            indices.begin(), indices.end(), kData.begin(), kData.end(), 2, feature_index);
+
+        EXPECT_EQ(from_samples.lower_bound(), from_indices.lower_bound());
+        EXPECT_EQ(from_samples.upper_bound(), from_indices.upper_bound());
+    }
+
+    const auto bound_from_samples = ffcl::datastruct::make_tight_bound(kData.begin(), kData.end(), 2);
+    const auto bound_from_indices =
+        ffcl::datastruct::make_tight_bound(indices.begin(), indices.end(), kData.begin(), kData.end(), 2);
+
+    for (std::size_t feature_index = 0; feature_index < 2; ++feature_index) {
+        EXPECT_EQ(bound_from_samples.segment_at(feature_index).lower_bound(),
+                  bound_from_indices.segment_at(feature_index).lower_bound());
+        EXPECT_EQ(bound_from_samples.segment_at(feature_index).upper_bound(),
+                  bound_from_indices.segment_at(feature_index).upper_bound());
+    }
 }
 
 TEST(IntervalTest, TightBoundCoversEverySample) {
