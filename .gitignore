@@ -7,7 +7,7 @@ Testing/
 # Everything the benchmark generates: datasets (mnist.txt alone is ~187 MB), plots and the raw
 # result files. All of it is produced by the scripts in benchmark/scripts/, so it stays out of the
 # repository; benchmark/README.md holds the tables, which are what a reader wants.
-benchmark/bin/
+benchmark/bin
 
 # Python
 .venv/
