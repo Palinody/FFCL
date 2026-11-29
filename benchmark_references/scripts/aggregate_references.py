@@ -6,20 +6,22 @@ FFCL is measured in both of its build configurations:
     ffcl-ser   THREADS_ENABLED=OFF, the CMake default
     ffcl-par   THREADS_ENABLED=true, the build the previously published tables used
 
-Inputs (all produced by the benchmark scripts, none of them versioned):
+Inputs (all produced by the benchmark scripts, none of them versioned). Everything lives under
+benchmark_references/bin/results/matrix/:
 
-    <serial-dir>/ffcl_<d>d_l40_t<t>.json        FFCL serial at leaf 40 (run_matrix.sh, build_bench)
-    <serial-dir>/ffcl_<d>d_l16_t<t>.json        FFCL serial at leaf 16
-    <serial-dir>/reference_<d>d.json            sklearn / scipy / hdbscan
-    <parallel-dir>/ffcl_<d>d_l40_t<t>.json      FFCL parallel at leaf 40 (build_par)
-    <dbscan4-dir>/ffcl_<d>d_l40_t<t>.json       FFCL serial DBSCAN at min_samples=4
-    <dbscan4-par-dir>/ffcl_<d>d_l40_t<t>.json   FFCL parallel DBSCAN at min_samples=4
-    <perf-dir>/refs2/<lib>_<d>d_t<t>.json       the C++ references (run_references.sh)
+    ser/ffcl_<d>d_l40_t<t>.json          FFCL serial at leaf 40   (benchmark/scripts/run_matrix.sh)
+    ser/ffcl_<d>d_l16_t<t>.json          FFCL serial at leaf 16
+    par/ffcl_<d>d_l40_t<t>.json          FFCL parallel at leaf 40
+    par/ffcl_<d>d_l16_t<t>.json          FFCL parallel at leaf 16
+    dbscan4/ffcl_<d>d_l40_t<t>.json      FFCL serial DBSCAN at min_samples=4
+    dbscan4_par/ffcl_<d>d_l40_t<t>.json  FFCL parallel DBSCAN at min_samples=4
+    refs/<lib>_<d>d_t<t>.json            the C++ references      (run_references.sh)
+    reference_<d>d.json                  sklearn / scipy / hdbscan (run_references.sh)
 
 Every file uses the project's one-JSON-object-per-line schema. The script takes the geometric mean of
 the per-dataset means, which is what the published tables use.
 
-    benchmark/references/aggregate_references.py --perf-dir /tmp/perf --out /tmp/REFERENCE_MATRIX.md
+    benchmark_references/scripts/aggregate_references.py
 """
 
 import argparse
@@ -31,8 +33,11 @@ import platform
 import subprocess
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "scripts"))
-import cpu_topology  # noqa: E402 - needs the scripts directory on the path first
+SCRIPTS_DIR = os.path.dirname(os.path.realpath(__file__))
+REFERENCES_DIR = os.path.dirname(SCRIPTS_DIR)
+REPO_ROOT = os.path.dirname(REFERENCES_DIR)
+sys.path.insert(0, os.path.join(REPO_ROOT, "benchmark", "scripts"))
+import cpu_topology  # noqa: E402 - needs benchmark/scripts on the path first
 
 DATASETS = [
     "noisy_circles",
@@ -190,27 +195,31 @@ def load_ffcl(directory, dim, threads, leaf, dbscan4_dir, library):
     return rows
 
 
-def load_python_refs(directory, dim):
-    path = os.path.join(directory, f"reference_{dim}d.json")
+def load_python_refs(matrix_dir, dim):
+    path = os.path.join(matrix_dir, f"reference_{dim}d.json")
     return read_jsonl(path) if os.path.exists(path) else []
 
 
-def load_cpp_refs(perf_dir, dim, threads):
+def load_cpp_refs(matrix_dir, dim, threads):
     rows = []
-    for path in glob.glob(os.path.join(perf_dir, "refs2", f"*_{dim}d_t{threads}.json")):
+    for path in glob.glob(os.path.join(matrix_dir, "refs", f"*_{dim}d_t{threads}.json")):
         rows += read_jsonl(path)
     return rows
 
 
-def build_measurements(perf_dir, serial_dir, parallel_dir, dbscan4_dir, dbscan4_par_dir):
+def build_measurements(matrix_dir):
+    serial_dir = os.path.join(matrix_dir, "ser")
+    parallel_dir = os.path.join(matrix_dir, "par")
+    dbscan4_dir = os.path.join(matrix_dir, "dbscan4")
+    dbscan4_par_dir = os.path.join(matrix_dir, "dbscan4_par")
     m = Measurements()
     for dim in DIMS:
         for threads in (1, 6):
             m.add(load_ffcl(serial_dir, dim, threads, 40, dbscan4_dir, "ffcl-ser"), dim, default_threads=threads)
             m.add(load_ffcl(parallel_dir, dim, threads, 40, dbscan4_par_dir, "ffcl-par"), dim, default_threads=threads)
-        m.add(load_python_refs(serial_dir, dim), dim, default_threads=1)
-        m.add(load_cpp_refs(perf_dir, dim, 1), dim, default_threads=1)
-        m.add(load_cpp_refs(perf_dir, dim, 6), dim, default_threads=6)
+        m.add(load_python_refs(matrix_dir, dim), dim, default_threads=1)
+        m.add(load_cpp_refs(matrix_dir, dim, 1), dim, default_threads=1)
+        m.add(load_cpp_refs(matrix_dir, dim, 6), dim, default_threads=6)
     return m
 
 
@@ -318,27 +327,27 @@ def compiler():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--perf-dir", default="/tmp/perf")
-    parser.add_argument("--serial-dir", default="/tmp/perf/matrix_new")
-    parser.add_argument("--parallel-dir", default="/tmp/perf/matrix")
-    parser.add_argument("--dbscan4-dir", default="/tmp/perf/matrix4")
-    parser.add_argument("--dbscan4-par-dir", default="/tmp/perf/matrix4_par")
-    parser.add_argument("--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "README.md"))
+    parser.add_argument("--matrix-dir", default=os.path.join(REFERENCES_DIR, "bin", "results", "matrix"))
+    parser.add_argument("--out", default=os.path.join(REFERENCES_DIR, "README.md"))
     args = parser.parse_args()
 
-    m = build_measurements(args.perf_dir, args.serial_dir, args.parallel_dir,
-                           args.dbscan4_dir, args.dbscan4_par_dir)
+    serial_dir = os.path.join(args.matrix_dir, "ser")
+    parallel_dir = os.path.join(args.matrix_dir, "par")
+    dbscan4_dir = os.path.join(args.matrix_dir, "dbscan4")
+    dbscan4_par_dir = os.path.join(args.matrix_dir, "dbscan4_par")
+
+    m = build_measurements(args.matrix_dir)
 
     tuned = Measurements()
     tuned_par = Measurements()
     published = Measurements()
     for dim in DIMS:
         for threads in (1, 6):
-            tuned.add(load_ffcl(args.serial_dir, dim, threads, 16, args.dbscan4_dir, "ffcl-ser"),
+            tuned.add(load_ffcl(serial_dir, dim, threads, 16, dbscan4_dir, "ffcl-ser"),
                       dim, default_threads=threads)
-            tuned_par.add(load_ffcl(args.parallel_dir, dim, threads, 16, args.dbscan4_par_dir, "ffcl-par"),
+            tuned_par.add(load_ffcl(parallel_dir, dim, threads, 16, dbscan4_par_dir, "ffcl-par"),
                           dim, default_threads=threads)
-            published.add(load_ffcl(args.parallel_dir, dim, threads, 40, None, "ffcl-par"),
+            published.add(load_ffcl(parallel_dir, dim, threads, 40, None, "ffcl-par"),
                           dim, default_threads=threads)
 
     out = []
@@ -520,26 +529,39 @@ def main():
 
     out.append("## Reproducing\n")
     out.append("```sh")
-    out.append("cd benchmark/references && cmake -B build . && cmake --build build -j6")
-    out.append("./benchmark/references/run_references.sh benchmark/references/build /tmp/perf/refs2")
+    out.append("# library, tests and FFCL benchmark")
+    out.append("cmake -B build . && cmake --build build -j6")
+    out.append("cmake -B test/build -DMODE=gtest . && cmake --build test/build -j6 && ctest --test-dir test/build")
+    out.append("cmake -B benchmark/build -DMODE=benchmark . && cmake --build benchmark/build -j6")
     out.append("")
-    out.append("# FFCL serial (default) and parallel builds, leaf 40 and 16")
-    out.append("./benchmark/scripts/run_matrix.sh ./build_bench /tmp/perf/matrix_new")
-    out.append("./benchmark/scripts/run_matrix.sh ./build_par   /tmp/perf/matrix")
+    out.append("# the reference adapters")
+    out.append("cmake -B benchmark_references/build benchmark_references")
+    out.append("cmake --build benchmark_references/build -j6")
+    out.append("")
+    out.append("# FFCL rows: serial (default) and parallel (THREADS_ENABLED=true) builds, leaf 40 and 16")
+    out.append("python3 benchmark/scripts/MakeClusteringDatasets.py")
+    out.append("FFCL_N_FEATURES=3 FFCL_DATASETS_ROOT=benchmark/bin/datasets_3d python3 benchmark/scripts/MakeClusteringDatasets.py")
+    out.append("FFCL_N_FEATURES=4 FFCL_DATASETS_ROOT=benchmark/bin/datasets_4d python3 benchmark/scripts/MakeClusteringDatasets.py")
+    out.append("./benchmark/scripts/run_matrix.sh benchmark/build           benchmark_references/bin/results/matrix/ser")
+    out.append("./benchmark/scripts/run_matrix.sh benchmark/build-par        benchmark_references/bin/results/matrix/par")
+    out.append("")
+    out.append("# reference rows, plus the Python references")
+    out.append("./benchmark_references/scripts/run_references.sh benchmark_references/build benchmark_references/bin/results/matrix")
     out.append("")
     out.append("# FFCL DBSCAN at min_samples=4, both builds")
-    out.append("./benchmark/references/run_ffcl_dbscan4.sh ./build_bench /tmp/perf/matrix4")
-    out.append("./benchmark/references/run_ffcl_dbscan4.sh ./build_par   /tmp/perf/matrix4_par")
+    out.append("./benchmark_references/scripts/run_ffcl_dbscan4.sh benchmark/build benchmark_references/bin/results/matrix/dbscan4")
+    out.append("./benchmark_references/scripts/run_ffcl_dbscan4.sh benchmark/build-par  benchmark_references/bin/results/matrix/dbscan4_par")
     out.append("")
-    out.append("python3 benchmark/references/aggregate_references.py   # writes benchmark/references/README.md")
+    out.append("python3 benchmark_references/scripts/aggregate_references.py   # writes benchmark_references/README.md")
     out.append("```")
     out.append("")
-    out.append("The Python reference rows need numpy, sklearn, scipy and hdbscan. `run_matrix.sh` takes the")
-    out.append("interpreter from `FFCL_PYTHON`, checks every package before measuring and deletes the stale")
+    out.append("The Python reference rows need numpy, sklearn, scipy and hdbscan. The runners take the")
+    out.append("interpreter from `FFCL_PYTHON`, check every package before measuring and delete the stale")
     out.append("`reference_<d>d.json` first, so a missing package stops the run instead of silently reusing an")
     out.append("older file:\n")
     out.append("```sh")
-    out.append("FFCL_PYTHON=/path/to/venv/bin/python ./benchmark/scripts/run_matrix.sh ./build_bench /tmp/perf/matrix_new")
+    out.append("FFCL_PYTHON=/path/to/venv/bin/python ./benchmark_references/scripts/run_references.sh \\")
+    out.append("    benchmark_references/build benchmark_references/bin/results/matrix")
     out.append("```")
 
     out.append("## Caveats and what did not work\n")
