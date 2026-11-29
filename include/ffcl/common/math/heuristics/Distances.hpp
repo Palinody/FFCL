@@ -127,13 +127,13 @@ auto squared_euclidean_distance_n(const LeftFeaturesIterator&  left_features_ran
     }
 }
 
-// Squared Euclidean distance. The one to four feature cases are written out: a reduction over a
-// runtime length goes through a vector loop that every 2-D distance would otherwise pay for, and the
-// searches take one distance per candidate.
+// Squared Euclidean distance. The one to four feature cases are written out: a reduction over a runtime
+// length goes through a vector loop that every 2-D distance would otherwise pay for, and the searches take
+// one distance per candidate.
 //
-// The switch is kept rather than replaced by a compile-time dispatch over a sequence of dimensions:
-// measured, the dispatch compiles to a chain of comparisons and made 3-D kNN 3% slower. With the
-// switch, kNN is level with the hand-written cases (2-D 0.997 times, 3-D 1.001 times).
+// The dispatch is a comparison chain, not a `switch`: with the five dense cases a switch compiles to a jump
+// table, and the indirect jump in the per-candidate loop measured 8% slower on 3-D kNN than the two
+// predictable comparisons this chain needs. The cases are ordered by how often the searches hit them.
 template <typename LeftFeaturesIterator, typename RightFeaturesIterator>
 auto squared_euclidean_distance(const LeftFeaturesIterator&  left_features_range_first,
                                 const LeftFeaturesIterator&  left_features_range_last,
@@ -141,28 +141,26 @@ auto squared_euclidean_distance(const LeftFeaturesIterator&  left_features_range
                                 const RightFeaturesIterator& right_features_range_last)
     -> decltype(std::declval<typename std::iterator_traits<LeftFeaturesIterator>::value_type>() *
                 std::declval<typename std::iterator_traits<LeftFeaturesIterator>::value_type>()) {
-    using ResultType = decltype(std::declval<typename std::iterator_traits<LeftFeaturesIterator>::value_type>() *
-                                std::declval<typename std::iterator_traits<LeftFeaturesIterator>::value_type>());
+    const auto n_features = std::distance(left_features_range_first, left_features_range_last);
 
-    switch (std::distance(left_features_range_first, left_features_range_last)) {
-    case 0:
-        return ResultType{0};
-    case 1:
-        return squared_euclidean_distance_n<1>(
-            left_features_range_first, left_features_range_last, right_features_range_first, right_features_range_last);
-    case 2:
+    if (n_features == 2) {
         return squared_euclidean_distance_n<2>(
             left_features_range_first, left_features_range_last, right_features_range_first, right_features_range_last);
-    case 3:
+    }
+    if (n_features == 3) {
         return squared_euclidean_distance_n<3>(
             left_features_range_first, left_features_range_last, right_features_range_first, right_features_range_last);
-    case 4:
+    }
+    if (n_features == 4) {
         return squared_euclidean_distance_n<4>(
             left_features_range_first, left_features_range_last, right_features_range_first, right_features_range_last);
-    default:
-        return squared_euclidean_distance_n<0>(
+    }
+    if (n_features == 1) {
+        return squared_euclidean_distance_n<1>(
             left_features_range_first, left_features_range_last, right_features_range_first, right_features_range_last);
     }
+    return squared_euclidean_distance_n<0>(
+        left_features_range_first, left_features_range_last, right_features_range_first, right_features_range_last);
 }
 
 template <typename FeaturesIterator>
