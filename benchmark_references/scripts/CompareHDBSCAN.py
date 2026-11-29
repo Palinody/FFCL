@@ -14,12 +14,12 @@ internally for its Boruvka tree when `leaf_size = sqrt(n_samples)`).
 FFCL is driven through two pre-built binaries so the sequential and the OpenMP
 build can be compared without recompiling:
 
-    cmake .. -DMODE=benchmark -DTHREADS_ENABLED=false && make BoruvkasRunner
-    cp build/BoruvkasRunner /tmp/ffcl_seq
-    cmake .. -DMODE=benchmark -DTHREADS_ENABLED=true  && make BoruvkasRunner
-    cp build/BoruvkasRunner /tmp/ffcl_par
+    cmake -B benchmark/build -DMODE=benchmark -DTHREADS_ENABLED=false . && cmake --build benchmark/build --target BoruvkasRunner
+    cp benchmark/build/BoruvkasRunner /tmp/ffcl_seq
+    cmake -B benchmark/build-par -DMODE=benchmark -DTHREADS_ENABLED=true . && cmake --build benchmark/build-par --target BoruvkasRunner
+    cp benchmark/build-par/BoruvkasRunner /tmp/ffcl_par
 
-    python3 benchmark/scripts/CompareHDBSCAN.py \
+    python3 benchmark_references/scripts/CompareHDBSCAN.py \
         --seq-binary /tmp/ffcl_seq --par-binary /tmp/ffcl_par --repeats 5
 
 The datasets come from benchmark/scripts/MakeClusteringDatasets.py.
@@ -50,7 +50,7 @@ except ImportError:  # pragma: no cover
     from hdbscan._hdbscan_boruvka import KDTreeBoruvkaAlgorithm
     from sklearn.neighbors import KDTree
 
-ROOT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "bin", "datasets", "inputs")
+ROOT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "benchmark", "bin", "datasets", "inputs")
 NAMES = [
     "noisy_circles",
     "noisy_moons",

@@ -5,15 +5,21 @@ project(ffcl)
 # =============================================================================
 #  FFCL
 #
-#  The tree is split into three independent parts:
+#  The tree is split into four independent parts:
 #
 #    include/  src/   the library itself (header-only, src/ has one translation unit)
 #    test/            fast functional unit tests (should stay well under a minute)
-#    benchmark/       dataset-driven measurements against reference libraries
+#    benchmark/       dataset-driven measurements of FFCL
+#    benchmark_references/  the comparison against other libraries (own CMake project)
 #
-#  Build the library only:      cmake .. && make
-#  Build and run the tests:     cmake .. -DMODE=gtest && make && ctest
-#  Build and run the benchmark: cmake .. -DMODE=benchmark && make && ./benchmark/ffcl_benchmark
+#  Every build directory lives under build/:
+#
+#    library:     cmake -B build .                        && cmake --build build
+#    unit tests:  cmake -B test/build -DMODE=gtest .      && cmake --build test/build && ctest --test-dir test/build
+#    benchmark:   cmake -B benchmark/build -DMODE=benchmark . && cmake --build benchmark/build
+#                 ./benchmark/build/ffcl_benchmark all
+#
+#  The comparison against other libraries is a separate project in benchmark_references/.
 #
 #  Options:
 #    -DVERBOSE=true          print per-stage timings
@@ -22,7 +28,7 @@ project(ffcl)
 
 # --- build type -------------------------------------------------------------
 # The optimization flags below are only added for an explicit build type. When
-# CMAKE_BUILD_TYPE is left empty (the common `cmake ..` invocation) no `-O` flag
+# CMAKE_BUILD_TYPE is left empty (the common `cmake -B build .` invocation) no `-O` flag
 # at all is passed to the compiler, which makes every benchmark run at -O0 and
 # therefore 10-20x slower than it should be. Default to Release in that case.
 if(NOT CMAKE_BUILD_TYPE)
@@ -51,24 +57,6 @@ elseif(CMAKE_BUILD_TYPE STREQUAL "Release")
 endif()
 
 find_package(OpenMP REQUIRED)
-
-# Optional reference libraries for the benchmark. Each one guards its own
-# comparisons, so the benchmark still builds when they are absent.
-#
-#   PCL    -> KD-tree / FLANN index comparison for the neighbour searches
-#   FLANN  -> standalone KD-tree comparison
-#   MLPACK -> dual-tree Boruvka MST comparison
-#   HDBSCAN-> not a C++ dependency: compared against through the Python scripts
-find_package(PCL QUIET)
-find_package(Armadillo QUIET)
-find_package(MLPACK QUIET)
-
-# CMake ships no FindFLANN module, so locate the headers and the library directly.
-find_path(FLANN_INCLUDE_DIR flann/flann.hpp)
-find_library(FLANN_LIBRARY NAMES flann_cpp flann)
-if(FLANN_INCLUDE_DIR AND FLANN_LIBRARY)
-    set(FLANN_FOUND TRUE)
-endif()
 
 option(VERBOSE "Print the per-stage timings (tree build, MST, full pipeline)" OFF)
 option(THREADS_ENABLED "Parallelise the independent loops with OpenMP" OFF)
@@ -308,8 +296,9 @@ endif()
 # =============================================================================
 #  Benchmark
 # =============================================================================
-# Dataset-driven measurements of every algorithm against the reference libraries that are available
-# on this machine. Nothing here is registered with CTest: these runs take minutes.
+# Dataset-driven measurements of FFCL only. Nothing here is registered with CTest: these runs take
+# minutes. The comparison against other libraries is the standalone project in
+# benchmark_references/CMakeLists.txt.
 
 if(MODE STREQUAL "benchmark")
     include_directories(benchmark/include)
@@ -323,44 +312,16 @@ if(MODE STREQUAL "benchmark")
         benchmark/src/kmeans/KMeansBenchmark.cpp
         benchmark/src/kmedoids/KMedoidsBenchmark.cpp
         benchmark/src/graph/MinimumSpanningTreeBenchmark.cpp
-
-        benchmark/src/reference/PCLBenchmark.cpp
-        benchmark/src/reference/FLANNBenchmark.cpp
-        benchmark/src/reference/MLPACKBenchmark.cpp
     )
 
     target_link_libraries(ffcl_benchmark PUBLIC ${PROJECT_NAME} OpenMP::OpenMP_CXX)
 
-    # Single-dataset driver, used by benchmark/scripts/CompareHDBSCAN.py and for ad-hoc timings.
+    # The benchmark resolves the repository root from this definition, so it finds benchmark/bin/ from
+    # any build directory (benchmark/build included).
+    target_compile_definitions(ffcl_benchmark PRIVATE FFCL_REPO_ROOT="${CMAKE_SOURCE_DIR}")
+
+    # Single-dataset driver, used for ad-hoc timings.
     add_executable(BoruvkasRunner benchmark/src/tools/BoruvkasRunner.cpp)
     target_link_libraries(BoruvkasRunner PUBLIC ${PROJECT_NAME} OpenMP::OpenMP_CXX)
-
-    if(PCL_FOUND)
-        message("Benchmark: PCL found, enabling the PCL comparisons")
-        include_directories(${PCL_INCLUDE_DIRS})
-        target_link_libraries(ffcl_benchmark PUBLIC ${PCL_LIBRARIES})
-        target_compile_definitions(ffcl_benchmark PUBLIC FFCL_BENCH_HAS_PCL)
-    else()
-        message("Benchmark: PCL not found, its comparisons will be reported as unavailable")
-    endif()
-
-    if(FLANN_FOUND)
-        message("Benchmark: FLANN found (${FLANN_LIBRARY}), enabling the FLANN comparisons")
-        include_directories(${FLANN_INCLUDE_DIR})
-        # libflann_cpp pulls its serialization symbols from LZ4
-        find_library(LZ4_LIBRARY NAMES lz4)
-        target_link_libraries(ffcl_benchmark PUBLIC ${FLANN_LIBRARY} ${LZ4_LIBRARY})
-        target_compile_definitions(ffcl_benchmark PUBLIC FFCL_BENCH_HAS_FLANN)
-    else()
-        message("Benchmark: FLANN not found, its comparisons will be reported as unavailable")
-    endif()
-
-    if(MLPACK_FOUND)
-        message("Benchmark: MLPACK found, enabling the MLPACK comparisons")
-        include_directories(${MLPACK_INCLUDE_DIRS})
-        target_link_libraries(ffcl_benchmark PUBLIC ${MLPACK_LIBRARIES})
-        target_compile_definitions(ffcl_benchmark PUBLIC FFCL_BENCH_HAS_MLPACK)
-    else()
-        message("Benchmark: MLPACK not found, its comparisons will be reported as unavailable")
-    endif()
+    target_compile_definitions(BoruvkasRunner PRIVATE FFCL_REPO_ROOT="${CMAKE_SOURCE_DIR}")
 endif()

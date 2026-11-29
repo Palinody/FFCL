@@ -10,6 +10,24 @@ and splitting policies, k-nearest-neighbour and radius search with pruning buffe
 HDBSCAN, KMeans, KMedoids, a Borůvka minimum spanning tree over mutual reachability, and the
 silhouette method.
 
+## Where things are
+
+```
+include/ src/                the library (header-only; src/ holds one translation unit)
+test/                        fast functional unit tests, mirroring include/ffcl
+benchmark/                   FFCL on its own: measurements, tables in benchmark/README.md
+benchmark_references/        the comparison against other libraries: clones, adapters, scripts
+                             and the tables in benchmark_references/README.md
+build/                       the library build
+test/build/                  the test build
+benchmark/build/             the benchmark build (serial)
+benchmark/build-par/         the benchmark build with OpenMP
+benchmark_references/build/  the reference build
+```
+
+`benchmark/` measures FFCL and reports FFCL numbers only. `benchmark_references/` is the only place
+another library appears, and holds the comparison.
+
 ## What it provides
 
 | Component | What you get |
@@ -85,25 +103,30 @@ flowchart LR
 
 ## Building
 
+The root `CMakeLists.txt` drives every build through `-DMODE`; only the reference suite is a separate
+project.
+
 ```sh
 # the library -> build/libffcl.so
-cmake -S . -B build && cmake --build build -j
+cmake -B build . && cmake --build build -j
 
 # the unit tests -> test/build/
-cmake -S test -B test/build && cmake --build test/build -j
+cmake -B test/build -DMODE=gtest . && cmake --build test/build -j
 ctest --test-dir test/build
 
 # the FFCL benchmark -> benchmark/build/
-cmake -S benchmark -B benchmark/build && cmake --build benchmark/build -j
+cmake -B benchmark/build -DMODE=benchmark . && cmake --build benchmark/build -j
 
-# the reference benchmark -> benchmark_references/build/
+# the same benchmark with OpenMP, for the threaded rows -> benchmark/build-par/
+cmake -B benchmark/build-par -DMODE=benchmark -DTHREADS_ENABLED=true . && cmake --build benchmark/build-par -j
+
+# the reference suite -> benchmark_references/build/
 cmake -S benchmark_references -B benchmark_references/build
 cmake --build benchmark_references/build -j
 ```
 
-The root `CMakeLists.txt` also builds the tests and the benchmark from a single tree with
-`-DMODE=gtest` and `-DMODE=benchmark`. FFCL is header-only, so adding `include/` to your include path
-is enough; the shared target exists to give the headers a compiled artifact.
+FFCL is header-only, so adding `include/` to your include path is enough; the shared target exists to
+give the headers a compiled artifact.
 
 Options: `-DTHREADS_ENABLED=true` parallelises the independent loops with OpenMP, `-DVERBOSE=true`
 prints the per-stage timings.

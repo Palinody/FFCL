@@ -21,20 +21,34 @@ namespace ffcl::benchmark {
 
 namespace fs = std::filesystem;
 
-// Root of the repository, resolved from the executable's location (the benchmark is built into
-// <repo>/build*/), so the benchmark works from any working directory.
+// Root of the repository, resolved at configure time (FFCL_REPO_ROOT) and, when the binary is moved
+// away from its build directory, by walking up from the executable until benchmark/include is found.
+// Either way the benchmark works from any working directory.
 inline auto repository_root() -> fs::path& {
-    static auto root = fs::path{".."};
+#if defined(FFCL_REPO_ROOT)
+    static auto root = fs::path{FFCL_REPO_ROOT};
+#else
+    static auto root = fs::path{"."};
+#endif
     return root;
 }
 
 inline void set_repository_root_from_executable(const std::string& executable_path) {
-    // weakly_canonical removes the "./" that argv[0] usually carries, otherwise the second
-    // parent_path() would not pop a directory
-    const auto executable_directory =
-        fs::weakly_canonical(fs::absolute(executable_path)).parent_path();
+#if !defined(FFCL_REPO_ROOT)
+    // weakly_canonical removes the "./" that argv[0] usually carries
+    auto directory = fs::weakly_canonical(fs::absolute(executable_path)).parent_path();
 
-    repository_root() = executable_directory.parent_path();
+    while (!directory.empty() && !fs::exists(directory / "benchmark" / "include")) {
+        const auto parent = directory.parent_path();
+        if (parent == directory) {
+            break;
+        }
+        directory = parent;
+    }
+    repository_root() = directory;
+#else
+    (void)executable_path;
+#endif
 }
 
 // Overridable so that the same binary can measure a different dimension or leaf size:
@@ -136,11 +150,8 @@ inline auto all_dataset_names() -> const std::vector<std::string>& {
     return names;
 }
 
-// One reference leaf size for every dataset and every library, as agreed: each library at its own
-// best known leaf size, but not tuned per dataset.
-inline constexpr std::size_t kFFCLLeafSize = 0;  // 0 means sqrt(n) / 3, resolved per dataset
-inline constexpr std::size_t kReferenceLeafSize = 40;
-
+// One leaf size for every dataset, as agreed: the library at its own best known leaf size, but not
+// tuned per dataset.
 inline auto ffcl_leaf_size_for(std::size_t n_samples) -> std::size_t {
     if (const auto from_environment = environment_path("FFCL_LEAF_SIZE")) {
         return static_cast<std::size_t>(std::stoul(from_environment->string()));

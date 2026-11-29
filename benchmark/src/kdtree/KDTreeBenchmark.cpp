@@ -15,8 +15,7 @@
 
 namespace ffcl::benchmark {
 
-// Queries are the first k_n_queries samples, searched against the whole dataset. That is the same
-// workload the reference benchmarks run, so the numbers are comparable.
+// Queries are the first k_n_queries samples, searched against the whole dataset.
 void benchmark_kdtree(std::ostream& results, std::size_t k_n_queries, std::size_t k_nearest_neighbors) {
     for (const auto& name : all_dataset_names()) {
         const auto dataset    = load_dataset(name);

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Merge several runs of the same measurements, keeping the fastest row per dataset.
 
-A parallel run is fragile: ArborX, pdbscan and pargeo keep all their threads waiting on each other, so
-when another process takes over one pinned core a single try becomes 10 to 100 times slower, and a mean
-over the harness's own tries cannot absorb that. Running the whole workload several times and keeping
-the fastest run per (library, algorithm, stage, dataset) does absorb it, and the winning row still
-carries the mean and median of its own tries.
+A parallel run is fragile: libraries that keep all their threads waiting on each other lose a whole
+try when another process takes over one pinned core, so that try becomes 10 to 100 times slower, and a
+mean over the harness's own tries cannot absorb that. Running the whole workload several times and
+keeping the fastest run per (library, algorithm, stage, dataset) does absorb it, and the winning row
+still carries the mean and median of its own tries.
 
 Rows are ranked by their median, not their mean: one disturbed try out of three moves the mean by a
 factor, the median not at all, so the median picks the run that was actually clean.
@@ -37,7 +37,7 @@ def main():
     best = {}
     order = []
     for row in read_rows(args.inputs):
-        # the reference binaries write a {"info": ...} header line into the same file
+        # the C++ runners write a {"info": ...} header line into the same file
         if "library" not in row:
             continue
         key = (row["library"], row["algorithm"], row["stage"], row["dataset"])

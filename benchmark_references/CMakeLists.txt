@@ -1,5 +1,9 @@
 # Reference-library benchmark suite. Deliberately separate from the project's own CMakeLists: each
-# library has its own dependency and build story, and a missing one must not break the others.
+# library has its own dependency and build story, and a missing one must not break the others. The
+# clones, the adapters, the scripts and the results all live under benchmark_references/.
+#
+#   cmake -B benchmark_references/build benchmark_references
+#   cmake --build benchmark_references/build -j
 #
 # One executable per library, for two reasons:
 #   * pdbscan and pargeo hdbscan each vendor a different parlay scheduler; linking both into one
@@ -26,12 +30,13 @@ option(REFBENCH_PICO_TREE "build the pico_tree adapter" ON)
 option(REFBENCH_MLPACK "build the mlpack adapter" ON)
 option(REFBENCH_ARBORX "build the ArborX adapter" ON)
 
-set(REFS "${CMAKE_CURRENT_SOURCE_DIR}/../bin/../../benchmark_references")
-get_filename_component(REFS "${REFS}" ABSOLUTE)
+# The clones sit next to this file, so the whole reference project is self-contained under
+# benchmark_references/.
+set(REFS "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # ---- nanoflann (header only) ----------------------------------------------------------------
 if(REFBENCH_NANOFLANN AND EXISTS "${REFS}/nanoflann/include/nanoflann.hpp")
-    add_executable(refbench_nanoflann refbench_nanoflann.cpp)
+    add_executable(refbench_nanoflann src/refbench_nanoflann.cpp)
     target_include_directories(refbench_nanoflann PRIVATE "${REFS}/nanoflann/include")
     target_link_libraries(refbench_nanoflann PRIVATE OpenMP::OpenMP_CXX)
     message("refbench: nanoflann")
@@ -39,7 +44,7 @@ endif()
 
 # ---- pico_tree (header only) ----------------------------------------------------------------
 if(REFBENCH_PICO_TREE AND EXISTS "${REFS}/pico_tree/src/pico_tree/pico_tree/kd_tree.hpp")
-    add_executable(refbench_pico_tree refbench_pico_tree.cpp)
+    add_executable(refbench_pico_tree src/refbench_pico_tree.cpp)
     target_include_directories(refbench_pico_tree PRIVATE "${REFS}/pico_tree/src/pico_tree")
     target_link_libraries(refbench_pico_tree PRIVATE OpenMP::OpenMP_CXX)
     message("refbench: pico_tree")
@@ -49,7 +54,7 @@ endif()
 find_path(FLANN_INCLUDE_DIR flann/flann.hpp)
 find_library(FLANN_LIBRARY flann_cpp)
 if(REFBENCH_FLANN AND FLANN_INCLUDE_DIR AND FLANN_LIBRARY)
-    add_executable(refbench_flann refbench_flann.cpp)
+    add_executable(refbench_flann src/refbench_flann.cpp)
     target_link_libraries(refbench_flann PRIVATE ${FLANN_LIBRARY} lz4 OpenMP::OpenMP_CXX)
     message("refbench: flann")
 endif()
@@ -57,7 +62,7 @@ endif()
 # ---- mlpack (headers from the clone, armadillo + ensmallen from the system) -----------------
 find_library(ARMADILLO_LIBRARY armadillo)
 if(REFBENCH_MLPACK AND EXISTS "${REFS}/mlpack/src/mlpack/core.hpp" AND ARMADILLO_LIBRARY)
-    add_executable(refbench_mlpack refbench_mlpack.cpp)
+    add_executable(refbench_mlpack src/refbench_mlpack.cpp)
     target_include_directories(refbench_mlpack PRIVATE "${REFS}/mlpack/src")
     target_link_libraries(refbench_mlpack PRIVATE ${ARMADILLO_LIBRARY} blas lapack OpenMP::OpenMP_CXX)
     message("refbench: mlpack")
@@ -70,7 +75,7 @@ if(REFBENCH_ARBORX AND EXISTS "${REFS}/install/include/ArborX/ArborX.hpp")
     find_package(Kokkos REQUIRED)
     set(ArborX_DIR "${REFS}/install/share/cmake/ArborX" CACHE PATH "" FORCE)
     find_package(ArborX REQUIRED)
-    add_executable(refbench_arborx refbench_arborx.cpp)
+    add_executable(refbench_arborx src/refbench_arborx.cpp)
     # ArborX headers include each other by bare name, so every subdirectory must be on the path.
     target_include_directories(refbench_arborx PRIVATE "${REFS}/install/include/ArborX" "${REFS}/install/include")
     target_link_libraries(refbench_arborx PRIVATE ArborX::ArborX OpenMP::OpenMP_CXX)
@@ -79,7 +84,7 @@ endif()
 
 # ---- pdbscan (C API, bundled homegrown scheduler) -------------------------------------------
 if(EXISTS "${REFS}/dbscan/include/dbscan/capi.h")
-    add_executable(refbench_pdbscan refbench_pdbscan.cpp "${REFS}/dbscan/src/capi.cpp")
+    add_executable(refbench_pdbscan src/refbench_pdbscan.cpp "${REFS}/dbscan/src/capi.cpp")
     target_include_directories(refbench_pdbscan PRIVATE "${REFS}/dbscan/include")
     target_compile_options(refbench_pdbscan PRIVATE -pthread)
     target_link_libraries(refbench_pdbscan PRIVATE pthread)
@@ -89,7 +94,7 @@ endif()
 # ---- pargeo hdbscan (headers + two sources, bundled parlay) ----------------------------------
 if(EXISTS "${REFS}/hdbscan/include/hdbscan/hdbscan.h")
     add_executable(refbench_pargeo
-        refbench_pargeo.cpp
+        src/refbench_pargeo.cpp
         "${REFS}/hdbscan/src/hdbscan.cpp"
         "${REFS}/hdbscan/src/dendrogram.cpp")
     target_include_directories(refbench_pargeo PRIVATE "${REFS}/hdbscan/include")

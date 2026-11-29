@@ -2,9 +2,10 @@
 
 Runs the same workload as benchmark/src/ (same datasets, same parameters, same timing policy: three
 tries, mean and median) against the reference implementations, and writes one JSON line per
-measurement to benchmark/bin/results/reference.json.
+measurement to benchmark_references/bin/results/reference.json.
 
-The two sides write the same schema so benchmark/scripts/make_tables.py can merge them:
+The FFCL and reference sides write the same schema so
+benchmark_references/scripts/aggregate_references.py can merge them:
 
     {"library", "algorithm", "stage", "dataset", "n", "leaf", "threads",
      "tries", "mean", "median", "note"}
@@ -13,7 +14,7 @@ Reference libraries, and what each one stands in for:
 
     sklearn.neighbors.KDTree  general-purpose KD-tree, kNN
     scipy.spatial.cKDTree     the other widely used C KD-tree, kNN
-    FLANN                     measured on the C++ side (benchmark/src/reference)
+    FLANN                     measured on the C++ side (benchmark_references/src)
     sklearn.cluster.DBSCAN    DBSCAN
     hdbscan                   HDBSCAN*, the library FFCL's HDBSCAN is modelled on
     sklearn.cluster.KMeans    KMeans (Lloyd)
@@ -22,8 +23,8 @@ Reference libraries, and what each one stands in for:
 Not measured here: PCL (its KD-tree is a FLANN wrapper, so the FLANN row already covers it) and
 MLPACK (not installed; the hdbscan row is its Boruvka implementation ported to Cython).
 
-Run it with the interpreter that has the packages; run_matrix.sh passes FFCL_PYTHON for that. Every
-row is measured on every run: a missing package is an error, never a reason to reuse an older file.
+Run it with the interpreter that has the packages; the runners pass FFCL_PYTHON for that. Every row
+is measured on every run: a missing package is an error, never a reason to reuse an older file.
 """
 
 import importlib
@@ -40,9 +41,10 @@ import numpy as np
 warnings.filterwarnings("ignore")
 
 SCRIPTS_DIR = os.path.dirname(os.path.realpath(__file__))
-BENCHMARK_DIR = os.path.dirname(SCRIPTS_DIR)
-DATASETS_DIR = os.environ.get("FFCL_DATASETS_DIR") or os.path.join(BENCHMARK_DIR, "bin", "datasets", "inputs")
-RESULTS_DIR = os.environ.get("FFCL_RESULTS_DIR") or os.path.join(BENCHMARK_DIR, "bin", "results")
+REFERENCES_DIR = os.path.dirname(SCRIPTS_DIR)
+REPO_ROOT = os.path.dirname(REFERENCES_DIR)
+DATASETS_DIR = os.environ.get("FFCL_DATASETS_DIR") or os.path.join(REPO_ROOT, "benchmark", "bin", "datasets", "inputs")
+RESULTS_DIR = os.environ.get("FFCL_RESULTS_DIR") or os.path.join(REFERENCES_DIR, "bin", "results")
 
 # Must match benchmark/src/main.cpp
 N_QUERIES = 1000
