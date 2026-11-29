@@ -9,33 +9,46 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
+#include <numeric>
+#include <string>
 #include <vector>
 
 namespace ffcl::benchmark {
 
 using IndexerType = datastruct::KDTree<std::vector<std::size_t>::iterator, std::vector<float>::iterator>;
 
-// The index options every FFCL measurement uses: median split on the highest-variance axis. The
-// midpoint rule (one extent pass and one partition pass instead of a selection) builds 1.6x faster but
-// fills the buckets unevenly - 436 leaves instead of 304, depth 12 instead of 9, leaves of 8 to 33
-// samples - and FFCL pays a function call, a bound test and a sibling test per node, so it only
-// amortises on full leaves. Measured here: kNN 0.424 -> 0.943 ms, DBSCAN 10.8 -> 12.5, dual-tree MST
-// 23.5 -> 30.4. The median rule stays the default; `MidpointRange` remains available for workloads where
-// the build dominates.
+// The index options every FFCL measurement uses: the midpoint split on the axis of maximum spread, with a
+// depth limit well above log2(n).
+//
+// The midpoint rule costs one extent pass and one partition pass per node instead of a selection, so it
+// builds 25 to 27% faster than the median rule at leaf 40. It also searches faster: kNN 9 to 11% at 2-D
+// and 3-D, the dual-tree MST 9 to 13% at 2-D and 3-D, HDBSCAN 9 to 12%. It fills the leaves unevenly, so
+// the tree is deeper than a median tree and the depth must not be capped at log2(n); the axis has to be
+// the one the midpoint cuts, which is the axis of maximum spread rather than the highest variance.
+//
+// FFCL_SPLIT_RULE=median selects the other configuration (highest-variance axis, median split, depth
+// log2(n) * 4). It is 2 to 3% faster for DBSCAN at 3-D and 4-D and 7% faster for the dual-tree MST at 4-D.
 inline auto make_indexer_options(std::size_t n_samples, std::size_t bucket_size) -> IndexerType::Options {
-    using OptionsType = typename IndexerType::Options;
+    using OptionsType     = typename IndexerType::Options;
+    using IndicesIterator = std::vector<std::size_t>::iterator;
+    using SamplesIterator = std::vector<float>::iterator;
 
-    using AxisSelectionPolicyType = datastruct::kdtree::policy::HighestVarianceBuild<std::vector<std::size_t>::iterator,
-                                                                                     std::vector<float>::iterator>;
-    using SplittingRulePolicyType =
-        datastruct::kdtree::policy::QuickselectMedianRange<std::vector<std::size_t>::iterator,
-                                                           std::vector<float>::iterator>;
+    const char* split_rule = std::getenv("FFCL_SPLIT_RULE");
 
+    if (split_rule && std::string(split_rule) == "median") {
+        return OptionsType()
+            .bucket_size(bucket_size)
+            .max_depth(static_cast<std::size_t>(std::log2(std::max<std::size_t>(2, n_samples))) * 4)
+            .axis_selection_policy(datastruct::kdtree::policy::HighestVarianceBuild<IndicesIterator, SamplesIterator>{})
+            .splitting_rule_policy(
+                datastruct::kdtree::policy::QuickselectMedianRange<IndicesIterator, SamplesIterator>{});
+    }
     return OptionsType()
         .bucket_size(bucket_size)
-        .max_depth(static_cast<std::size_t>(std::log2(std::max<std::size_t>(2, n_samples))) * 4)
-        .axis_selection_policy(AxisSelectionPolicyType{})
-        .splitting_rule_policy(SplittingRulePolicyType{});
+        .max_depth(64)
+        .axis_selection_policy(datastruct::kdtree::policy::MaximumSpreadBuild<IndicesIterator, SamplesIterator>{})
+        .splitting_rule_policy(datastruct::kdtree::policy::MidpointRange<IndicesIterator, SamplesIterator>{});
 }
 
 inline auto make_indexer(std::vector<std::size_t>& indices,
