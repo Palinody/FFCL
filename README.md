@@ -163,7 +163,9 @@ include/ffcl/
 ├── kmeans/            KMeans.hpp, Lloyd.hpp, Hamerly.hpp, KMeansPlusPlus.hpp, KMeansUtils.hpp
 └── kmedoids/          KMedoids.hpp, FasterPAM.hpp, FasterMSC.hpp, PAMBuild.hpp, PAMUtils.hpp
 include/rapidjson/     vendored JSON parser (KDTree / cluster-tree serialization)
-benchmark/             benchmark sources, scripts and results (see benchmark/README.md)
+benchmark/             FFCL benchmark sources and scripts (see benchmark/README.md)
+benchmark_references/  reference libraries, adapters and comparison tables
+                       (see benchmark_references/README.md)
 test/                  gtest sources + fixtures (MODE=gtest)
 ```
 
