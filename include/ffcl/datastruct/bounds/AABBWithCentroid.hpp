@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ffcl/datastruct/bounds/BoxDistances.hpp"
 #include "ffcl/datastruct/bounds/StaticBoundWithCentroid.hpp"
 #include "ffcl/datastruct/bounds/segment/StaticSegment.hpp"
 #include "ffcl/datastruct/vector/FeaturesVector.hpp"
@@ -116,13 +117,7 @@ constexpr AABBWithCentroid<Segment, NFeatures>::AABBWithCentroid(CentroidType&& 
 
 template <typename Segment, std::size_t NFeatures>
 constexpr auto AABBWithCentroid<Segment, NFeatures>::diameter_impl() const {
-    ValueType diameter = 0;
-
-    for (const auto& segment : segments_) {
-        const auto segment_length = segment.upper_bound() - segment.lower_bound();
-        diameter += segment_length * segment_length;
-    }
-    return std::sqrt(diameter);
+    return box_diameter(*this);
 }
 
 template <typename Segment, std::size_t NFeatures>
@@ -191,16 +186,7 @@ constexpr bool AABBWithCentroid<Segment, NFeatures>::is_within_squared_bounds_im
 
 template <typename Segment, std::size_t NFeatures>
 constexpr auto AABBWithCentroid<Segment, NFeatures>::centroid_to_furthest_bound_distance_impl() const {
-    auto furthest_distance = 0;
-
-    for (const auto& segment : segments_) {
-        const auto candidate_furthest_distance = segment.centroid_to_bound_distance();
-
-        if (candidate_furthest_distance > furthest_distance) {
-            furthest_distance = candidate_furthest_distance;
-        }
-    }
-    return furthest_distance;
+    return box_centroid_to_furthest_bound_distance(*this);
 }
 
 template <typename Segment, std::size_t NFeatures>

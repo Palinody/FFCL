@@ -1,6 +1,9 @@
 #pragma once
 
 #include "ffcl/common/Utils.hpp"
+#include "ffcl/common/math/statistics/Statistics.hpp"
+#include "ffcl/common/Parallel.hpp"
+#include "ffcl/common/algorithms/NthNearest.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 
 #include <algorithm>
@@ -74,6 +77,32 @@ auto nearest_centroid(const SamplesIterator&   sample_first,
         }
     }
     return {min_index, loss_from_comparison(min_comparison)};
+}
+
+// Move every centroid to the mean of the samples assigned to it. An empty cluster keeps its centroid
+// where it was: its position sum is the empty sum, and moving it to the origin would be a jump the
+// assignment never asked for.
+template <typename DataType>
+void update_centroids_from_sums(const std::vector<std::size_t>& cluster_sizes,
+                                const std::vector<DataType>&    cluster_position_sums,
+                                std::size_t                     n_features,
+                                std::vector<DataType>&          centroids) {
+    const std::size_t n_centroids = cluster_sizes.size();
+
+    for (std::size_t centroid_index = 0; centroid_index < n_centroids; ++centroid_index) {
+        if (cluster_sizes[centroid_index] == 0) {
+            continue;
+        }
+        const auto feature_index_start = centroid_index * n_features;
+        const auto feature_index_end   = feature_index_start + n_features;
+
+        std::transform(cluster_position_sums.begin() + static_cast<std::ptrdiff_t>(feature_index_start),
+                       cluster_position_sums.begin() + static_cast<std::ptrdiff_t>(feature_index_end),
+                       centroids.begin() + static_cast<std::ptrdiff_t>(feature_index_start),
+                       [cluster_size = cluster_sizes[centroid_index]](const auto& sum) {
+                           return sum / static_cast<DataType>(cluster_size);
+                       });
+    }
 }
 
 // Per-cluster accumulators cut into a fixed number of sample chunks.
@@ -326,36 +355,25 @@ std::vector<typename std::iterator_traits<SamplesIterator>::value_type> samples_
     const std::size_t n_samples   = ffcl::common::get_n_samples(samples_range_first, samples_range_last, n_features);
     const std::size_t n_centroids = centroids.size() / n_features;
 
-    // the vector that will contain the distances from each sample to the nearest centroid
     auto second_nearest_centroid_distances = std::vector<DataType>(n_samples);
 
-    // iterate over all the samples
-#if defined(_OPENMP) && THREADS_ENABLED == true
-#pragma omp parallel for schedule(static) if (n_samples >= kMinParallelSamples)
-#endif
-    for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
-        auto first_min_distance  = std::numeric_limits<DataType>::max();
-        auto second_min_distance = std::numeric_limits<DataType>::max();
-        // iterate over the centroids indices
-        for (std::size_t centroid_index = 0; centroid_index < n_centroids; ++centroid_index) {
-            const auto second_nearest_candidate = ffcl::common::math::heuristics::auto_distance(
-                samples_range_first + sample_index * n_features,
-                samples_range_first + sample_index * n_features + n_features,
-                centroids.begin() + centroid_index * n_features,
-                centroids.begin() + centroid_index * n_features + n_features);
+    ffcl::common::parallel_for_indices(n_samples, kMinParallelSamples, [&](const std::size_t sample_index) {
+        const auto sample_first = samples_range_first + static_cast<std::ptrdiff_t>(sample_index * n_features);
 
-            if (second_nearest_candidate < first_min_distance) {
-                second_min_distance = first_min_distance;
-                first_min_distance  = second_nearest_candidate;
-
-            } else if (second_nearest_candidate < second_min_distance &&
-                       ffcl::common::inequality(second_nearest_candidate, first_min_distance)) {
-                second_min_distance = second_nearest_candidate;
-            }
-        }
-        // assign the current sample with its nth nearest centroid distance
-        second_nearest_centroid_distances[sample_index] = second_min_distance;
-    }
+        second_nearest_centroid_distances[sample_index] =
+            ffcl::common::algorithms::nth_nearest_reference<2>(
+                n_centroids,
+                [&](std::size_t centroid_index) {
+                    const auto centroid_first =
+                        centroids.begin() + static_cast<std::ptrdiff_t>(centroid_index * n_features);
+                    return ffcl::common::math::heuristics::auto_distance(
+                        sample_first,
+                        sample_first + static_cast<std::ptrdiff_t>(n_features),
+                        centroid_first,
+                        centroid_first + static_cast<std::ptrdiff_t>(n_features));
+                })
+                .distance;
+    });
     return second_nearest_centroid_distances;
 }
 
@@ -366,15 +384,8 @@ std::vector<std::size_t> compute_cluster_sizes(const IndicesIterator& samples_to
     static_assert(std::is_integral_v<typename std::iterator_traits<IndicesIterator>::value_type>,
                   "Input elements type should be integral.");
 
-    // the number of samples associated to each centroids
-    auto cluster_sizes = std::vector<std::size_t>(n_centroids);
-
-    for (auto centroid_index_iter = samples_to_nearest_centroid_indices_first;
-         ffcl::common::inequality(centroid_index_iter, samples_to_nearest_centroid_indices_last);
-         ++centroid_index_iter) {
-        ++cluster_sizes[*centroid_index_iter];
-    }
-    return cluster_sizes;
+    return ffcl::common::math::statistics::label_histogram(
+        samples_to_nearest_centroid_indices_first, samples_to_nearest_centroid_indices_last, n_centroids);
 }
 
 template <typename SamplesIterator, typename IndicesIterator>

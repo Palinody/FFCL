@@ -115,24 +115,25 @@ inline constexpr bool is_constructible_with_v = does_signature_match_with<Class,
 
 // ---
 
-// Attempt to select a constructible type from a list, or void if none match.
-template <typename... Classes>
-struct select_constructible_type;
+// Pick the first type of a list that satisfies `Test` for the given arguments, or void when none does.
+// The three uses are the three constructibility traits, so the recursion is written once.
+template <template <typename...> class Test, typename... Classes>
+struct select_type_satisfying;
 
-template <typename FirstClass, typename... OtherClasses>
-struct select_constructible_type<FirstClass, OtherClasses...> {
+template <template <typename...> class Test, typename FirstClass, typename... OtherClasses>
+struct select_type_satisfying<Test, FirstClass, OtherClasses...> {
     template <typename... Args>
     struct from_signature {
-        using type = typename std::conditional_t<
-            std::is_constructible_v<FirstClass, Args...>,
+        using type = std::conditional_t<
+            Test<FirstClass, Args...>::value,
             FirstClass,
-            typename select_constructible_type<OtherClasses...>::template from_signature<Args...>::type>;
+            typename select_type_satisfying<Test, OtherClasses...>::template from_signature<Args...>::type>;
     };
 };
 
 // Specialization for when there are no classes left to check. Fallback to void.
-template <>
-struct select_constructible_type<> {
+template <template <typename...> class Test>
+struct select_type_satisfying<Test> {
     template <typename... Args>
     struct from_signature {
         using type = void;
@@ -140,50 +141,13 @@ struct select_constructible_type<> {
 };
 
 template <typename... Classes>
-struct select_trivially_constructible_type;
-
-template <typename FirstClass, typename... OtherClasses>
-struct select_trivially_constructible_type<FirstClass, OtherClasses...> {
-    template <typename... Args>
-    struct from_signature {
-        using type = typename std::conditional_t<
-            std::is_trivially_constructible_v<FirstClass, Args...>,
-            FirstClass,
-            typename select_trivially_constructible_type<OtherClasses...>::template from_signature<Args...>::type>;
-    };
-};
-
-// Specialization for when there are no classes left to check. Fallback to void.
-template <>
-struct select_trivially_constructible_type<> {
-    template <typename... Args>
-    struct from_signature {
-        using type = void;
-    };
-};
+using select_constructible_type = select_type_satisfying<std::is_constructible, Classes...>;
 
 template <typename... Classes>
-struct select_nothrow_constructible_type;
+using select_trivially_constructible_type = select_type_satisfying<std::is_trivially_constructible, Classes...>;
 
-template <typename FirstClass, typename... OtherClasses>
-struct select_nothrow_constructible_type<FirstClass, OtherClasses...> {
-    template <typename... Args>
-    struct from_signature {
-        using type = typename std::conditional_t<
-            std::is_nothrow_constructible_v<FirstClass, Args...>,
-            FirstClass,
-            typename select_nothrow_constructible_type<OtherClasses...>::template from_signature<Args...>::type>;
-    };
-};
-
-// Specialization for when there are no classes left to check. Fallback to void.
-template <>
-struct select_nothrow_constructible_type<> {
-    template <typename... Args>
-    struct from_signature {
-        using type = void;
-    };
-};
+template <typename... Classes>
+using select_nothrow_constructible_type = select_type_satisfying<std::is_nothrow_constructible, Classes...>;
 
 // BEGIN: is_raw_or_smart_ptr
 // Helper template to check if a type is a smart pointer (std::unique_ptr, std::shared_ptr, std::weak_ptr)
@@ -229,6 +193,22 @@ struct is_iterator<
 
 template <typename T>
 inline constexpr bool is_iterator_v = is_iterator<T>::value;
+
+// A random access iterator supports `it + n`, which the flat sample array is read with.
+template <typename T, typename = void>
+struct is_random_access_iterator {
+    static constexpr bool value = false;
+};
+
+template <typename T>
+struct is_random_access_iterator<T, std::enable_if_t<is_iterator_v<T>>> {
+    static constexpr bool value =
+        std::is_base_of_v<std::random_access_iterator_tag,
+                          typename std::iterator_traits<T>::iterator_category>;
+};
+
+template <typename T>
+inline constexpr bool is_random_access_iterator_v = is_random_access_iterator<T>::value;
 
 // Example usage
 /*

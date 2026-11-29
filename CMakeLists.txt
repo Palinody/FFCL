@@ -126,6 +126,7 @@ set(HEADER_FILES
     include/ffcl/datastruct/tree/single_linkage_cluster_tree/SingleLinkageClusterTree.hpp
     include/ffcl/datastruct/tree/single_linkage_cluster_tree/SingleLinkageClusterNode.hpp
     include/ffcl/datastruct/tree/condensed_cluster_tree/CondensedClusterTree.hpp
+    include/ffcl/datastruct/tree/LeafVisitor.hpp
     include/ffcl/datastruct/tree/condensed_cluster_tree/CondensedClusterNode.hpp
 
     include/ffcl/datastruct/graph/spanning_tree/BoruvkasAlgorithm.hpp
@@ -141,6 +142,7 @@ set(HEADER_FILES
     include/ffcl/datastruct/bounds/UnboundedBall.hpp
     include/ffcl/datastruct/bounds/StaticBound.hpp
     include/ffcl/datastruct/bounds/StaticBoundWithCentroid.hpp
+    include/ffcl/datastruct/bounds/BoxDistances.hpp
     include/ffcl/datastruct/bounds/distances/MinDistance.hpp
     include/ffcl/datastruct/bounds/segment/LowerBoundAndUpperBound.hpp
     include/ffcl/datastruct/bounds/segment/LowerBoundAndLength.hpp
@@ -155,10 +157,18 @@ set(HEADER_FILES
     include/ffcl/datastruct/UnionFind.hpp
     include/ffcl/datastruct/ConcurrentUnionFind.hpp
     include/ffcl/datastruct/Interval.hpp
+    include/ffcl/datastruct/grid/SparseGrid.hpp
+    include/ffcl/datastruct/grid/CellStencil.hpp
+    include/ffcl/datastruct/grid/CellAdjacency.hpp
 
     include/ffcl/common/Utils.hpp
+    include/ffcl/common/Parallel.hpp
+    include/ffcl/common/IteratorRange.hpp
+    include/ffcl/common/Json.hpp
     include/ffcl/common/Timer.hpp
     include/ffcl/common/algorithms/Sorting.hpp
+    include/ffcl/common/algorithms/NthNearest.hpp
+    include/ffcl/common/algorithms/RestartDriver.hpp
     include/ffcl/common/math/statistics/Statistics.hpp
     include/ffcl/common/math/heuristics/Distances.hpp
     include/ffcl/common/math/heuristics/SilhouetteMethod.hpp
@@ -207,7 +217,9 @@ if(MODE STREQUAL "gtest")
     # test/src mirrors include/ffcl so a header and its test are always in the same relative place.
     set(FFCL_TEST_SOURCES
         test/src/common/UtilsTest.cpp
+        test/src/common/IteratorRangeTest.cpp
         test/src/common/algorithms/SortingTest.cpp
+        test/src/common/algorithms/NthNearestTest.cpp
         test/src/common/math/linear_algebra/TransposeTest.cpp
         test/src/common/math/linear_algebra/TranslationTest.cpp
         test/src/common/math/random/DistributionsTest.cpp
@@ -225,6 +237,9 @@ if(MODE STREQUAL "gtest")
         test/src/datastruct/vector/FeaturesMaskTest.cpp
         test/src/datastruct/matrix/PairwiseDistanceMatrixTest.cpp
         test/src/datastruct/bounds/distance/BoundsDistanceTest.cpp
+        test/src/datastruct/grid/SparseGridTest.cpp
+        test/src/datastruct/grid/CellStencilTest.cpp
+        test/src/datastruct/grid/CellAdjacencyTest.cpp
 
         test/src/datastruct/tree/kdtree/KDTreeTest.cpp
         test/src/datastruct/tree/kdtree/KDTreeAlgorithmsTest.cpp
@@ -258,16 +273,16 @@ if(MODE STREQUAL "gtest")
     endforeach()
 
     set_tests_properties(
-        SortingTest DistributionsTest SamplingTest VosesAliasMethodTest
+        SortingTest NthNearestTest DistributionsTest SamplingTest VosesAliasMethodTest
         PROPERTIES LABELS "utilities"
     )
     set_tests_properties(
-        UtilsTest StatisticsTest DistancesTest SilhouetteMethodTest TransposeTest TranslationTest
+        UtilsTest IteratorRangeTest StatisticsTest DistancesTest SilhouetteMethodTest TransposeTest TranslationTest
         PROPERTIES LABELS "utilities"
     )
     set_tests_properties(
         UnionFindTest ConcurrentUnionFindTest IntervalTest FeaturesVectorTest SmallVectorTest FeaturesMaskTest
-        PairwiseDistanceMatrixTest BoundsDistanceTest
+        PairwiseDistanceMatrixTest BoundsDistanceTest SparseGridTest CellStencilTest CellAdjacencyTest
         PROPERTIES LABELS "datastruct"
     )
     set_tests_properties(

@@ -71,7 +71,7 @@ class Hamerly {
 
     void update_centroids_velocities(const std::vector<DataType>& previous_centroids);
 
-    auto update_bounds();
+    void update_bounds();
 
     void apply_cluster_deltas();
 
@@ -87,25 +87,27 @@ Hamerly<SamplesIterator>::Hamerly(const DatasetDescriptorType& dataset_descripto
   : dataset_descriptor_{dataset_descriptor}
   , centroids_{centroids}
   , buffers_ptr_{std::make_unique<Buffers>(dataset_descriptor, centroids_)}
-  , loss_{} {
-    // compute initial loss
-    loss_ = std::reduce(buffers_ptr_->samples_to_nearest_centroid_distances_.begin(),
-                        buffers_ptr_->samples_to_nearest_centroid_distances_.end(),
-                        static_cast<DataType>(0),
-                        std::plus<>());
-}
+  , loss_{} {}
 
 template <typename SamplesIterator>
 Hamerly<SamplesIterator>::Hamerly(const DatasetDescriptorType& dataset_descriptor,
                                   const std::vector<DataType>& centroids,
                                   const DataType&              loss)
   : Hamerly<SamplesIterator>::Hamerly(dataset_descriptor, centroids) {
-    loss_ = loss;
+    // kept for the callers that pass a loss along; `total_deviation` computes the exact one
+    common::ignore_parameters(loss);
 }
 
 template <typename SamplesIterator>
 auto Hamerly<SamplesIterator>::total_deviation() const {
-    return loss_;
+    // The per-sample values are bounds, not distances: the upper bound is moved by the centroid velocity
+    // without ever being recomputed, so a loss accumulated from them drifts away from the true one and the
+    // restart driver would compare candidates on different quantities. Sum the exact nearest-centroid
+    // distances instead. The driver asks once per restart, so this is one pass over the samples per fit.
+    return std::reduce(buffers_ptr_->samples_to_nearest_centroid_distances_.begin(),
+                       buffers_ptr_->samples_to_nearest_centroid_distances_.end(),
+                       DataType{},
+                       std::plus<>());
 }
 
 template <typename SamplesIterator>
@@ -122,8 +124,8 @@ auto Hamerly<SamplesIterator>::step() {
     // upate the centroids velocities based on the previous centroids and the updated centroids
     update_centroids_velocities(previous_centroids);
 
-    // recompute the loss w.r.t. the updated buffers
-    loss_ = update_bounds();
+    // tighten the bounds against the updated centroids
+    update_bounds();
 
     return centroids_;
 }
@@ -250,32 +252,17 @@ void Hamerly<SamplesIterator>::apply_cluster_deltas() {
                 deltas.position_sums()[centroid_index * n_features + feature_index];
         }
     }
+    // the loss is computed exactly by `total_deviation`, so the incremental value is only a running
+    // estimate now
     loss_ += deltas.loss();
 }
 
 template <typename SamplesIterator>
 void Hamerly<SamplesIterator>::update_centroids() {
-    const std::size_t n_features  = std::get<2>(dataset_descriptor_);
-    const std::size_t n_centroids = common::get_n_samples(centroids_.begin(), centroids_.end(), n_features);
-
-    const auto& cluster_sizes         = buffers_ptr_->cluster_sizes_;
-    const auto& cluster_position_sums = buffers_ptr_->cluster_position_sums_;
-
-    // Update the centroids using the assigned samples
-    for (std::size_t centroid_index = 0; centroid_index < n_centroids; ++centroid_index) {
-        const auto feature_index_start = centroid_index * n_features;
-        const auto feature_index_end   = feature_index_start + n_features;
-
-        if (cluster_sizes[centroid_index]) {
-            // Compute the new centroid position for the centroid that has more than 1 associated sample
-            std::transform(cluster_position_sums.begin() + feature_index_start,
-                           cluster_position_sums.begin() + feature_index_end,
-                           centroids_.begin() + feature_index_start,
-                           [cluster_size = cluster_sizes[centroid_index]](const auto& sum) {
-                               return sum / static_cast<DataType>(cluster_size);
-                           });
-        }
-    }
+    kmeans::utils::update_centroids_from_sums(buffers_ptr_->cluster_sizes_,
+                                              buffers_ptr_->cluster_position_sums_,
+                                              std::get<2>(dataset_descriptor_),
+                                              centroids_);
 }
 
 template <typename SamplesIterator>
@@ -296,7 +283,7 @@ void Hamerly<SamplesIterator>::update_centroids_velocities(const std::vector<Dat
 }
 
 template <typename SamplesIterator>
-auto Hamerly<SamplesIterator>::update_bounds() {
+void Hamerly<SamplesIterator>::update_bounds() {
     const auto [furthest_moving_centroid_index, furthest_moving_centroid_distance] =
         common::math::statistics::get_max_index_value_pair(buffers_ptr_->centroid_velocities_.begin(),
                                                            buffers_ptr_->centroid_velocities_.end());
@@ -334,8 +321,6 @@ auto Hamerly<SamplesIterator>::update_bounds() {
         kmeans::utils::nearest_neighbor_distances(centroids_.begin(),
                                                   centroids_.end(),
                                                   std::get<2>(dataset_descriptor_));
-
-    return loss_;
 }
 
 template <typename SamplesIterator>

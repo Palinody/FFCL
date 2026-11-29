@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ffcl/common/Utils.hpp"
+#include "ffcl/datastruct/tree/LeafVisitor.hpp"
 #include "ffcl/datastruct/tree/condensed_cluster_tree/CondensedClusterNode.hpp"
 #include "ffcl/datastruct/tree/kdtree/KDTree.hpp"
 #include "ffcl/datastruct/tree/single_linkage_cluster_tree/SingleLinkageClusterTree.hpp"
@@ -246,19 +247,14 @@ void CondensedClusterTree<IndexType, ValueType>::preorder_traversal_single_linka
     const ClusterIndexType&            cluster_label,
     const SingleLinkageClusterNodePtr& single_linkage_cluster_node,
     std::vector<ClusterIndexType>&     flat_cluster) const {
-    // continue to traverse the tree if the current node is not leaf
-    // a single linkage cluster node is guaranteed to have a left and a right child if its not leaf
-    if (!single_linkage_cluster_node->is_leaf()) {
-        preorder_traversal_single_linkage_clustering(cluster_label, single_linkage_cluster_node->left_, flat_cluster);
-        preorder_traversal_single_linkage_clustering(cluster_label, single_linkage_cluster_node->right_, flat_cluster);
+    // the label is fixed here, so the walk only has to carry it down to the leaves
+    const auto label_of = [](const SingleLinkageClusterNodePtr&, ClusterIndexType label) { return label; };
+    const auto on_leaf  = [&flat_cluster](const SingleLinkageClusterNodePtr& leaf, ClusterIndexType label) {
+        // a leaf is its own sample at level zero
+        flat_cluster[leaf->representative_] = label;
+    };
 
-    } else {
-        // assert that single_linkage_cluster_node is indeed a leaf  by checking if its level in the tree is zero
-        assert(common::equality(single_linkage_cluster_node->level_, 0));
-
-        // assign the cluster label to the sample index (which is its own node at level 0)
-        flat_cluster[single_linkage_cluster_node->representative_] = cluster_label;
-    }
+    visit_leaves_with_label(single_linkage_cluster_node, cluster_label, label_of, on_leaf);
 }
 
 template <typename IndexType, typename ValueType>

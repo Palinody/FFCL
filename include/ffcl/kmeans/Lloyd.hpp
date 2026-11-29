@@ -125,32 +125,10 @@ void Lloyd<SamplesIterator>::assign() {
 
 template <typename SamplesIterator>
 void Lloyd<SamplesIterator>::update_centroids() {
-    const auto        n_features  = std::get<2>(dataset_descriptor_);
-    const std::size_t n_centroids = centroids_.size() / n_features;
-
-    auto& cluster_sizes         = buffers_ptr_->cluster_sizes_;
-    auto& cluster_position_sums = buffers_ptr_->cluster_position_sums_;
-
-    // Update the centroids using the assigned samples
-    for (std::size_t centroid_index = 0; centroid_index < n_centroids; ++centroid_index) {
-        const auto feature_index_start = centroid_index * n_features;
-        const auto feature_index_end   = feature_index_start + n_features;
-
-        if (cluster_sizes[centroid_index] == 0) {
-            // For centroids with only 1 associated sample, the new position is the same as the previous one
-            std::copy(cluster_position_sums.begin() + feature_index_start,
-                      cluster_position_sums.begin() + feature_index_end,
-                      centroids_.begin() + feature_index_start);
-        } else {
-            // Compute the new centroid position for the centroid that has more than 1 associated sample
-            std::transform(cluster_position_sums.begin() + feature_index_start,
-                           cluster_position_sums.begin() + feature_index_end,
-                           centroids_.begin() + feature_index_start,
-                           [cluster_size = cluster_sizes[centroid_index]](const auto& sum) {
-                               return sum / static_cast<DataType>(cluster_size);
-                           });
-        }
-    }
+    kmeans::utils::update_centroids_from_sums(buffers_ptr_->cluster_sizes_,
+                                              buffers_ptr_->cluster_position_sums_,
+                                              std::get<2>(dataset_descriptor_),
+                                              centroids_);
 }
 
 template <typename SamplesIterator>

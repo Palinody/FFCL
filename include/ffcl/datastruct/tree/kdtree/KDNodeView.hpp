@@ -1,10 +1,12 @@
 #pragma once
 
+#include "ffcl/common/IteratorRange.hpp"
 #include "ffcl/common/Utils.hpp"
 
 #include "ffcl/search/buffer/StaticBuffer.hpp"
 
 #include "ffcl/datastruct/bounds/AABBSegmentsView.hpp"
+#include "ffcl/datastruct/bounds/BoxDistances.hpp"
 #include "ffcl/datastruct/bounds/segment/StaticSegment.hpp"
 
 #include <algorithm>
@@ -42,9 +44,11 @@ struct KDNodeView {
     using NodePtr   = NodeType*;
     using BoundType = bounds::AABBSegmentsView<SegmentType>;
 
-    using IteratorPairType = std::pair<IndicesIterator, IndicesIterator>;
+    using IndicesRangeType = common::IteratorRange<IndicesIterator>;
+    // kept for the callers that still spell the type out
+    using IteratorPairType = IndicesRangeType;
 
-    KDNodeView(const IteratorPairType& indices_range,
+    KDNodeView(const IndicesRangeType& indices_range,
                std::ptrdiff_t          cut_axis_feature_index,
                const DataType&         cut_value,
                const BoundType&        bound);
@@ -108,7 +112,7 @@ struct KDNodeView {
     // A pair of iterators representing a window in the index array, referring to samples in the dataset.
     // This window is the set of samples *owned* by the node: the whole bucket for a leaf, and empty for an
     // internal node (its pivot sample also lives in a leaf, see `pivot_index_`).
-    IteratorPairType indices_range_;
+    IndicesRangeType indices_range_;
     // Sample index of the pivot of an internal node. It is kept for serialisation only: the queries are
     // routed against `cut_value_`.
     std::size_t pivot_index_;
@@ -141,7 +145,7 @@ struct KDNodeView {
 };
 
 template <typename IndicesIterator, typename Segment>
-KDNodeView<IndicesIterator, Segment>::KDNodeView(const IteratorPairType& indices_range,
+KDNodeView<IndicesIterator, Segment>::KDNodeView(const IndicesRangeType& indices_range,
                                                  std::ptrdiff_t          cut_axis_feature_index,
                                                  const DataType&         cut_value,
                                                  const BoundType&        bound)
@@ -155,12 +159,12 @@ KDNodeView<IndicesIterator, Segment>::KDNodeView(const IteratorPairType& indices
 
 template <typename IndicesIterator, typename Segment>
 constexpr auto KDNodeView<IndicesIterator, Segment>::begin() const {
-    return indices_range_.first;
+    return indices_range_.first();
 }
 
 template <typename IndicesIterator, typename Segment>
 constexpr auto KDNodeView<IndicesIterator, Segment>::end() const {
-    return indices_range_.second;
+    return indices_range_.last();
 }
 
 template <typename IndicesIterator, typename Segment>
@@ -175,7 +179,7 @@ bool KDNodeView<IndicesIterator, Segment>::is_empty() const {
 
 template <typename IndicesIterator, typename Segment>
 std::size_t KDNodeView<IndicesIterator, Segment>::n_samples() const {
-    return std::distance(indices_range_.first, indices_range_.second);
+    return indices_range_.size();
 }
 
 template <typename IndicesIterator, typename Segment>
@@ -260,28 +264,12 @@ template <typename QueryBuffer>
 bool KDNodeView<IndicesIterator, Segment>::reaches_bound(const KDNodeView& node, const QueryBuffer& query_buffer) {
     const auto bound_of_query = query_buffer.bound().centroid_to_furthest_bound_distance();
 
-    const auto query_features_first = query_buffer.centroid_begin();
+    // The squared gap from the query's centroid to the node's box, the same primitive the Boruvka pass
+    // prunes with.
+    const auto squared_gap = datastruct::bounds::box_squared_min_distance(query_buffer.centroid_begin(),
+                                                                          query_buffer.centroid_end(),
+                                                                          node.bound_);
 
-    const auto n_features = node.bound_.n_features();
-
-    auto squared_gap = DataType{0};
-
-    for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
-        const auto& segment = node.bound_.segment_at(feature_index);
-
-        const auto query_value = query_features_first[feature_index];
-
-        const auto lower_bound = segment.lower_bound();
-        const auto upper_bound = segment.upper_bound();
-
-        // a query outside the segment is at least the length of the gap away from every sample the
-        // box can hold, a query inside it is within no distance at all
-        const auto gap = query_value < lower_bound
-                             ? lower_bound - query_value
-                             : (upper_bound < query_value ? query_value - upper_bound : DataType{0});
-
-        squared_gap += gap * gap;
-    }
     return squared_gap <= bound_of_query * bound_of_query;
 }
 
@@ -310,7 +298,8 @@ void KDNodeView<IndicesIterator, Segment>::serialize(rapidjson::Writer<rapidjson
                                                      std::size_t                     reference_n_features) const {
     static_assert(common::is_iterator<ReferenceSamplesIterator>::value, "ReferenceSamplesIterator is not an iterator");
 
-    const auto [indices_range_first, indices_range_last] = indices_range_;
+    const auto indices_range_first = indices_range_.first();
+    const auto indices_range_last  = indices_range_.last();
 
     common::ignore_parameters(reference_samples_range_last);
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ffcl/common/Parallel.hpp"
 #include "ffcl/common/Timer.hpp"
 #include "ffcl/common/Utils.hpp"
 
@@ -166,12 +167,11 @@ void BoruvkasAlgorithm<Indexer>::step_sequential(const search::Searcher<Indexer>
     // Query the samples in tree order rather than in index order. The leaves are contiguous in the index
     // array, so consecutive queries walk the same nodes and the tree stays warm; the results are stored by
     // component, so nothing depends on the order.
-    const auto index_range_first = datastruct::mst::leftmost_sample_iterator(searcher);
-    const auto index_range_last  = datastruct::mst::rightmost_sample_iterator(searcher);
-    const auto n_queries         = static_cast<std::size_t>(std::distance(index_range_first, index_range_last));
+    const auto index_range = searcher.indexer().samples_in_tree_order();
+    const auto n_queries   = index_range.size();
 
     for (std::size_t query_position = 0; query_position < n_queries; ++query_position) {
-        const auto query_index              = static_cast<IndexType>(index_range_first[query_position]);
+        const auto query_index              = static_cast<IndexType>(index_range[query_position]);
         const auto component_representative = mst_builder.find(query_index);
 
         // initialize a nearest neighbor buffer to compare the query_index with sample indices that don't belong to
@@ -329,7 +329,7 @@ void BoruvkasAlgorithm<Indexer>::step_dual_tree_parallel(const search::Searcher<
 
 #pragma omp parallel
     {
-        const auto thread_index = static_cast<std::size_t>(omp_get_thread_num());
+        const auto thread_index = common::thread_index();
 
         // the buffers were sized by `omp_get_max_threads()`, which bounds any team size
         assert(thread_index < edge_buffers.size());
@@ -367,7 +367,7 @@ auto BoruvkasAlgorithm<Indexer>::make_tree_2(ForwardedIndexer&& indexer) const {
 
 #if defined(_OPENMP) && THREADS_ENABLED == true
     if (options_.parallel_execution_) {
-        const auto n_threads = static_cast<std::size_t>(std::max(1, omp_get_max_threads()));
+        const auto n_threads = common::thread_count();
 
         // The buffers live for the whole MST and are only reset at each step, so the per-node core
         // distance minima they cache are computed once. They hold references to the query indexer and to

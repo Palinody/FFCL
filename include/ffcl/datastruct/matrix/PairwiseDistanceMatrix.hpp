@@ -45,14 +45,6 @@ class PairwiseDistanceMatrix {
     }
 
   private:
-    auto compute_pairwise_distances_sequential(const SamplesIterator& samples_range_first,
-                                               const SamplesIterator& samples_range_last,
-                                               std::size_t            n_features);
-
-    auto compute_pairwise_distances_parallel(const SamplesIterator& samples_range_first,
-                                             const SamplesIterator& samples_range_last,
-                                             std::size_t            n_features);
-
     auto compute_pairwise_distances(const SamplesIterator& samples_range_first,
                                     const SamplesIterator& samples_range_last,
                                     std::size_t            n_features);
@@ -93,14 +85,15 @@ auto PairwiseDistanceMatrix<SamplesIterator>::operator()(std::size_t row_index, 
 }
 
 template <typename SamplesIterator>
-auto PairwiseDistanceMatrix<SamplesIterator>::compute_pairwise_distances_parallel(
-    const SamplesIterator& samples_range_first,
-    const SamplesIterator& samples_range_last,
-    std::size_t            n_features) {
+auto PairwiseDistanceMatrix<SamplesIterator>::compute_pairwise_distances(const SamplesIterator& samples_range_first,
+                                                                         const SamplesIterator& samples_range_last,
+                                                                         std::size_t            n_features) {
     const std::size_t n_samples = common::get_n_samples(samples_range_first, samples_range_last, n_features);
 
     auto low_triangle_distance_matrix = std::vector<ValueType>(n_samples * (n_samples - 1) / 2);
 
+    // One loop for both builds: the parallel clause is compiled in only when the library has threads, and
+    // every row writes its own slice of the flat triangle, so no accumulation order changes.
 #if defined(_OPENMP) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(dynamic, 1)
 #endif
@@ -116,40 +109,6 @@ auto PairwiseDistanceMatrix<SamplesIterator>::compute_pairwise_distances_paralle
         }
     }
     return low_triangle_distance_matrix;
-}
-
-template <typename SamplesIterator>
-auto PairwiseDistanceMatrix<SamplesIterator>::compute_pairwise_distances_sequential(
-    const SamplesIterator& samples_range_first,
-    const SamplesIterator& samples_range_last,
-    std::size_t            n_features) {
-    const std::size_t n_samples = common::get_n_samples(samples_range_first, samples_range_last, n_features);
-
-    auto low_triangle_distance_matrix = std::vector<ValueType>(n_samples * (n_samples - 1) / 2);
-
-    for (std::size_t row_index = 1; row_index < n_samples; ++row_index) {
-        const std::size_t flat_index = row_index * (row_index - 1) / 2;
-
-        for (std::size_t column_index = 0; column_index < row_index; ++column_index) {
-            low_triangle_distance_matrix[flat_index + column_index] =
-                common::math::heuristics::auto_distance(samples_range_first + row_index * n_features,
-                                                        samples_range_first + row_index * n_features + n_features,
-                                                        samples_range_first + column_index * n_features,
-                                                        samples_range_first + column_index * n_features + n_features);
-        }
-    }
-    return low_triangle_distance_matrix;
-}
-
-template <typename SamplesIterator>
-auto PairwiseDistanceMatrix<SamplesIterator>::compute_pairwise_distances(const SamplesIterator& samples_range_first,
-                                                                         const SamplesIterator& samples_range_last,
-                                                                         std::size_t            n_features) {
-#if defined(_OPENMP) && THREADS_ENABLED == true
-    return compute_pairwise_distances_parallel(samples_range_first, samples_range_last, n_features);
-#else
-    return compute_pairwise_distances_sequential(samples_range_first, samples_range_last, n_features);
-#endif
 }
 
 template <typename SamplesIterator>

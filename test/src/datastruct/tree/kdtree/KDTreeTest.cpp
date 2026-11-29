@@ -135,9 +135,6 @@ TEST(KDTreeTest, SerializeWritesAJsonObject) {
     std::filesystem::remove(filepath);
 }
 
-}  // namespace
-
-namespace {
 
 // A dataset with many duplicated coordinates: the boxes and the cut values have to stay exact when
 // several samples share the pivot's value.
@@ -160,7 +157,7 @@ auto subtree_box(const NodeType& node, const std::vector<float>& data, std::size
                                              {std::numeric_limits<float>::max(), std::numeric_limits<float>::lowest()});
 
     if (node.is_leaf()) {
-        for (auto index_it = node.indices_range_.first; index_it != node.indices_range_.second; ++index_it) {
+        for (auto index_it = node.indices_range_.first(); index_it != node.indices_range_.last(); ++index_it) {
             for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
                 const auto value          = data[*index_it * n_features + feature_index];
                 box[feature_index].first  = std::min(box[feature_index].first, value);
@@ -209,18 +206,48 @@ void expect_cut_values_match_their_pivot(const NodeType& node, const std::vector
     EXPECT_FLOAT_EQ(node.cut_value_, data[node.pivot_index_ * n_features + node.cut_axis_feature_index_])
         << "node " << node.node_id();
 
-    for (auto index_it = node.left_->indices_range_.first; index_it != node.left_->indices_range_.second; ++index_it) {
+    for (auto index_it = node.left_->indices_range_.first(); index_it != node.left_->indices_range_.last(); ++index_it) {
         // the pivot itself is the last sample of the left range, so the left side is below or equal
         EXPECT_LE(data[*index_it * n_features + node.cut_axis_feature_index_], node.cut_value_)
             << "the left child of node " << node.node_id() << " has to stay at or below the cut value";
     }
-    for (auto index_it = node.right_->indices_range_.first; index_it != node.right_->indices_range_.second;
+    for (auto index_it = node.right_->indices_range_.first(); index_it != node.right_->indices_range_.last();
          ++index_it) {
         EXPECT_GE(data[*index_it * n_features + node.cut_axis_feature_index_], node.cut_value_)
             << "the right child of node " << node.node_id() << " has to stay at or above the cut value";
     }
     expect_cut_values_match_their_pivot(*node.left_, data, n_features);
     expect_cut_values_match_their_pivot(*node.right_, data, n_features);
+}
+
+// The tree order is a permutation of the sample indices: every sample appears exactly once, and the span
+// is as long as the number of samples.
+TEST(KDTreeTest, SamplesInTreeOrderCoverEverySampleOnce) {
+    auto       data       = std::vector<float>{};
+    const auto n_features = std::size_t{2};
+    for (std::size_t i = 0; i < 200; ++i) {
+        data.push_back(static_cast<float>(i % 17) * 0.5F);
+        data.push_back(static_cast<float>(i / 17) * 0.5F);
+    }
+    const auto n_samples = data.size() / n_features;
+
+    auto indices = ffcl::fixtures::make_indices(n_samples);
+    auto indexer = ffcl::fixtures::make_kdtree(data, indices, n_features);
+
+    const auto range = indexer.samples_in_tree_order();
+
+    ASSERT_EQ(range.size(), n_samples);
+
+    auto seen = std::vector<int>(n_samples, 0);
+    for (const auto index : range) {
+        ASSERT_LT(index, n_samples);
+        ++seen[index];
+    }
+    EXPECT_EQ(std::count(seen.begin(), seen.end(), 1), static_cast<std::ptrdiff_t>(n_samples));
+
+    // the span is contiguous in the index array, which is what makes consecutive queries walk the same
+    // nodes
+    EXPECT_EQ(std::distance(range.begin(), range.end()), static_cast<std::ptrdiff_t>(n_samples));
 }
 
 }  // namespace

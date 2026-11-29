@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ffcl/common/IteratorRange.hpp"
+#include "ffcl/common/Json.hpp"
 #include "ffcl/common/Utils.hpp"
 
 #include "ffcl/datastruct/tree/kdtree/KDNodeView.hpp"
@@ -167,6 +169,11 @@ class KDTree {
 
     constexpr auto root() const;
 
+    // The sample indices in tree order: internal nodes own no samples, so the span runs from the
+    // leftmost leaf's first index to the rightmost leaf's last one. Empty when the leaves do not cover
+    // the samples in one contiguous block, which a caller has to treat as "no tree order available".
+    auto samples_in_tree_order() const -> common::IteratorRange<IndicesIteratorType>;
+
     constexpr auto operator[](std::size_t sample_index) const;
 
     constexpr auto features_range_first(std::size_t sample_index) const;
@@ -311,8 +318,8 @@ void KDTree<IndicesIterator, SamplesIterator>::tighten_bounds(NodePtr kdnode) {
         // The node's own segments are rewritten in place, so the box needs no storage of its own.
         for (std::size_t feature_index = 0; feature_index < n_features_; ++feature_index) {
             segments[feature_index] =
-                make_tight_segment<IndicesIteratorType, SamplesIteratorType, SegmentType>(kdnode->indices_range_.first,
-                                                                                          kdnode->indices_range_.second,
+                make_tight_segment<IndicesIteratorType, SamplesIteratorType, SegmentType>(kdnode->indices_range_.first(),
+                                                                                          kdnode->indices_range_.last(),
                                                                                           samples_range_first_,
                                                                                           samples_range_last_,
                                                                                           n_features_,
@@ -366,6 +373,34 @@ constexpr auto KDTree<IndicesIterator, SamplesIterator>::cbegin() const {
 template <typename IndicesIterator, typename SamplesIterator>
 constexpr auto KDTree<IndicesIterator, SamplesIterator>::cend() const {
     return samples_range_last_;
+}
+
+template <typename IndicesIterator, typename SamplesIterator>
+auto KDTree<IndicesIterator, SamplesIterator>::samples_in_tree_order() const
+    -> common::IteratorRange<IndicesIteratorType> {
+    if (!root_) {
+        return {};
+    }
+    auto leftmost = root_;
+    while (leftmost && !leftmost->is_leaf()) {
+        leftmost = leftmost->left_;
+    }
+    auto rightmost = root_;
+    while (rightmost && !rightmost->is_leaf()) {
+        rightmost = rightmost->right_;
+    }
+    if (!leftmost || !rightmost) {
+        return {};
+    }
+    const auto first = leftmost->indices_range_.first();
+    const auto last  = rightmost->indices_range_.last();
+
+    // The leaves partition the index range, so a contiguous span is exactly `n_samples_` long. Anything
+    // longer means the leaves are not one block and the callers must not rely on the order.
+    if (static_cast<std::size_t>(std::distance(first, last)) != n_samples_) {
+        return {};
+    }
+    return {first, last};
 }
 
 template <typename IndicesIterator, typename SamplesIterator>
@@ -464,7 +499,7 @@ typename KDTree<IndicesIterator, SamplesIterator>::NodePtr KDTree<IndicesIterato
         {
             const auto* node_segments = append_node_segments(bound);
 
-            kdnode = &nodes_->emplace_back(std::make_pair(indices_range_first, indices_range_first),
+            kdnode = &nodes_->emplace_back(common::IteratorRange<IndicesIterator>{indices_range_first, indices_range_first},
                                            static_cast<std::ptrdiff_t>(feature_cut_index),
                                            feature_cut_value,
                                            NodeBoundType{node_segments, n_features_});
@@ -502,7 +537,7 @@ typename KDTree<IndicesIterator, SamplesIterator>::NodePtr KDTree<IndicesIterato
     } else {
         const auto* node_segments = append_node_segments(bound);
 
-        kdnode = &nodes_->emplace_back(std::make_pair(indices_range_first, indices_range_last),
+        kdnode = &nodes_->emplace_back(common::IteratorRange<IndicesIterator>{indices_range_first, indices_range_last},
                                        std::ptrdiff_t{-1},
                                        DataType{},
                                        NodeBoundType{node_segments, n_features_});
@@ -542,14 +577,7 @@ void KDTree<IndicesIterator, SamplesIterator>::serialize(const fs::path& filepat
     static_assert(std::is_floating_point_v<DataType> || std::is_integral_v<DataType>,
                   "Unsupported type during kdtree serialization");
 
-    rapidjson::Document document;
-
-    rapidjson::StringBuffer buffer;
-
-    rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
-
-    writer.StartObject();
-    {
+    common::write_json_file(filepath, [&](auto& writer) {
         writer.String("n_samples");
         writer.Int64(n_samples_);
 
@@ -577,20 +605,7 @@ void KDTree<IndicesIterator, SamplesIterator>::serialize(const fs::path& filepat
 
         writer.String("root");
         serialize(root_, writer);
-    }
-    writer.EndObject();
-
-    document.Parse(buffer.GetString());
-
-    std::ofstream output_file(filepath);
-
-    rapidjson::OStreamWrapper output_stream_wrapper(output_file);
-
-    rapidjson::Writer<rapidjson::OStreamWrapper> filewriter(output_stream_wrapper);
-
-    document.Accept(filewriter);
-
-    output_file.close();
+    });
 }
 
 }  // namespace ffcl::datastruct

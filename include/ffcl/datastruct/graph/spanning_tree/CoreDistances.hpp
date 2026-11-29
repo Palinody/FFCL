@@ -61,26 +61,6 @@ auto CoreDistancesArray<Value>::size() const -> std::size_t {
     return size_;
 }
 
-// The sample indices in tree order: internal nodes own no samples, so the span runs from the leftmost
-// leaf's first index to the rightmost leaf's last one.
-template <typename Indexer>
-auto leftmost_sample_iterator(const search::Searcher<Indexer>& searcher) {
-    auto node = searcher.indexer().root();
-    while (node && !node->is_leaf()) {
-        node = node->left_;
-    }
-    return node ? node->indices_range_.first : searcher.indexer().root()->indices_range_.first;
-}
-
-template <typename Indexer>
-auto rightmost_sample_iterator(const search::Searcher<Indexer>& searcher) {
-    auto node = searcher.indexer().root();
-    while (node && !node->is_leaf()) {
-        node = node->right_;
-    }
-    return node ? node->indices_range_.second : searcher.indexer().root()->indices_range_.second;
-}
-
 // Core distance of every sample: the distance to its k-th nearest neighbour. The sample itself is one of the
 // k candidates, so `k_nearest_neighbors = k` yields the distance to the (k-1)-th other sample.
 //
@@ -98,16 +78,15 @@ auto make_static_core_distances(const search::Searcher<Indexer>&   searcher,
     // order consecutive queries jump across the tree; the leaves are contiguous in the index array, so in
     // tree order consecutive queries walk the same nodes. The results are stored by sample index either
     // way, so nothing depends on the order.
-    const auto index_range_first = leftmost_sample_iterator(searcher);
-    const auto index_range_last  = rightmost_sample_iterator(searcher);
+    const auto index_range = searcher.indexer().samples_in_tree_order();
 
-    const auto n_queries = static_cast<std::size_t>(std::distance(index_range_first, index_range_last));
+    const auto n_queries = index_range.size();
 
 #if defined(_OPENMP) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(dynamic, 64)
 #endif
     for (std::size_t query_index = 0; query_index < n_queries; ++query_index) {
-        const auto sample_index = static_cast<std::size_t>(index_range_first[query_index]);
+        const auto sample_index = static_cast<std::size_t>(index_range[query_index]);
 
         auto nn_buffer_query = search::buffer::Unsorted(searcher.features_range_first(sample_index),
                                                         searcher.features_range_last(sample_index),

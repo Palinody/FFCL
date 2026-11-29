@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ffcl/common/Utils.hpp"
+#include "ffcl/common/algorithms/RestartDriver.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 #include "ffcl/common/math/random/Distributions.hpp"
 #include "ffcl/common/math/random/Sampling.hpp"
@@ -170,76 +171,26 @@ std::vector<Data> KMeans<Data>::fit(const SamplesIterator& samples_range_first,
         // if the centroids were already assigned, copy them once
         centroids_candidates.emplace_back(centroids_);
     }
-    // make the losses buffer for each centroids candidates
-    auto candidates_losses = std::vector<Data>(centroids_candidates.size());
 
-    // This creates a n_candidates vector of n_centroids vectors. The elements of each vector should be initialized to
-    // infinity, but since common::are_containers_equal checks container sizes, it's not necessary to do so. We
-    // could use only one candidate with a single thread but we make it thread safe this way we dont necessarily need to
-    // initialize with vectors of infinities
-    auto centroids_candidates_prev = std::vector<std::vector<Data>>(centroids_candidates.size());
+    using AlgorithmType = KMeansAlgorithm<SamplesIterator>;
 
-    // Run one initialisation to convergence and return its loss. A single restart is run directly rather
-    // than through a parallel loop: the loop would build a thread team for one iteration, and the restart
-    // would then run inside it, so every parallel region of the algorithm would become a nested team
-    // rebuilt at each iteration.
-    const auto run_candidate = [&](std::size_t centroid_index) -> Data {
-#if defined(VERBOSE) && VERBOSE == true
-        printf("---\nAttempt(%ld/%ld): ", centroid_index + 1, centroids_candidates.size());
-#endif
-        auto kmeans_algorithm = KMeansAlgorithm(std::make_tuple(samples_range_first, samples_range_last, n_features),
-                                                centroids_candidates[centroid_index]);
+    const auto restart_options = common::algorithms::RestartOptions{
+        options_.max_iter_, options_.early_stopping_, options_.patience_};
 
-        std::size_t patience_iteration = 0;
+    const auto [best_index, states] = common::algorithms::run_restarts<AlgorithmType, std::vector<Data>>(
+        centroids_candidates.size(),
+        restart_options,
+        [&](const std::size_t index) {
+            return std::make_unique<AlgorithmType>(
+                std::make_tuple(samples_range_first, samples_range_last, n_features), centroids_candidates[index]);
+        },
+        [](AlgorithmType& algorithm) { return algorithm.step(); },
+        [](AlgorithmType& algorithm) { return algorithm.total_deviation(); },
+        [&](const std::vector<Data>& left, const std::vector<Data>& right) {
+            return common::are_containers_equal(left, right, options_.tolerance_);
+        });
 
-        for (std::size_t iteration = 0; iteration < options_.max_iter_; ++iteration) {
-#if defined(VERBOSE) && VERBOSE == true
-            // loss before step to also get the initial loss
-            printf("%.3f, ", kmeans_algorithm.total_deviation());
-#endif
-
-            centroids_candidates[centroid_index] = kmeans_algorithm.step();
-
-            if (options_.early_stopping_ && common::are_containers_equal(centroids_candidates[centroid_index],
-                                                                         centroids_candidates_prev[centroid_index],
-                                                                         options_.tolerance_)) {
-                if (patience_iteration == options_.patience_) {
-                    break;
-                }
-                ++patience_iteration;
-
-            } else {
-                patience_iteration = 0;
-            }
-            // save the results from the current step
-            centroids_candidates_prev[centroid_index] = centroids_candidates[centroid_index];
-        }
-#if defined(VERBOSE) && VERBOSE == true
-        // final loss
-        printf("%.3f\n", kmeans_algorithm.total_deviation());
-#endif
-        // save the loss for each candidate
-        return kmeans_algorithm.total_deviation();
-    };
-
-    if (centroids_candidates.size() == 1) {
-        candidates_losses[0] = run_candidate(0);
-
-    } else {
-        // several independent initialisations: parallelise over the restarts only, so a single level of
-        // parallelism stays active
-#if defined(_OPENMP) && THREADS_ENABLED == true
-#pragma omp parallel for
-#endif
-        for (std::size_t centroid_index = 0; centroid_index < centroids_candidates.size(); ++centroid_index) {
-            candidates_losses[centroid_index] = run_candidate(centroid_index);
-        }
-    }
-    // find the index of the centroids container with the lowest loss
-    const std::size_t min_loss_index =
-        common::math::statistics::argmin(candidates_losses.begin(), candidates_losses.end());
-    // return best centroids accordingly to the lowest loss
-    centroids_ = centroids_candidates[min_loss_index];
+    centroids_ = states[best_index];
 
     return centroids_;
 }

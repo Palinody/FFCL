@@ -1,5 +1,8 @@
 #pragma once
 
+#include "ffcl/common/Json.hpp"
+#include "ffcl/datastruct/tree/LeafVisitor.hpp"
+#include "ffcl/common/Utils.hpp"
 #include "ffcl/datastruct/UnionFind.hpp"
 #include "ffcl/datastruct/graph/spanning_tree/MinimumSpanningTree.hpp"
 #include "ffcl/datastruct/tree/single_linkage_cluster_tree/SingleLinkageClusterNode.hpp"
@@ -164,25 +167,23 @@ void SingleLinkageClusterTree<IndexType, ValueType>::preorder_traversal_single_l
     ClusterIndexType                   cluster_label,
     const SingleLinkageClusterNodePtr& single_linkage_cluster_node,
     std::vector<ClusterIndexType>&     flat_cluster) const {
-    // consider updating the cluster label for the descendant nodes only if we are above or at the desired cut level
-    // else the same cluster label will be used for all the descendant nodes from the current node
-    if (single_linkage_cluster_node->level_ >= options_.cut_level_) {
-        // set the cluster label as noise if the current node is parent of less than 'min cluster size' nodes
-        // else set the cluster label as the one at the current level
-        cluster_label = single_linkage_cluster_node->size() < options_.min_cluster_size_
-                            ? 0
-                            : single_linkage_cluster_node->representative_;
-    }
-    // continue to traverse the tree if the current node is not leaf
-    // a single linkage cluster node is guaranteed to have a left and a right child if its not leaf
-    if (!single_linkage_cluster_node->is_leaf()) {
-        preorder_traversal_single_linkage_clustering(cluster_label, single_linkage_cluster_node->left_, flat_cluster);
-        preorder_traversal_single_linkage_clustering(cluster_label, single_linkage_cluster_node->right_, flat_cluster);
+    // Consider updating the cluster label for the descendant nodes only at or above the desired cut level;
+    // below it the same label is used for every descendant.
+    const auto label_of = [this](const SingleLinkageClusterNodePtr& node, ClusterIndexType label) {
+        if (node->level_ >= options_.cut_level_) {
+            // noise if the node is the parent of fewer than `min_cluster_size` leaves, else the label at
+            // this level
+            return node->size() < options_.min_cluster_size_ ? ClusterIndexType{0}
+                                                             : static_cast<ClusterIndexType>(node->representative_);
+        }
+        return label;
+    };
+    const auto on_leaf = [&flat_cluster](const SingleLinkageClusterNodePtr& leaf, ClusterIndexType label) {
+        // a leaf is its own sample at level zero
+        flat_cluster[leaf->representative_] = label;
+    };
 
-    } else {
-        // assign the cluster label to the sample index (which is its own node at level 0)
-        flat_cluster[single_linkage_cluster_node->representative_] = cluster_label;
-    }
+    visit_leaves_with_label(single_linkage_cluster_node, cluster_label, label_of, on_leaf);
 }
 
 template <typename IndexType, typename ValueType>
@@ -277,30 +278,10 @@ void SingleLinkageClusterTree<IndexType, ValueType>::serialize(
 
 template <typename IndexType, typename ValueType>
 void SingleLinkageClusterTree<IndexType, ValueType>::serialize(const fs::path& filepath) const {
-    rapidjson::Document document;
-
-    rapidjson::StringBuffer buffer;
-
-    rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
-
-    writer.StartObject();
-    {
+    common::write_json_file(filepath, [&](auto& writer) {
         writer.String("root");
         serialize(root_, writer);
-    }
-    writer.EndObject();
-
-    document.Parse(buffer.GetString());
-
-    std::ofstream output_file(filepath);
-
-    rapidjson::OStreamWrapper output_stream_wrapper(output_file);
-
-    rapidjson::Writer<rapidjson::OStreamWrapper> filewriter(output_stream_wrapper);
-
-    document.Accept(filewriter);
-
-    output_file.close();
+    });
 }
 
 }  // namespace ffcl::datastruct

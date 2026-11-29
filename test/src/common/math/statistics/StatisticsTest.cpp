@@ -136,6 +136,78 @@ TYPED_TEST(MathStatisticsTestFixture, MaskedVarianceReadsEveryIndexedSample) {
     EXPECT_EQ(argmax, 0u) << "the widest masked feature is the first one";
 }
 
+// The three forms of every statistic - over the whole array, over a range of indices and over a range of
+// indices with a feature mask - are one implementation now, so they have to agree exactly.
+TYPED_TEST(MathStatisticsTestFixture, TheThreeSelectionFormsAgree) {
+    using DataType = TypeParam;
+
+    const auto data    = std::vector<DataType>{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    const auto indices = std::vector<std::size_t>{0, 1, 2, 3, 4, 5};
+
+    // the first six samples of the array, i.e. the same selection the index range covers
+    const auto subset       = std::vector<DataType>(data.begin(), data.begin() + 12);
+    const auto full_mask    = std::vector<std::size_t>{0, 1};
+    const auto n_features   = std::size_t{2};
+
+    const auto mean_all     = ffcl::common::math::statistics::compute_mean_per_feature(subset.begin(), subset.end(), n_features);
+    const auto mean_indices = ffcl::common::math::statistics::compute_mean_per_feature(
+        indices.begin(), indices.end(), data.begin(), data.end(), n_features);
+    const auto mean_masked = ffcl::common::math::statistics::compute_mean_per_feature(
+        indices.begin(), indices.end(), data.begin(), data.end(), n_features, full_mask);
+
+    EXPECT_EQ(mean_all, mean_indices);
+    EXPECT_EQ(mean_all, mean_masked);
+
+    const auto variance_all =
+        ffcl::common::math::statistics::compute_variance_per_feature(subset.begin(), subset.end(), n_features);
+    const auto variance_indices = ffcl::common::math::statistics::compute_variance_per_feature(
+        indices.begin(), indices.end(), data.begin(), data.end(), n_features);
+    const auto variance_masked = ffcl::common::math::statistics::compute_variance_per_feature(
+        indices.begin(), indices.end(), data.begin(), data.end(), n_features, full_mask);
+
+    EXPECT_EQ(variance_all, variance_indices);
+    EXPECT_EQ(variance_all, variance_masked);
+
+    EXPECT_EQ(ffcl::common::math::statistics::argmax_variance_per_feature(subset.begin(), subset.end(), n_features),
+              ffcl::common::math::statistics::argmax_variance_per_feature(
+                  indices.begin(), indices.end(), data.begin(), data.end(), n_features));
+    EXPECT_EQ(ffcl::common::math::statistics::argmax_variance_per_feature(subset.begin(), subset.end(), n_features),
+              ffcl::common::math::statistics::argmax_variance_per_feature(
+                  indices.begin(), indices.end(), data.begin(), data.end(), n_features, full_mask));
+}
+
+// Under a mask the largest-variance choice returns the feature the mask selects, not the position in the
+// mask.
+TYPED_TEST(MathStatisticsTestFixture, MaskedArgmaxReturnsTheFeatureNotTheMaskPosition) {
+    using DataType = TypeParam;
+
+    // feature 0 is constant, feature 1 spreads, feature 2 spreads more
+    const auto data    = std::vector<DataType>{1, 0, 0, 1, 10, 100, 1, 20, 200};
+    auto       indices = std::vector<std::size_t>{0, 1, 2};
+    // the mask lists feature 2 first and feature 1 second, so the widest is at mask position 0
+    auto mask = std::vector<std::size_t>{2, 1};
+
+    EXPECT_EQ(ffcl::common::math::statistics::argmax_variance_per_feature(
+                  indices.begin(), indices.end(), data.begin(), data.end(), /*n_features=*/3, mask),
+              2u);
+}
+
+// The label histogram is the cluster-size count both KMeans and the silhouette method use.
+TEST(MathStatisticsTest, LabelHistogram) {
+    const auto labels = std::vector<std::size_t>{2, 2, 1, 0, 0, 1, 0, 2, 0, 5};
+
+    // one bin past the largest label
+    EXPECT_EQ(ffcl::common::math::statistics::label_histogram(labels.begin(), labels.end()),
+              (std::vector<std::size_t>{4, 2, 3, 0, 0, 1}));
+
+    // a fixed bin count keeps the empty bins at the end
+    EXPECT_EQ(ffcl::common::math::statistics::label_histogram(labels.begin(), labels.end(), 8),
+              (std::vector<std::size_t>{4, 2, 3, 0, 0, 1, 0, 0}));
+
+    // an empty range has no bins
+    EXPECT_TRUE(ffcl::common::math::statistics::label_histogram(labels.begin(), labels.begin()).empty());
+}
+
 int main(int argc, char** argv) {
     testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();

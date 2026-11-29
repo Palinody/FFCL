@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ffcl/datastruct/bounds/BoxDistances.hpp"
 #include "ffcl/datastruct/bounds/StaticBound.hpp"
 #include "ffcl/datastruct/bounds/segment/StaticSegment.hpp"
 #include "ffcl/datastruct/vector/FeaturesVector.hpp"
@@ -50,13 +51,7 @@ constexpr AABB<Segment, NFeatures>::AABB(SegmentsType&& segments) noexcept
 
 template <typename Segment, std::size_t NFeatures>
 constexpr auto AABB<Segment, NFeatures>::diameter_impl() const {
-    ValueType diameter = 0;
-
-    for (const auto& segment : segments_) {
-        const auto segment_length = segment.upper_bound() - segment.lower_bound();
-        diameter += segment_length * segment_length;
-    }
-    return std::sqrt(diameter);
+    return box_diameter(*this);
 }
 
 template <typename Segment, std::size_t NFeatures>
