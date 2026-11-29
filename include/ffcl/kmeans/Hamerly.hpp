@@ -157,9 +157,12 @@ void Hamerly<SamplesIterator>::swap_bounds() {
 #pragma omp parallel for schedule(static) if (n_samples >= kmeans::utils::kMinParallelSamples)
 #endif
     for (std::size_t chunk = 0; chunk < cluster_deltas.n_chunks(); ++chunk) {
-        for (std::size_t sample_index = cluster_deltas.chunk_begin(chunk);
-             sample_index < cluster_deltas.chunk_end(chunk);
-             ++sample_index) {
+        // hoisted: the chunk bounds are a division by the chunk count, and the inner loop would pay it per
+        // sample
+        const auto chunk_begin = cluster_deltas.chunk_begin(chunk);
+        const auto chunk_end   = cluster_deltas.chunk_end(chunk);
+
+        for (std::size_t sample_index = chunk_begin; sample_index < chunk_end; ++sample_index) {
             auto assigned_centroid_index = samples_to_nearest_centroid_indices[sample_index];
             // triangular inequality
             const auto upper_bound_comparison =

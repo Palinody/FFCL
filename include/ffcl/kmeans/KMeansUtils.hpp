@@ -263,8 +263,12 @@ void assign_samples(const SamplesIterator&                                      
 #pragma omp parallel for schedule(static) if (n_samples >= kMinParallelSamples)
 #endif
     for (std::size_t chunk = 0; chunk < cluster_sums.n_chunks(); ++chunk) {
-        for (std::size_t sample_index = cluster_sums.chunk_begin(chunk); sample_index < cluster_sums.chunk_end(chunk);
-             ++sample_index) {
+        // hoisted: the chunk bounds are a division by the chunk count, and the inner loop would pay it per
+        // sample
+        const auto chunk_begin = cluster_sums.chunk_begin(chunk);
+        const auto chunk_end   = cluster_sums.chunk_end(chunk);
+
+        for (std::size_t sample_index = chunk_begin; sample_index < chunk_end; ++sample_index) {
             const auto sample_first = samples_range_first + static_cast<std::ptrdiff_t>(sample_index * n_features);
 
             const auto [centroid_index, distance] =
