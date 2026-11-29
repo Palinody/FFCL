@@ -19,9 +19,12 @@ dataset shapes; [`benchmark_references/README.md`](benchmark_references/README.m
 side-by-side comparison, with the exact settings, so you can judge whether your own data resembles
 any of them.
 
-Everything is templated on random-access iterators, so it runs on a flat `std::vector` of any coherent
-value type — integers as well as `float` or `double` — and never copies your samples. There is nothing
-to link beyond a C++17 compiler and, optionally, OpenMP.
+Everything is templated on **random-access iterators**, so any contiguous 2-D buffer you already hold
+is accepted directly: a `std::vector`, a raw `float*` from a sensor or a point-cloud library, an
+`Eigen::Matrix`'s `data()`. All an algorithm needs is a `begin`, an `end` and the number of features —
+there is no conversion step and your samples are never copied. Any coherent value type works,
+integers as well as `float` or `double`. There is nothing to link beyond a C++17 compiler and,
+optionally, OpenMP.
 
 It covers the whole path from a spatial index to labels: a KD-tree with pluggable axis-selection and
 splitting policies, k-nearest-neighbour and radius search with pruning buffers, DBSCAN, HDBSCAN,
@@ -155,6 +158,27 @@ g++ -std=c++17 -Ofast -march=native -Iffcl/include my_program.cpp
 `-Iffcl/include` is the whole integration. `src/ffcl.cpp` only gives the shared-library target a
 translation unit and a version symbol; a consumer of the headers never compiles or links it. Add
 `-fopenmp -DTHREADS_ENABLED=true` for the OpenMP loops — without them every helper is sequential.
+
+Your samples do not have to live in a `std::vector`. Anything contiguous and random-access works, so
+a buffer you already own is passed as it is:
+
+```cpp
+float*          points     = sensor_buffer;      // x0 y0 x1 y1 ... row-major
+const std::size_t n_samples  = sensor_count;
+const std::size_t n_features = 3;
+
+auto indices = std::vector<std::size_t>(n_samples);
+std::iota(indices.begin(), indices.end(), std::size_t{0});
+
+float* const last = points + n_samples * n_features;
+
+auto indexer = ffcl::datastruct::KDTree(indices.begin(), indices.end(),
+                                        points, last, n_features);
+```
+
+The same holds for the algorithms that take samples without an indexer:
+`kmeans.fit<ffcl::Lloyd>(points, last, n_features)`. Only the index array is the library's own
+storage; the samples stay where they are.
 
 `<ffcl.hpp>` pulls in everything; for one algorithm only, use its umbrella: `<ffcl/kmeans.hpp>`,
 `<ffcl/dbscan.hpp>`, `<ffcl/hdbscan.hpp>`, `<ffcl/kmedoids.hpp>`, `<ffcl/search.hpp>`,
