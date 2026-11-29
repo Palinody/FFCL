@@ -194,6 +194,12 @@ def main():
         "`sklearn.neighbors.KDTree` and `hdbscan`. Both are the generally good values for their library."
     )
     lines.append(
+        "- **Split rule**: FFCL builds its trees with the midpoint split on the axis of maximum spread "
+        "(the rule of nanoflann and of the FLANN/mlpack family), which builds 25 to 30% faster than a "
+        "median split and searches 8 to 15% faster. `FFCL_SPLIT_RULE=median` selects the median rule "
+        "instead; it is 2 to 5% faster for the MST and HDBSCAN rows at 4 features."
+    )
+    lines.append(
         "- **Apple to apple**: identical datasets, identical parameters, identical per-query workload "
         "(1 000 query points against the full dataset, k = 2), exhaustive/idle threads on both sides, "
         "and both sides include the core-distance computation in the MST row."
