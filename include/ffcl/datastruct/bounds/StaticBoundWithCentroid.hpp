@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstddef>
+#include <iterator>
 #include <optional>
 #include <type_traits>
 #include <vector>
@@ -33,6 +35,12 @@ struct StaticBoundWithCentroid {
     template <typename FeaturesIterator, typename DerivedType = DerivedClass>
     constexpr auto squared_distance_to_centroid(const FeaturesIterator& features_range_first,
                                                 const FeaturesIterator& features_range_last) const;
+
+    // The same distance with the number of features fixed at compile time, for the leaf scans that know
+    // it once per leaf: the run-time dispatch then leaves the per-candidate loop. Zero means "decided at
+    // run time", the convention the feature vectors use.
+    template <std::size_t NFeatures, typename FeaturesIterator, typename DerivedType = DerivedClass>
+    constexpr auto squared_distance_to_centroid_n(const FeaturesIterator& features_range_first) const;
 
     // Whether a squared distance falls inside the bound. A bound that only carries a centroid (the
     // unbounded balls of the k-nearest-neighbours queries) accepts everything.
@@ -89,6 +97,23 @@ constexpr auto StaticBoundWithCentroid<DerivedClass>::squared_distance_to_centro
     const FeaturesIterator& features_range_last) const {
     return static_cast<const DerivedType*>(this)->squared_distance_to_centroid_impl(features_range_first,
                                                                                     features_range_last);
+}
+
+template <class DerivedClass>
+template <std::size_t NFeatures, typename FeaturesIterator, typename DerivedType>
+constexpr auto StaticBoundWithCentroid<DerivedClass>::squared_distance_to_centroid_n(
+    const FeaturesIterator& features_range_first) const {
+    using ValueType = typename std::iterator_traits<FeaturesIterator>::value_type;
+
+    if constexpr (NFeatures == 0) {
+        const auto n_features = static_cast<std::ptrdiff_t>(static_cast<const DerivedType*>(this)->n_features());
+        return static_cast<const DerivedType*>(this)->squared_distance_to_centroid_impl(
+            features_range_first, features_range_first + n_features);
+
+    } else {
+        return common::math::heuristics::squared_auto_distance_n<NFeatures, ValueType>(features_range_first,
+                                                                                      centroid_begin());
+    }
 }
 
 template <class DerivedClass>

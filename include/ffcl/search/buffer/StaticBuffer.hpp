@@ -27,7 +27,11 @@ struct static_base_traits;
 // What every buffer's traits have in common: the index and distance types, the two small vectors, the
 // ranking convention and the four forwarders the base calls through the CRTP. A buffer whose traits differ
 // in nothing but its type arguments therefore only has to name itself.
-template <typename DerivedBuffer, typename Bound, typename DistancesIterator, bool RanksBySquaredDistance>
+template <typename DerivedBuffer,
+          typename Bound,
+          typename DistancesIterator,
+          bool RanksBySquaredDistance,
+          bool HoistsFeatureDispatch = true>
 struct static_base_traits_defaults {
     using BoundType = Bound;
 
@@ -42,6 +46,12 @@ struct static_base_traits_defaults {
 
     // Whether the buffer ranks its candidates by the squared distance.
     static constexpr bool kRanksBySquaredDistance = RanksBySquaredDistance;
+
+    // Whether the leaf scan dispatches on the feature count once per leaf instead of once per candidate.
+    // That is faster for a buffer whose admission is a couple of comparisons, because the unrolled
+    // distance then sits in the loop. For a buffer with a large admission step it is slower: the scan is
+    // instantiated once per supported dimension and the loop bodies no longer fit the instruction cache.
+    static constexpr bool kHoistsFeatureDispatch = HoistsFeatureDispatch;
 
     static constexpr void call_update(DerivedBuffer*      buffer,
                                       const IndexType&    index_candidate,
@@ -261,6 +271,8 @@ class StaticBuffer {
     // the mutual reachability distance instead, which is already Euclidean.
     static constexpr bool kRanksBySquaredDistance = static_base_traits<DerivedBuffer>::kRanksBySquaredDistance;
 
+    static constexpr bool kHoistsFeatureDispatch = static_base_traits<DerivedBuffer>::kHoistsFeatureDispatch;
+
     static auto ranking_to_distance(const DistanceType& ranking) -> DistanceType {
         if constexpr (kRanksBySquaredDistance) {
             return common::math::heuristics::distance_from_squared(ranking);
@@ -281,15 +293,46 @@ class StaticBuffer {
 
     // The leaf scan every buffer shares: measure the squared distance from the query to each index of the
     // range and offer it to the derived buffer when the bound accepts it.
+    //
+    // The feature count is fixed for the whole scan, so it is dispatched on once here and the inner loop
+    // then calls the unrolled distance of that dimension. Dispatching per candidate instead put a jump
+    // table and a feature-count check in the loop the searches spend most of their time in.
     template <typename OtherIndicesIterator, typename OtherSamplesIterator>
     void scan_indices(const OtherIndicesIterator& indices_range_first,
                       const OtherIndicesIterator& indices_range_last,
                       const OtherSamplesIterator& samples_range_first,
                       std::size_t                 n_features) {
+        assert(bound_.n_features() == n_features);
+
+        if constexpr (kHoistsFeatureDispatch) {
+            switch (n_features) {
+                case 1:
+                    return scan_indices_n<1>(indices_range_first, indices_range_last, samples_range_first, n_features);
+                case 2:
+                    return scan_indices_n<2>(indices_range_first, indices_range_last, samples_range_first, n_features);
+                case 3:
+                    return scan_indices_n<3>(indices_range_first, indices_range_last, samples_range_first, n_features);
+                case 4:
+                    return scan_indices_n<4>(indices_range_first, indices_range_last, samples_range_first, n_features);
+                default:
+                    break;
+            }
+        }
+        scan_indices_n<0>(indices_range_first, indices_range_last, samples_range_first, n_features);
+    }
+
+    // One leaf scan with the feature count fixed to `NFeatures` (zero: the run-time `n_features`).
+    template <std::size_t NFeatures, typename OtherIndicesIterator, typename OtherSamplesIterator>
+    void scan_indices_n(const OtherIndicesIterator& indices_range_first,
+                        const OtherIndicesIterator& indices_range_last,
+                        const OtherSamplesIterator& samples_range_first,
+                        std::size_t                 n_features) {
         for (auto index_it = indices_range_first; index_it != indices_range_last; ++index_it) {
-            const auto squared_candidate_distance = bound_.squared_distance_to_centroid(
-                samples_range_first + static_cast<std::ptrdiff_t>(*index_it * n_features),
-                samples_range_first + static_cast<std::ptrdiff_t>((*index_it + 1) * n_features));
+            const auto sample_first =
+                samples_range_first + static_cast<std::ptrdiff_t>(*index_it * n_features);
+
+            const auto squared_candidate_distance =
+                bound_.template squared_distance_to_centroid_n<NFeatures>(sample_first);
 
             if (bound_.is_within_squared_bounds(squared_candidate_distance)) {
                 static_cast<DerivedBuffer*>(this)->update_impl(*index_it, squared_candidate_distance);

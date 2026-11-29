@@ -147,7 +147,8 @@ struct static_base_traits<WithUnionFind<DistancesIterator, Bound>>
   : static_base_traits_defaults<WithUnionFind<DistancesIterator, Bound>,
                                 Bound,
                                 DistancesIterator,
-                                /*RanksBySquaredDistance=*/false> {};
+                                /*RanksBySquaredDistance=*/false,
+                                /*HoistsFeatureDispatch=*/false> {};
 
 template <typename Bound, typename UnionFindConstReference, typename Index>
 WithUnionFind(Bound&&, UnionFindConstReference, const Index&) -> WithUnionFind<typename Bound::IteratorType, Bound>;

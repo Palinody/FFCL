@@ -390,6 +390,41 @@ auto mutual_reachability_distance(const DistanceType& distance,
     return std::max(distance, std::max(left_core_distance, right_core_distance));
 }
 
+// The same with the number of features fixed at compile time, for the callers that walk a leaf and know
+// the feature count once per scan rather than once per candidate. The metric follows the feature type,
+// exactly as `squared_auto_distance` does: Euclidean for floating point features, the squared Manhattan
+// distance for integral ones.
+template <std::size_t NFeatures, typename ResultType, typename LeftFeaturesIterator, typename RightFeaturesIterator>
+auto squared_auto_distance_n(const LeftFeaturesIterator&  left_features_range_first,
+                             const RightFeaturesIterator& right_features_range_first) -> ResultType {
+    using FeatureType = typename std::iterator_traits<LeftFeaturesIterator>::value_type;
+
+    static_assert(NFeatures > 0, "a static dimension must be at least 1");
+    static_assert(std::is_same_v<FeatureType, typename std::iterator_traits<RightFeaturesIterator>::value_type>,
+                  "Both feature ranges must hold the same type.");
+
+    if constexpr (std::is_floating_point_v<FeatureType>) {
+        return static_cast<ResultType>(squared_euclidean_distance_n<NFeatures>(left_features_range_first,
+                                                                             left_features_range_first + NFeatures,
+                                                                             right_features_range_first,
+                                                                             right_features_range_first + NFeatures));
+    } else {
+        auto distance = ResultType{};
+
+        for (std::size_t feature_index = 0; feature_index < NFeatures; ++feature_index) {
+            if constexpr (std::is_signed_v<FeatureType>) {
+                distance += static_cast<ResultType>(
+                    std::abs(left_features_range_first[feature_index] - right_features_range_first[feature_index]));
+            } else {
+                distance += left_features_range_first[feature_index] > right_features_range_first[feature_index]
+                                ? left_features_range_first[feature_index] - right_features_range_first[feature_index]
+                                : right_features_range_first[feature_index] - left_features_range_first[feature_index];
+            }
+        }
+        return static_cast<ResultType>(distance * distance);
+    }
+}
+
 // Inverse of `squared_auto_distance`: the distance a caller reports, which is the Euclidean one for
 // floating-point features.
 template <typename DistanceType>
