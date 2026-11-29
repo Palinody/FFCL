@@ -18,15 +18,10 @@ test/                        fast functional unit tests, mirroring include/ffcl
 benchmark/                   FFCL on its own: measurements, tables in benchmark/README.md
 benchmark_references/        the comparison against other libraries: clones, adapters, scripts
                              and the tables in benchmark_references/README.md
-build/                       the library build
-test/build/                  the test build
-benchmark/build/             the benchmark build (serial)
-benchmark/build-par/         the benchmark build with OpenMP
-benchmark_references/build/  the reference build
 ```
 
-`benchmark/` measures FFCL and reports FFCL numbers only. `benchmark_references/` is the only place
-another library appears, and holds the comparison.
+`benchmark/` measures FFCL and reports FFCL numbers only; `benchmark_references/` is the only place
+another library appears.
 
 ## What it provides
 
@@ -109,64 +104,129 @@ project.
 ```sh
 # the library -> build/libffcl.so
 cmake -B build . && cmake --build build -j
-
 # the unit tests -> test/build/
 cmake -B test/build -DMODE=gtest . && cmake --build test/build -j
 ctest --test-dir test/build
-
 # the FFCL benchmark -> benchmark/build/
 cmake -B benchmark/build -DMODE=benchmark . && cmake --build benchmark/build -j
-
 # the same benchmark with OpenMP, for the threaded rows -> benchmark/build-par/
 cmake -B benchmark/build-par -DMODE=benchmark -DTHREADS_ENABLED=true . && cmake --build benchmark/build-par -j
-
 # the reference suite -> benchmark_references/build/
 cmake -S benchmark_references -B benchmark_references/build
 cmake --build benchmark_references/build -j
 ```
 
-FFCL is header-only, so adding `include/` to your include path is enough; the shared target exists to
-give the headers a compiled artifact.
-
 Options: `-DTHREADS_ENABLED=true` parallelises the independent loops with OpenMP, `-DVERBOSE=true`
-prints the per-stage timings.
+prints the per-stage timings. Benchmark datasets are generated, not versioned:
+`python3 benchmark/scripts/MakeClusteringDatasets.py` writes `benchmark/bin/datasets/`.
 
-Benchmark datasets are generated, not versioned:
+The reference suite needs the third-party libraries under `benchmark_references/`, which are
+gitignored and absent from a fresh clone. `benchmark_references/scripts/install_references.sh`
+fetches and builds them; Kokkos and ArborX are compiled from source and take a long time. See
+[`benchmark_references/README.md`](benchmark_references/README.md).
+
+## Add it to your own project
+
+FFCL is header-only: clone it, point the compiler at `include/`, and there is nothing to build or
+link.
 
 ```sh
-python3 benchmark/scripts/MakeClusteringDatasets.py   # -> benchmark/bin/datasets/
+git clone <repo> ffcl
+g++ -std=c++17 -Ofast -march=native -Iffcl/include my_program.cpp
 ```
 
-## Using it
+`-Iffcl/include` is the whole integration. `src/ffcl.cpp` only gives the shared-library target a
+translation unit and a version symbol; a consumer of the headers never compiles or links it. Add
+`-fopenmp -DTHREADS_ENABLED=true` for the OpenMP loops — without them every helper is sequential.
 
-The tree only rearranges the index range, so `data` and `indices` must outlive it.
+`<ffcl.hpp>` pulls in everything; for one algorithm only, use its umbrella: `<ffcl/kmeans.hpp>`,
+`<ffcl/dbscan.hpp>`, `<ffcl/hdbscan.hpp>`, `<ffcl/kmedoids.hpp>`, `<ffcl/search.hpp>`,
+`<ffcl/datastruct.hpp>`, `<ffcl/common.hpp>`. Each pulls in its own headers, and nothing from
+`benchmark/` or `test/`.
+
+### KMeans on its own
 
 ```cpp
-#include "ffcl/datastruct/tree/kdtree/KDTree.hpp"
-#include "ffcl/dbscan/DBSCAN.hpp"
-#include "ffcl/hdbscan/HDBSCAN.hpp"
-#include "ffcl/kmeans/KMeans.hpp"
-
+#include <ffcl/kmeans.hpp>
 #include <cstddef>
+#include <iostream>
+#include <vector>
+
+int main() {
+    using dType                  = float;
+    const std::size_t n_features = 2;
+    std::vector<dType> data      = {  // two tight blobs of four, row-major: x0 y0 x1 y1 ...
+        0.0f, 0.0f, 0.1f, 0.0f, 0.0f, 0.1f, 0.1f, 0.1f,
+        5.0f, 5.0f, 5.1f, 5.0f, 5.0f, 5.1f, 5.1f, 5.1f,
+    };
+    auto kmeans = ffcl::KMeans<dType>(2);
+    kmeans.set_options(ffcl::KMeans<dType>::Options().n_init(10));
+    kmeans.fit(data.begin(), data.end(), n_features);
+
+    const auto labels = kmeans.predict(data.begin(), data.end(), n_features);
+    for (std::size_t i = 0; i < labels.size(); ++i) std::cout << i << " -> " << labels[i] << '\n';
+}
+```
+
+`g++ -std=c++17 -Ofast -march=native -Iffcl/include main.cpp -o kmeans_demo && ./kmeans_demo` prints
+`0 -> 0` through `7 -> 1`. Which blob gets `0` depends on the k-means++ start, so a run may print the
+labels swapped.
+
+### HDBSCAN on its own
+
+```cpp
+#include <ffcl/hdbscan.hpp>
+#include <cstddef>
+#include <iostream>
 #include <numeric>
 #include <vector>
 
-using dType = float;
-const std::size_t n_features = 2;
-std::vector<dType> data = {/* n_samples * n_features, row-major */};
+int main() {
+    using dType                  = float;
+    const std::size_t n_features = 2;
+    std::vector<dType> data      = {  // the same eight samples
+        0.0f, 0.0f, 0.1f, 0.0f, 0.0f, 0.1f, 0.1f, 0.1f,
+        5.0f, 5.0f, 5.1f, 5.0f, 5.0f, 5.1f, 5.1f, 5.1f,
+    };
+    std::vector<std::size_t> indices(data.size() / n_features);
+    std::iota(indices.begin(), indices.end(), std::size_t{0});
+    using Indexer = ffcl::datastruct::KDTree<decltype(indices)::iterator, decltype(data)::iterator>;
 
-std::vector<std::size_t> indices(data.size() / n_features);
-std::iota(indices.begin(), indices.end(), std::size_t{0});
+    auto hdbscan = ffcl::HDBSCAN<Indexer>();
+    hdbscan.set_options(ffcl::HDBSCAN<Indexer>::Options().k_nearest_neighbors(2).min_cluster_size(4));
 
-using IndicesIterator = decltype(indices)::iterator;
-using SamplesIterator = decltype(data)::iterator;
-using Indexer         = ffcl::datastruct::KDTree<IndicesIterator, SamplesIterator>;
+    // predict consumes the indexer; the tree only rearranges `indices`, so both vectors outlive it
+    const auto labels =
+        hdbscan.predict(Indexer(indices.begin(), indices.end(), data.begin(), data.end(), n_features));
 
-auto make_indexer = [&] {
-    return Indexer(indices.begin(), indices.end(), data.begin(), data.end(), n_features,
-                   Indexer::Options().bucket_size(16).max_depth(8));
-};
+    for (std::size_t i = 0; i < labels.size(); ++i) std::cout << i << " -> " << labels[i] << '\n';
+}
 ```
+
+The same command compiles it, and it prints `0 -> 1` through `7 -> 2`: two clusters, with label `0`
+reserved for noise.
+
+### As a CMake dependency
+
+```cmake
+add_subdirectory(ffcl)  # a checkout next to your CMakeLists.txt
+# or, without one:
+# include(FetchContent)
+# FetchContent_Declare(ffcl GIT_REPOSITORY <repo> GIT_TAG main)
+# FetchContent_MakeAvailable(ffcl)
+
+add_executable(app main.cpp)
+target_link_libraries(app PRIVATE ffcl)
+target_include_directories(app PRIVATE ffcl/include)  # ${ffcl_SOURCE_DIR}/include for FetchContent
+```
+
+Linking `ffcl` propagates the OpenMP flags. `THREADS_ENABLED` and `VERBOSE` are directory-scoped, so
+a consumer sets its own with `target_compile_definitions`.
+
+## Using it
+
+Every algorithm takes an indexer. The tree only rearranges the index range, so `data` and `indices`
+must outlive it; the HDBSCAN example above builds one into the alias `Indexer`.
 
 ### DBSCAN
 
@@ -174,28 +234,13 @@ auto make_indexer = [&] {
 auto dbscan = ffcl::DBSCAN<Indexer>();
 dbscan.set_options(ffcl::DBSCAN<Indexer>::Options().radius(2.0f).min_samples(3));
 
-const std::vector<std::size_t> labels = dbscan.predict(make_indexer());
+const std::vector<std::size_t> labels = dbscan.predict(
+    Indexer(indices.begin(), indices.end(), data.begin(), data.end(), n_features));
 // labels[i] is the cluster of sample i; label 0 is noise
 ```
 
-### HDBSCAN
-
-```cpp
-auto hdbscan = ffcl::HDBSCAN<Indexer>();
-hdbscan.set_options(ffcl::HDBSCAN<Indexer>::Options().k_nearest_neighbors(2).min_cluster_size(4));
-
-const std::vector<std::size_t> labels = hdbscan.predict(make_indexer());
-```
-
-### KMeans
-
-```cpp
-auto kmeans = ffcl::KMeans<dType>(2);  // 2 centroids
-kmeans.set_options(ffcl::KMeans<dType>::Options().n_init(10));
-
-const std::vector<dType>       centroids = kmeans.fit(data.begin(), data.end(), n_features);
-const std::vector<std::size_t> labels    = kmeans.predict(data.begin(), data.end(), n_features);
-```
+`ffcl::KMeans<dType>(2).fit(...)` returns the centroids; `predict` returns the labels, as in the
+example above.
 
 `ffcl::KMedoids<dType>(2).fit(data.begin(), data.end(), n_features)` returns medoid indices rather
 than centroids; its `predict` returns labels the same way.
