@@ -26,6 +26,12 @@
 
 namespace ffcl::datastruct::grid {
 
+// Above this many features the (2k+1)^d cell neighbourhood grows faster than the tree traversal it
+// replaces. At four features the cell side is 0.45 of the radius and the neighbourhood has
+// 7^4 = 2401 offsets: the 4-D benchmark datasets take 14 to 20 ms on the grid against 5.5 to 10 ms
+// on the tree.
+inline constexpr std::size_t kMaxGridFeatures = 3;
+
 template <typename SamplesIterator, typename DataType>
 class SparseGrid {
   public:
@@ -37,11 +43,7 @@ class SparseGrid {
     using CellType = std::uint32_t;
     static constexpr CellType kNoCell = std::numeric_limits<CellType>::max();
 
-    // Above this many features the (2k+1)^d cell neighbourhood grows faster than the tree traversal it
-    // replaces. At four features the cell side is 0.45 of the radius and the neighbourhood has
-    // 7^4 = 2401 offsets: the 4-D benchmark datasets take 14 to 20 ms on the grid against 5.5 to 10 ms
-    // on the tree.
-    static constexpr std::size_t kMaxGridFeatures = 3;
+    static constexpr std::size_t kMaxGridFeatures = grid::kMaxGridFeatures;
 
     // Above this many cells of the padded grid the samples are bucketed with a radix sort instead of a
     // counting pass over every cell.

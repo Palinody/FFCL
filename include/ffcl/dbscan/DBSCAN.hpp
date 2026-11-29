@@ -12,11 +12,8 @@
 #include "ffcl/search/Search.hpp"
 
 #include "ffcl/datastruct/ConcurrentUnionFind.hpp"
-#include "ffcl/datastruct/grid/CellAdjacency.hpp"
-#include "ffcl/datastruct/grid/CellStencil.hpp"
-#include "ffcl/datastruct/grid/SparseGrid.hpp"
 
-#include "ffcl/datastruct/vector/FeaturesVector.hpp"
+#include "ffcl/dbscan/GridDBSCAN.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -26,6 +23,7 @@
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -115,10 +113,6 @@ class DBSCAN {
         -> std::vector<LabelType>;
 
   private:
-    using GridType      = datastruct::grid::SparseGrid<SamplesIteratorType, DataType>;
-    using StencilType   = datastruct::grid::CellStencil;
-    using AdjacencyType = datastruct::grid::CellAdjacency<GridType>;
-
     using NodePtr = typename Indexer::NodePtr;
 
     enum class SampleStatus : LabelType { noise = 0 };
@@ -126,16 +120,18 @@ class DBSCAN {
     // Below this many samples the thread team costs more than the loop it splits.
     static constexpr std::size_t kMinParallelSamples = 1024;
 
-    // Whether the grid can be used at all for this number of features and this radius.
-    auto grid_is_worth_it(std::size_t n_features) const -> bool;
+    // The dispatch: the grid path for up to `dbscan::kMaxGridFeatures` features and a non-zero radius,
+    // nothing for anything else and for a grid whose keys would not fit in 64 bits, so the caller falls
+    // back to the tree.
+    auto predict_grid(SamplesIteratorType samples_range_first,
+                      std::size_t        n_samples,
+                      std::size_t        n_features) const -> std::optional<std::vector<LabelType>>;
 
     // The tree path: the three parallel phases when several threads are available, the frontier
-    // expansion otherwise. Used for more than `GridType::kMaxGridFeatures` features and for a grid whose
-    // keys would not fit in 64 bits.
+    // expansion otherwise.
     auto predict_tree(const search::Searcher<Indexer>& searcher) const -> std::vector<LabelType>;
 
-    // The original frontier expansion, kept as the general fallback for dimensions where a grid is not
-    // worth it, for a grid whose keys would not fit in 64 bits, and for a single thread.
+    // The original frontier expansion, kept as the general fallback for a single thread.
     auto predict_frontier(const search::Searcher<Indexer>& searcher) const -> std::vector<LabelType>;
 
     // The same clustering as `predict_frontier`, in three independent phases over the tree: mark the core
@@ -165,70 +161,6 @@ class DBSCAN {
                        const LabelType&                 entry_point_index,
                        const search::Searcher<Indexer>& searcher) const;
 
-    // --- grid phases -----------------------------------------------------------------------------
-    //
-    // The samples are bucketed into cells whose diagonal is below the radius, so every pair of samples
-    // in one cell is a neighbour without any distance computation. Core points are found cell by cell,
-    // connected with a union-find over core-core pairs, and the labels are assigned afterwards: core
-    // samples take their component's label, the others take the label of the earliest component that
-    // reaches them, or stay noise.
-
-    auto predict_grid(const GridType& grid, const AdjacencyType& adjacency) const -> std::vector<LabelType>;
-
-    // Squared Euclidean distance between two samples of the grid, in the grid's own feature count.
-    auto squared_distance(const GridType& grid, std::size_t left_index, std::size_t right_index) const -> DataType;
-
-    // Phase 1: the samples whose neighbourhood holds more than `min_samples` samples. Returns whether
-    // the per-cell candidate bound was used, which the later phases need.
-    auto mark_core_samples(const GridType&       grid,
-                           const AdjacencyType&  adjacency,
-                           std::vector<char>&    core,
-                           std::vector<char>&    cell_is_dense) const -> bool;
-
-    // Phase 2: the cells that hold at least one core sample.
-    void mark_core_cells(const GridType& grid, const std::vector<char>& core, std::vector<char>& cell_has_core) const;
-
-    // Phase 2: the cells whose own or neighbouring cells hold a core sample. A non-core sample outside
-    // of that region is noise and does not have to look at its neighbourhood at all.
-    void mark_cells_near_core(const GridType&       grid,
-                              const AdjacencyType&  adjacency,
-                              const std::vector<char>& cell_has_core,
-                              bool                     use_bounds,
-                              std::vector<char>&       cell_has_core_nearby) const;
-
-    // Phase 2: the union-find over cells.
-    void connect_core_cells(const GridType&                              grid,
-                            const AdjacencyType&                         adjacency,
-                            const std::vector<char>&                     core,
-                            const std::vector<char>&                     cell_has_core,
-                            datastruct::ConcurrentUnionFind<LabelType>& union_find) const;
-
-    // Phase 3: number the components by their smallest core sample index, which is exactly the order in
-    // which the sequential frontier expansion discovers them.
-    void number_components(const GridType&                                   grid,
-                           const std::vector<char>&                          core,
-                           const datastruct::ConcurrentUnionFind<LabelType>& union_find,
-                           std::vector<LabelType>&                           component_label) const;
-
-    // Phase 3: give every core sample its component's label and remember the smallest label of every
-    // cell.
-    void label_core_samples(const GridType&                                   grid,
-                            const std::vector<char>&                          core,
-                            const datastruct::ConcurrentUnionFind<LabelType>& union_find,
-                            const std::vector<LabelType>&                     component_label,
-                            std::vector<LabelType>&                           core_label,
-                            std::vector<LabelType>&                           cell_min_label,
-                            std::vector<LabelType>&                           predictions) const;
-
-    // Phase 3: a non-core sample takes the smallest label among the core samples within the radius.
-    void label_border_samples(const GridType&           grid,
-                              const AdjacencyType&      adjacency,
-                              const std::vector<char>&  core,
-                              const std::vector<char>&  cell_has_core_nearby,
-                              const std::vector<LabelType>& core_label,
-                              const std::vector<LabelType>& cell_min_label,
-                              std::vector<LabelType>&   predictions) const;
-
     Options options_;
 };
 
@@ -247,8 +179,15 @@ DBSCAN<Indexer>& DBSCAN<Indexer>::set_options(const Options& options) {
 }
 
 template <typename Indexer>
-auto DBSCAN<Indexer>::grid_is_worth_it(const std::size_t n_features) const -> bool {
-    return n_features > 0 && n_features <= GridType::kMaxGridFeatures && options_.radius_ > static_cast<DataType>(0);
+auto DBSCAN<Indexer>::predict_grid(const SamplesIteratorType samples_range_first,
+                                   const std::size_t        n_samples,
+                                   const std::size_t        n_features) const -> std::optional<std::vector<LabelType>> {
+    auto grid_dbscan =
+        dbscan::GridDBSCAN<LabelType, DataType, SamplesIteratorType>(options_.min_samples_, options_.radius_);
+    if (!grid_dbscan.build(samples_range_first, n_samples, n_features)) {
+        return std::nullopt;
+    }
+    return grid_dbscan.predict();
 }
 
 template <typename Indexer>
@@ -262,15 +201,9 @@ auto DBSCAN<Indexer>::predict(Indexer&& indexer) const {
         return std::vector<LabelType>{};
     }
 
-    if (grid_is_worth_it(n_features)) {
-        auto grid = GridType{};
-        // The indexer already holds the flat sample array, so the grid only needs its first element.
-        if (grid.build(searcher.features_range_first(0), n_samples, n_features, options_.radius_)) {
-            const auto stencil = StencilType(grid.dim(), grid.reach(), grid.gap_limit(), grid.strides(), grid.row_strides());
-            auto       adjacency = AdjacencyType{};
-            adjacency.build(grid, stencil);
-            return predict_grid(grid, adjacency);
-        }
+    // The indexer already holds the flat sample array, so the grid only needs its first element.
+    if (auto grid_predictions = predict_grid(searcher.features_range_first(0), n_samples, n_features)) {
+        return std::move(*grid_predictions);
     }
     return predict_tree(searcher);
 }
@@ -286,14 +219,8 @@ auto DBSCAN<Indexer>::predict(const SamplesIteratorType          samples_range_f
         return std::vector<LabelType>{};
     }
 
-    if (grid_is_worth_it(n_features)) {
-        auto grid = GridType{};
-        if (grid.build(samples_range_first, n_samples, n_features, options_.radius_)) {
-            const auto stencil = StencilType(grid.dim(), grid.reach(), grid.gap_limit(), grid.strides(), grid.row_strides());
-            auto       adjacency = AdjacencyType{};
-            adjacency.build(grid, stencil);
-            return predict_grid(grid, adjacency);
-        }
+    if (auto grid_predictions = predict_grid(samples_range_first, n_samples, n_features)) {
+        return std::move(*grid_predictions);
     }
 
     // The tree is only built here: the grid path above never touches it.
@@ -586,331 +513,6 @@ void DBSCAN<Indexer>::predict_inner(NeighborsIndices&                neighbors_i
             predictions[neighbor_index] = cluster_label;
         }
     }
-}
-
-// =================================================================================================
-//  Grid path
-// =================================================================================================
-
-template <typename Indexer>
-auto DBSCAN<Indexer>::squared_distance(const GridType&   grid,
-                                       const std::size_t left_index,
-                                       const std::size_t right_index) const -> DataType {
-    // The library's distance, unrolled for one to four features. It is the same one the balls, KMeans and
-    // the tree DBSCAN use, so the grid and the tree agree on what a neighbour is for every feature type.
-    const auto left  = grid.features_of(left_index);
-    const auto right = grid.features_of(right_index);
-
-    return common::math::heuristics::squared_auto_distance(left, left + grid.dim(), right, right + grid.dim());
-}
-
-template <typename Indexer>
-auto DBSCAN<Indexer>::predict_grid(const GridType& grid, const AdjacencyType& adjacency) const
-    -> std::vector<LabelType> {
-    const std::size_t n_samples = grid.n_samples();
-    const std::size_t n_cells   = grid.size();
-
-    auto core          = std::vector<char>(n_samples, 0);
-    auto cell_is_dense = std::vector<char>(n_cells, 0);
-
-    const bool use_bounds = mark_core_samples(grid, adjacency, core, cell_is_dense);
-
-    auto cell_has_core = std::vector<char>(n_cells, 0);
-    mark_core_cells(grid, core, cell_has_core);
-
-    auto cell_has_core_nearby = std::vector<char>(n_cells, use_bounds ? 0 : 1);
-    mark_cells_near_core(grid, adjacency, cell_has_core, use_bounds, cell_has_core_nearby);
-
-    auto union_find = datastruct::ConcurrentUnionFind<LabelType>(n_cells);
-    connect_core_cells(grid, adjacency, core, cell_has_core, union_find);
-
-    auto predictions     = std::vector<LabelType>(n_samples, static_cast<LabelType>(SampleStatus::noise));
-    auto component_label = std::vector<LabelType>(n_cells, static_cast<LabelType>(0));
-    auto core_label      = std::vector<LabelType>(n_samples, static_cast<LabelType>(0));
-    auto cell_min_label  = std::vector<LabelType>(n_cells, std::numeric_limits<LabelType>::max());
-
-    number_components(grid, core, union_find, component_label);
-
-    label_core_samples(grid, core, union_find, component_label, core_label, cell_min_label, predictions);
-    label_border_samples(grid, adjacency, core, cell_has_core_nearby, core_label, cell_min_label, predictions);
-
-    return predictions;
-}
-
-template <typename Indexer>
-auto DBSCAN<Indexer>::mark_core_samples(const GridType&      grid,
-                                        const AdjacencyType& adjacency,
-                                        std::vector<char>&   core,
-                                        std::vector<char>&   cell_is_dense) const -> bool {
-    const std::size_t min_samples = options_.min_samples_;
-    const DataType    radius_sq   = options_.radius_ * options_.radius_;
-    const std::size_t n_cells     = grid.size();
-
-    common::parallel_for_indices(n_cells, kMinParallelSamples, [&](const std::size_t cell) {
-        cell_is_dense[cell] = grid.cell_size(cell) > min_samples ? char{1} : char{0};
-    });
-
-    const auto total_candidates = common::parallel_sum_indices(
-        n_cells, kMinParallelSamples, 0.0, [&](const std::size_t cell) {
-            auto candidates = static_cast<double>(grid.cell_size(cell));
-            for (auto neighbour = adjacency.neighbour_start()[cell];
-                 neighbour < adjacency.neighbour_start()[cell + 1];
-                 ++neighbour) {
-                candidates += static_cast<double>(grid.cell_size(adjacency.neighbour_cells()[neighbour]));
-            }
-            return candidates;
-        });
-
-    // When the neighbourhood of a cell holds no more samples than `min_samples` on average, most cells
-    // cannot produce a core point at all and the count can stop as soon as the remaining candidates
-    // cannot reach the threshold. On denser data that bookkeeping only costs time, so it is skipped.
-    const bool use_bounds = total_candidates / static_cast<double>(n_cells) <= static_cast<double>(min_samples);
-
-    // Every cell writes the flags of its own samples only, so the cells are independent.
-    common::parallel_for_indices(n_cells, kMinParallelSamples, [&](const std::size_t cell) {
-        const auto begin     = grid.cell_start()[cell];
-        const auto end       = grid.cell_start()[cell + 1];
-        const auto cell_size = end - begin;
-
-        if (cell_is_dense[cell]) {
-            for (auto item = begin; item < end; ++item) {
-                core[grid.cell_items()[item]] = 1;
-            }
-            return;
-        }
-
-        auto neighbourhood_size = cell_size;
-        if (use_bounds) {
-            for (auto neighbour = adjacency.neighbour_start()[cell];
-                 neighbour < adjacency.neighbour_start()[cell + 1];
-                 ++neighbour) {
-                neighbourhood_size += grid.cell_size(adjacency.neighbour_cells()[neighbour]);
-            }
-            // The whole neighbourhood cannot hold enough samples: every sample of the cell is noise.
-            if (neighbourhood_size <= min_samples) {
-                return;
-            }
-        }
-
-        for (auto item = begin; item < end; ++item) {
-            const auto sample_index    = grid.cell_items()[item];
-            auto       neighbour_count = cell_size;
-            if (neighbour_count > min_samples) {
-                core[sample_index] = 1;
-                continue;
-            }
-            // candidates of the neighbouring cells that have not been looked at yet
-            auto remaining = use_bounds ? neighbourhood_size - cell_size : std::size_t{0};
-            for (auto neighbour = adjacency.neighbour_start()[cell];
-                 neighbour < adjacency.neighbour_start()[cell + 1];
-                 ++neighbour) {
-                const auto neighbour_cell = adjacency.neighbour_cells()[neighbour];
-                for (auto other = grid.cell_start()[neighbour_cell]; other < grid.cell_start()[neighbour_cell + 1];
-                     ++other) {
-                    if (squared_distance(grid, sample_index, grid.cell_items()[other]) < radius_sq) {
-                        ++neighbour_count;
-                        if (neighbour_count > min_samples) {
-                            break;
-                        }
-                    }
-                }
-                if (neighbour_count > min_samples) {
-                    break;
-                }
-                if (use_bounds) {
-                    remaining -= grid.cell_size(neighbour_cell);
-                    // even counting every remaining candidate cannot reach the threshold
-                    if (neighbour_count + remaining <= min_samples) {
-                        break;
-                    }
-                }
-            }
-            core[sample_index] = neighbour_count > min_samples ? char{1} : char{0};
-        }
-    });
-
-    return use_bounds;
-}
-
-template <typename Indexer>
-void DBSCAN<Indexer>::mark_core_cells(const GridType&           grid,
-                                      const std::vector<char>&  core,
-                                      std::vector<char>&        cell_has_core) const {
-    for (std::size_t sample_index = 0; sample_index < grid.n_samples(); ++sample_index) {
-        if (core[sample_index]) {
-            cell_has_core[grid.sample_cell()[sample_index]] = 1;
-        }
-    }
-}
-
-template <typename Indexer>
-void DBSCAN<Indexer>::mark_cells_near_core(const GridType&          grid,
-                                           const AdjacencyType&     adjacency,
-                                           const std::vector<char>& cell_has_core,
-                                           const bool               use_bounds,
-                                           std::vector<char>&       cell_has_core_nearby) const {
-    if (!use_bounds) {
-        return;
-    }
-    for (std::size_t cell = 0; cell < grid.size(); ++cell) {
-        if (!cell_has_core[cell]) {
-            continue;
-        }
-        cell_has_core_nearby[cell] = 1;
-        for (auto neighbour = adjacency.neighbour_start()[cell]; neighbour < adjacency.neighbour_start()[cell + 1];
-             ++neighbour) {
-            cell_has_core_nearby[adjacency.neighbour_cells()[neighbour]] = 1;
-        }
-    }
-}
-
-template <typename Indexer>
-void DBSCAN<Indexer>::connect_core_cells(const GridType&                              grid,
-                                         const AdjacencyType&                         adjacency,
-                                         const std::vector<char>&                     core,
-                                         const std::vector<char>&                     cell_has_core,
-                                         datastruct::ConcurrentUnionFind<LabelType>& union_find) const {
-    const DataType radius_sq = options_.radius_ * options_.radius_;
-
-    // All core samples of a cell are within the radius of each other, so they form a clique and the
-    // union-find can run over cells instead of samples. The neighbour lists are symmetric, so only the
-    // pairs with the larger cell index are visited and each pair of neighbouring cells is handled once.
-    // As soon as one core pair of two cells is within the radius the cells are connected and the
-    // remaining pairs cannot change that, so the scan stops. A cell only ever merges with a larger one,
-    // which the lock-free union-find handles concurrently.
-    common::parallel_for_indices(grid.size(), kMinParallelSamples, [&](const std::size_t cell) {
-        if (!cell_has_core[cell]) {
-            return;
-        }
-        for (auto neighbour = adjacency.neighbour_start()[cell]; neighbour < adjacency.neighbour_start()[cell + 1];
-             ++neighbour) {
-            const auto neighbour_cell = adjacency.neighbour_cells()[neighbour];
-            if (neighbour_cell <= cell || !cell_has_core[neighbour_cell]) {
-                continue;
-            }
-            if (union_find.find(static_cast<LabelType>(cell)) ==
-                union_find.find(static_cast<LabelType>(neighbour_cell))) {
-                continue;
-            }
-            bool connected = false;
-            for (auto item = grid.cell_start()[cell]; item < grid.cell_start()[cell + 1] && !connected; ++item) {
-                const auto sample_index = grid.cell_items()[item];
-                if (!core[sample_index]) {
-                    continue;
-                }
-                for (auto neighbour_item = grid.cell_start()[neighbour_cell];
-                     neighbour_item < grid.cell_start()[neighbour_cell + 1];
-                     ++neighbour_item) {
-                    const auto neighbour_index = grid.cell_items()[neighbour_item];
-                    if (!core[neighbour_index]) {
-                        continue;
-                    }
-                    if (squared_distance(grid, sample_index, neighbour_index) < radius_sq) {
-                        union_find.merge(static_cast<LabelType>(cell), static_cast<LabelType>(neighbour_cell));
-                        connected = true;
-                        break;
-                    }
-                }
-            }
-        }
-    });
-}
-
-template <typename Indexer>
-void DBSCAN<Indexer>::number_components(const GridType&                                   grid,
-                                        const std::vector<char>&                          core,
-                                        const datastruct::ConcurrentUnionFind<LabelType>& union_find,
-                                        std::vector<LabelType>&                           component_label) const {
-    LabelType next_label = 0;
-
-    for (std::size_t sample_index = 0; sample_index < grid.n_samples(); ++sample_index) {
-        if (!core[sample_index]) {
-            continue;
-        }
-        const auto root = union_find.find(static_cast<LabelType>(grid.sample_cell()[sample_index]));
-        if (component_label[root] == static_cast<LabelType>(0)) {
-            component_label[root] = ++next_label;
-        }
-    }
-}
-
-template <typename Indexer>
-void DBSCAN<Indexer>::label_core_samples(const GridType&                                   grid,
-                                         const std::vector<char>&                          core,
-                                         const datastruct::ConcurrentUnionFind<LabelType>& union_find,
-                                         const std::vector<LabelType>&                     component_label,
-                                         std::vector<LabelType>&                           core_label,
-                                         std::vector<LabelType>&                           cell_min_label,
-                                         std::vector<LabelType>&                           predictions) const {
-    common::parallel_for_indices(grid.n_samples(), kMinParallelSamples, [&](const std::size_t sample_index) {
-        if (!core[sample_index]) {
-            return;
-        }
-        const auto cell_index     = grid.sample_cell()[sample_index];
-        const auto label          = component_label[union_find.find(static_cast<LabelType>(cell_index))];
-        core_label[sample_index]  = label;
-        predictions[sample_index] = label;
-    });
-    // the smallest label of every cell, which a border sample of the cell can take without a query
-    for (std::size_t sample_index = 0; sample_index < grid.n_samples(); ++sample_index) {
-        if (!core[sample_index]) {
-            continue;
-        }
-        const auto cell_index = grid.sample_cell()[sample_index];
-
-        cell_min_label[cell_index] = std::min(cell_min_label[cell_index], core_label[sample_index]);
-    }
-}
-
-template <typename Indexer>
-void DBSCAN<Indexer>::label_border_samples(const GridType&               grid,
-                                           const AdjacencyType&          adjacency,
-                                           const std::vector<char>&      core,
-                                           const std::vector<char>&      cell_has_core_nearby,
-                                           const std::vector<LabelType>& core_label,
-                                           const std::vector<LabelType>& cell_min_label,
-                                           std::vector<LabelType>&       predictions) const {
-    const DataType    radius_sq = options_.radius_ * options_.radius_;
-    const auto        no_label  = std::numeric_limits<LabelType>::max();
-
-    common::parallel_for_indices(grid.n_samples(), kMinParallelSamples, [&](const std::size_t sample_index) {
-        if (core[sample_index]) {
-            return;
-        }
-        const auto cell_index = grid.sample_cell()[sample_index];
-        if (!cell_has_core_nearby[cell_index]) {
-            return;
-        }
-        // every sample of the own cell is within the radius, so its smallest label is a valid choice
-        auto best_label = cell_min_label[cell_index];
-        if (best_label > static_cast<LabelType>(1)) {
-            for (auto neighbour = adjacency.neighbour_start()[cell_index];
-                 neighbour < adjacency.neighbour_start()[cell_index + 1];
-                 ++neighbour) {
-                const auto neighbour_cell = adjacency.neighbour_cells()[neighbour];
-                if (cell_min_label[neighbour_cell] >= best_label) {
-                    continue;
-                }
-                for (auto neighbour_item = grid.cell_start()[neighbour_cell];
-                     neighbour_item < grid.cell_start()[neighbour_cell + 1];
-                     ++neighbour_item) {
-                    const auto neighbour_index = grid.cell_items()[neighbour_item];
-                    if (!core[neighbour_index]) {
-                        continue;
-                    }
-                    if (squared_distance(grid, sample_index, neighbour_index) < radius_sq) {
-                        best_label = std::min(best_label, core_label[neighbour_index]);
-                    }
-                }
-                if (best_label == static_cast<LabelType>(1)) {
-                    break;
-                }
-            }
-        }
-        if (best_label != no_label) {
-            predictions[sample_index] = best_label;
-        }
-    });
 }
 
 }  // namespace ffcl

@@ -94,6 +94,7 @@ set(HEADER_FILES
     include/ffcl/kmedoids/PAMBuild.hpp
 
     include/ffcl/dbscan/DBSCAN.hpp
+    include/ffcl/dbscan/GridDBSCAN.hpp
     include/ffcl/hdbscan/HDBSCAN.hpp
 
     include/ffcl/search/Search.hpp
