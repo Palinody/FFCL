@@ -227,6 +227,59 @@ int main() {
 }
 ```
 
+### Choosing the number of clusters
+
+KMeans and KMedoids need `n_clusters` / `n_medoids` up front. When you do not know it, sweep the
+candidate values and keep the one with the highest mean silhouette score — `silhouette()` returns a
+per-sample score in `[-1, 1]`, and `get_average_silhouette()` reduces it to one number.
+
+```cpp
+#include <ffcl/kmeans.hpp>
+#include <ffcl/common/math/heuristics/SilhouetteMethod.hpp>
+#include <cstddef>
+#include <iostream>
+#include <vector>
+
+int main() {
+    using dType                  = float;
+    const std::size_t n_features = 2;
+    std::vector<dType> data      = {
+        0.0f, 0.0f, 0.1f, 0.0f, 0.0f, 0.1f, 0.1f, 0.1f,
+        5.0f, 5.0f, 5.1f, 5.0f, 5.0f, 5.1f, 5.1f, 5.1f,
+        9.0f, 9.0f, 9.1f, 9.0f, 9.0f, 9.1f, 9.1f, 9.1f,
+    };
+
+    std::size_t best_k     = 0;
+    double      best_score = -2.0;
+
+    for (std::size_t k = 2; k <= 6; ++k) {
+        auto kmeans = ffcl::KMeans<dType>(k);
+        kmeans.set_options(ffcl::KMeans<dType>::Options().n_init(10));
+        kmeans.fit<ffcl::Lloyd>(data.begin(), data.end(), n_features);
+
+        const auto labels = kmeans.predict(data.begin(), data.end(), n_features);
+
+        const auto scores = ffcl::common::math::heuristics::silhouette(
+            data.begin(), data.end(), n_features, labels.begin(), labels.end());
+        const auto score =
+            ffcl::common::math::heuristics::get_average_silhouette(scores.begin(), scores.end());
+
+        std::cout << "k = " << k << "  silhouette " << score << '\n';
+
+        if (score > best_score) {
+            best_score = score;
+            best_k     = k;
+        }
+    }
+    std::cout << "best k = " << best_k << '\n';
+}
+```
+
+The same loop works for `ffcl::KMedoids<dType>` with `fit<ffcl::FasterPAM>`. Two caveats: the score is
+computed pairwise, so it costs O(n²) and is worth it only on a subsample for large inputs; and it
+favours convex, well-separated clusters, which is exactly the shape KMeans and KMedoids produce but
+not what DBSCAN or HDBSCAN are for — those need no `k` and should not be tuned this way.
+
 ### DBSCAN
 
 Grid-accelerated up to 3 features, tree traversal above that; the dispatch is automatic. `radius` and
