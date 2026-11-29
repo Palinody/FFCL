@@ -249,7 +249,8 @@ one row. `—` means the library has no implementation for that workload.
 
 **The parallel build scales.** `THREADS_ENABLED=true` runs the Boruvka loops on OpenMP
 threads. At one thread it matches the serial build; at six it is
-3.4x faster on the MST at 2-D, 4.0x faster on the MST at 3-D, 4.4x faster on the MST at 4-D than the serial build on one thread, and HDBSCAN follows it.
+3.4x, 4.0x, 4.4x faster on the MST at 2-, 3- and 4-D than the serial build on one
+thread, and HDBSCAN follows it.
 
 | workload | 2-D ser | 2-D par | 3-D ser | 3-D par | 4-D ser | 4-D par |
 |---|---|---|---|---|---|---|
@@ -316,8 +317,8 @@ and loses 4-D to ArborX and pdbscan (
 | parallel | 21.5 | 19.7 | 41.3 | 42.1 | 81.4 | 88.3 |
 
 Leaf 16 is within 10% of leaf 40 for the MST in both builds, and the gap is the same in
-each: it is a little faster at 2-D and a little slower at 4-D. It helps kNN and hurts the
-build.
+each: a little faster at 2-D, a little slower at 4-D. It helps kNN by up to 8% and hurts
+the build by 1.2x.
 
 **DBSCAN convention.** FFCL's core test is strictly `size() > min_samples` and its radius
 buffer includes the query sample, so `min_samples` = 4 is the value that matches the

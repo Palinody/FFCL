@@ -2,7 +2,8 @@
 # Shared benchmark environment: CPU topology, the busy-wait between runs, the Python interpreter and
 # the OpenMP settings every row is measured with.
 #
-#   FFCL_PYTHON  interpreter with numpy, scikit-learn, scipy and hdbscan (default: python3)
+#   FFCL_PYTHON  interpreter for the Python runners (default: python3); the reference runners need
+#                the packages listed in benchmark_references/README.md
 #   FFCL_CPUS    explicit CPU list to pin to, e.g. "0 2 4 6 8 10" (default: one CPU per physical
 #                core, read from the machine's topology by cpu_topology.sh)
 #

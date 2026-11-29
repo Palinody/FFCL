@@ -440,8 +440,9 @@ def main():
 
     out.append("**The parallel build scales.** `THREADS_ENABLED=true` runs the Boruvka loops on OpenMP")
     out.append("threads. At one thread it matches the serial build; at six it is")
-    out.append(", ".join(f"{ratio(m.get('ffcl-ser','boruvka','dual_tree',d,1), m.get('ffcl-par','boruvka','dual_tree',d,6)):.1f}x faster on the MST at {d}-D"
-                         for d in DIMS) + " than the serial build on one thread, and HDBSCAN follows it.\n")
+    out.append(", ".join(f"{ratio(m.get('ffcl-ser','boruvka','dual_tree',d,1), m.get('ffcl-par','boruvka','dual_tree',d,6)):.1f}x"
+                         for d in DIMS) + " faster on the MST at 2-, 3- and 4-D than the serial build on one")
+    out.append("thread, and HDBSCAN follows it.\n")
     out.append("| workload | 2-D ser | 2-D par | 3-D ser | 3-D par | 4-D ser | 4-D par |")
     out.append("|---|---|---|---|---|---|---|")
     for label, alg, stage, threads in [
@@ -527,8 +528,8 @@ def main():
         out.append(f"| {label} | " + " | ".join(cells) + " |")
     out.append("")
     out.append("Leaf 16 is within 10% of leaf 40 for the MST in both builds, and the gap is the same in")
-    out.append("each: it is a little faster at 2-D and a little slower at 4-D. It helps kNN and hurts the")
-    out.append("build.\n")
+    out.append("each: a little faster at 2-D, a little slower at 4-D. It helps kNN by up to 8% and hurts")
+    out.append("the build by 1.2x.\n")
 
     out.append("**DBSCAN convention.** FFCL's core test is strictly `size() > min_samples` and its radius")
     out.append("buffer includes the query sample, so `min_samples` = 4 is the value that matches the")
