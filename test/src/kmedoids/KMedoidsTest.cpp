@@ -52,35 +52,54 @@ TEST(KMedoidsTest, PredictAssignsEachSquareToOneCluster) {
     EXPECT_NE(predictions[0], predictions[4]);
 }
 
-// FasterPAM and FasterMSC solve the same problem; on a fixture this small both must select the same
-// pair of medoids.
-// Both algorithms must be able to split the two squares, one medoid each.
-//
-// The initial medoids are drawn at random (that is what `select_n_elements` is for, and it used to be
-// broken in a way that always started from samples 0..n-1), so a single run can stop in a local optimum
-// with both medoids in the same square. The assertion is therefore that the algorithm *can* find the
-// split, over a bounded number of starts, not that one particular start does.
-template <template <typename> class Algorithm>
-auto finds_one_medoid_per_square(const std::vector<dType>& data, std::size_t n_features) -> bool {
-    for (std::size_t attempt = 0; attempt < 40; ++attempt) {
-        auto       kmedoids = ffcl::KMedoids<dType>(2);
-        const auto indices  = kmedoids.fit<Algorithm>(data.begin(), data.end(), n_features);
+// FasterPAM and FasterMSC must put one medoid in each square from *every* pair of starting samples, with
+// and without the precomputed distance matrix. This replaces a test that tried 40 random starts and only
+// asked that one of them succeed, which hid the medoid-index and two-medoid bugs.
+template <template <typename> class Algorithm, bool PrecomputePairwiseDistanceMatrix>
+void expect_one_medoid_per_square_from_every_start() {
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
+    const auto n_samples  = data.size() / n_features;
 
-        if (indices.size() == 2 && (indices[0] < 4) != (indices[1] < 4)) {
-            return true;
+    for (std::size_t first = 0; first < n_samples; ++first) {
+        for (std::size_t second = first + 1; second < n_samples; ++second) {
+            auto kmedoids = ffcl::KMedoids<dType, PrecomputePairwiseDistanceMatrix>(2,
+                                                                                    std::vector<std::size_t>{first,
+                                                                                                             second});
+
+            const auto indices = kmedoids.template fit<Algorithm>(data.begin(), data.end(), n_features);
+
+            ASSERT_EQ(indices.size(), 2u);
+            EXPECT_NE(indices[0] < 4, indices[1] < 4)
+                << "start " << first << "," << second << " left both medoids in one square: " << indices[0] << " and "
+                << indices[1];
         }
     }
-    return false;
 }
 
-TEST(KMedoidsTest, FasterPAMAndFasterMSCAgree) {
+TEST(KMedoidsTest, FasterPAMReachesBothSquaresFromEveryStart) {
+    expect_one_medoid_per_square_from_every_start<ffcl::FasterPAM, true>();
+    expect_one_medoid_per_square_from_every_start<ffcl::FasterPAM, false>();
+}
+
+TEST(KMedoidsTest, FasterMSCReachesBothSquaresFromEveryStart) {
+    expect_one_medoid_per_square_from_every_start<ffcl::FasterMSC, true>();
+    expect_one_medoid_per_square_from_every_start<ffcl::FasterMSC, false>();
+}
+
+// The default random start stays covered: it is deterministic now, because every possible start converges.
+TEST(KMedoidsTest, DefaultRandomStartSplitsTheSquares) {
     auto&      data       = Fixture::two_blobs();
     const auto n_features = std::size_t{2};
 
-    EXPECT_TRUE(finds_one_medoid_per_square<ffcl::FasterPAM>(data, n_features))
-        << "FasterPAM never split the two squares in 40 random starts";
-    EXPECT_TRUE(finds_one_medoid_per_square<ffcl::FasterMSC>(data, n_features))
-        << "FasterMSC never split the two squares in 40 random starts";
+    for (const auto algorithm : {0, 1}) {
+        auto kmedoids = ffcl::KMedoids<dType>(2);
+        const auto indices = algorithm == 0 ? kmedoids.fit<ffcl::FasterPAM>(data.begin(), data.end(), n_features)
+                                            : kmedoids.fit<ffcl::FasterMSC>(data.begin(), data.end(), n_features);
+
+        ASSERT_EQ(indices.size(), 2u);
+        EXPECT_NE(indices[0] < 4, indices[1] < 4) << "algorithm " << algorithm;
+    }
 }
 
 // The speculative eager swap loop evaluates a batch of candidates in parallel and then applies the first
