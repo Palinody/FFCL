@@ -1,6 +1,10 @@
 #pragma once
 
+#include "ffcl/common/Utils.hpp"
+
 #include "ffcl/datastruct/bounds/segment/StaticSegment.hpp"
+
+#include <utility>
 
 namespace ffcl::datastruct::bounds::segment {
 
