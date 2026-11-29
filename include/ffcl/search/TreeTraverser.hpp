@@ -10,8 +10,6 @@
 
 #include "ffcl/search/buffer/EdgesBuffer.hpp"
 
-#include "ffcl/search/ClosestPairOfSamples.hpp"
-
 #include "ffcl/datastruct/UnionFind.hpp"
 
 #include <array>
