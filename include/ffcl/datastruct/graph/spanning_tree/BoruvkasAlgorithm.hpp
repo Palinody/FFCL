@@ -133,9 +133,10 @@ class BoruvkasAlgorithm {
     // reference subtree can still be pruned against a query subtree rather than against one leaf.
     static void collect_query_nodes(const NodePtr& root, std::size_t target_count, std::vector<NodePtr>& nodes);
 
-    // Query subtrees handed out per thread and per step. A few per thread is enough to balance the work
-    // and still leaves the subtrees large enough for the query-side bounds to prune.
-    static constexpr std::size_t kQueryNodesPerThread = 4;
+    // Query subtrees handed out per thread and per step. Enough of them to balance the dynamic schedule,
+    // few enough that the subtrees stay large and the query-side bounds keep pruning whole groups of leaves.
+    // Measured at 6 threads: 16 per thread is 7 to 14% faster than 4 (dual-tree MST, leaf 40).
+    static constexpr std::size_t kQueryNodesPerThread = 16;
 
     Options options_;
 };
