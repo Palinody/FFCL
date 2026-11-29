@@ -226,7 +226,8 @@ a consumer sets its own with `target_compile_definitions`.
 ## Using it
 
 Every algorithm takes an indexer. The tree only rearranges the index range, so `data` and `indices`
-must outlive it; the HDBSCAN example above builds one into the alias `Indexer`.
+must outlive it; the HDBSCAN example above builds one into the alias `Indexer`, over the `data`,
+`indices` and `n_features` used below.
 
 ### DBSCAN
 
