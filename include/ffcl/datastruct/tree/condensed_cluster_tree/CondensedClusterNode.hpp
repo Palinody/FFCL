@@ -17,7 +17,8 @@ struct CondensedClusterNode {
     static_assert(std::is_fundamental<ValueType>::value, "ValueType must be a fundamental type.");
 
     using NodeType = CondensedClusterNode<IndexType, ValueType>;
-    using NodePtr  = std::shared_ptr<NodeType>;
+    // owned by their CondensedClusterTree, in one deque, and linked with raw pointers
+    using NodePtr = NodeType*;
 
     using SingleLinkageClusterNodeType = typename SingleLinkageClusterNode<IndexType, ValueType>::NodeType;
     using SingleLinkageClusterNodePtr  = typename SingleLinkageClusterNode<IndexType, ValueType>::NodePtr;
@@ -46,9 +47,7 @@ struct CondensedClusterNode {
     // selected cluster if marked as true if shallower cluster nodes are also marked as selected.
     bool is_selected_;
     // parent pointer used to parse from the leaves to the root and the left/right ones for the opposite direction
-    // as in the single linkage node: children are owned, the parent is not
-    NodeType* parent_ = nullptr;
-    NodePtr   left_, right_;
+    NodePtr parent_ = nullptr, left_ = nullptr, right_ = nullptr;
 };
 
 template <typename IndexType, typename ValueType>

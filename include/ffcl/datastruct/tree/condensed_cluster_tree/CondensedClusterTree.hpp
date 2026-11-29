@@ -6,6 +6,7 @@
 #include "ffcl/datastruct/tree/kdtree/KDTree.hpp"
 #include "ffcl/datastruct/tree/single_linkage_cluster_tree/SingleLinkageClusterTree.hpp"
 
+#include <deque>
 #include <map>
 #include <memory>
 #include <type_traits>
@@ -24,11 +25,12 @@ class CondensedClusterTree {
     static_assert(std::is_fundamental<ValueType>::value, "ValueType must be a fundamental type.");
 
     using CondensedClusterNodeType = CondensedClusterNode<IndexType, ValueType>;
-    using CondensedClusterNodePtr  = std::shared_ptr<CondensedClusterNodeType>;
+    using CondensedClusterNodePtr  = typename CondensedClusterNodeType::NodePtr;
 
-    using SingleLinkageClusterTreeType = SingleLinkageClusterTree<IndexType, ValueType>;
-    using SingleLinkageClusterNodeType = typename SingleLinkageClusterTreeType::SingleLinkageClusterNodeType;
-    using SingleLinkageClusterNodePtr  = typename SingleLinkageClusterTreeType::SingleLinkageClusterNodePtr;
+    using SingleLinkageClusterTreeType   = SingleLinkageClusterTree<IndexType, ValueType>;
+    using SingleLinkageClusterNodeType   = typename SingleLinkageClusterTreeType::SingleLinkageClusterNodeType;
+    using SingleLinkageClusterNodePtr    = typename SingleLinkageClusterTreeType::SingleLinkageClusterNodePtr;
+    using SingleLinkageClusterNodeHandle = typename SingleLinkageClusterTreeType::SingleLinkageClusterNodeHandle;
 
     using ClusterIndexType = IndexType;
 
@@ -64,9 +66,11 @@ class CondensedClusterTree {
         bool        return_leaf_nodes_    = false;
     };
 
-    CondensedClusterTree(SingleLinkageClusterNodePtr single_linkage_cluster_root);
+    // The handle returned by SingleLinkageClusterTree::root(): it keeps the single linkage nodes alive, which
+    // the condensed nodes refer to until predict().
+    CondensedClusterTree(SingleLinkageClusterNodeHandle single_linkage_cluster_root);
 
-    CondensedClusterTree(SingleLinkageClusterNodePtr single_linkage_cluster_root, const Options& options);
+    CondensedClusterTree(SingleLinkageClusterNodeHandle single_linkage_cluster_root, const Options& options);
 
     CondensedClusterTree(const Options& options);
 
@@ -93,32 +97,38 @@ class CondensedClusterTree {
         std::vector<CondensedClusterNodePtr>& selected_condensed_cluster_nodes) const;
 
     Options options_;
+    // keeps the single linkage tree's nodes alive
+    SingleLinkageClusterNodeHandle single_linkage_cluster_root_;
+    // owns the condensed nodes; a deque keeps their addresses stable while it grows
+    std::shared_ptr<std::deque<CondensedClusterNodeType>> storage_;
 
     CondensedClusterNodePtr root_;
 };
 
 // Class template argument deduction (CTAD)
-template <typename SingleLinkageClusterNodePtr>
-CondensedClusterTree(SingleLinkageClusterNodePtr)
-    -> CondensedClusterTree<typename std::remove_pointer_t<SingleLinkageClusterNodePtr>::IndexType,
-                            typename std::remove_pointer_t<SingleLinkageClusterNodePtr>::ValueType>;
+template <typename SingleLinkageClusterNode>
+CondensedClusterTree(std::shared_ptr<SingleLinkageClusterNode>)
+    -> CondensedClusterTree<typename SingleLinkageClusterNode::IndexType,
+                            typename SingleLinkageClusterNode::ValueType>;
 
-template <typename SingleLinkageClusterNodePtr, typename Options>
-CondensedClusterTree(SingleLinkageClusterNodePtr, const Options&)
-    -> CondensedClusterTree<typename std::remove_pointer_t<SingleLinkageClusterNodePtr>::IndexType,
-                            typename std::remove_pointer_t<SingleLinkageClusterNodePtr>::ValueType>;
-
-template <typename IndexType, typename ValueType>
-CondensedClusterTree<IndexType, ValueType>::CondensedClusterTree(
-    SingleLinkageClusterNodePtr single_linkage_cluster_root)
-  : CondensedClusterTree(single_linkage_cluster_root, Options{}) {}
+template <typename SingleLinkageClusterNode, typename Options>
+CondensedClusterTree(std::shared_ptr<SingleLinkageClusterNode>, const Options&)
+    -> CondensedClusterTree<typename SingleLinkageClusterNode::IndexType,
+                            typename SingleLinkageClusterNode::ValueType>;
 
 template <typename IndexType, typename ValueType>
 CondensedClusterTree<IndexType, ValueType>::CondensedClusterTree(
-    SingleLinkageClusterNodePtr single_linkage_cluster_root,
-    const Options&              options)
+    SingleLinkageClusterNodeHandle single_linkage_cluster_root)
+  : CondensedClusterTree(std::move(single_linkage_cluster_root), Options{}) {}
+
+template <typename IndexType, typename ValueType>
+CondensedClusterTree<IndexType, ValueType>::CondensedClusterTree(
+    SingleLinkageClusterNodeHandle single_linkage_cluster_root,
+    const Options&                 options)
   : options_{options}
-  , root_{build(single_linkage_cluster_root)} {
+  , single_linkage_cluster_root_{std::move(single_linkage_cluster_root)}
+  , storage_{std::make_shared<std::deque<CondensedClusterNodeType>>()}
+  , root_{build(single_linkage_cluster_root_.get())} {
     // Don't perform cluster selection if the leaf nodes are requested.
     // The build already marks the leaves as selected.
     if (!options_.return_leaf_nodes_) {
@@ -134,7 +144,7 @@ CondensedClusterTree<IndexType, ValueType>::CondensedClusterTree(
 
 template <typename IndexType, typename ValueType>
 auto CondensedClusterTree<IndexType, ValueType>::build(const SingleLinkageClusterNodePtr& slink_root_node) {
-    auto condensed_cluster_root_node = std::make_shared<CondensedClusterNodeType>(slink_root_node);
+    auto condensed_cluster_root_node = &storage_->emplace_back(slink_root_node);
 
     preorder_traversal_build(condensed_cluster_root_node, slink_root_node);
 
@@ -163,10 +173,9 @@ void CondensedClusterTree<IndexType, ValueType>::preorder_traversal_build(
             // make the new left condensed cluster node
             {
                 // create a new left cluster node split
-                condensed_cluster_node->left_ =
-                    std::make_shared<CondensedClusterNodeType>(single_linkage_cluster_node->left_);
+                condensed_cluster_node->left_ = &storage_->emplace_back(single_linkage_cluster_node->left_);
                 // link the new created left branch node to the current node
-                condensed_cluster_node->left_->parent_ = condensed_cluster_node.get();
+                condensed_cluster_node->left_->parent_ = condensed_cluster_node;
                 // continue to traverse the tree with the new condensed_cluster_node and the left single linkage node
                 // that didn't fall out of the cluster
                 preorder_traversal_build(condensed_cluster_node->left_, single_linkage_cluster_node->left_);
@@ -174,10 +183,9 @@ void CondensedClusterTree<IndexType, ValueType>::preorder_traversal_build(
             // make the new right condensed cluster node
             {
                 // create a new right cluster node split
-                condensed_cluster_node->right_ =
-                    std::make_shared<CondensedClusterNodeType>(single_linkage_cluster_node->right_);
+                condensed_cluster_node->right_ = &storage_->emplace_back(single_linkage_cluster_node->right_);
                 // link the new created right branch node to the current node
-                condensed_cluster_node->right_->parent_ = condensed_cluster_node.get();
+                condensed_cluster_node->right_->parent_ = condensed_cluster_node;
                 // continue to traverse the tree with the new condensed_cluster_node and the right single linkage node
                 // that didn't fall out of the cluster
                 preorder_traversal_build(condensed_cluster_node->right_, single_linkage_cluster_node->right_);

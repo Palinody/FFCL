@@ -38,9 +38,10 @@ class SingleLinkageClusterTree {
     using MinimumSpanningTreeType = mst::EdgesList<IndexType, ValueType>;
     using UnionFindType           = UnionFind<IndexType>;
 
-    using SingleLinkageClusterNodeType = SingleLinkageClusterNode<IndexType, ValueType>;
-    using NodeStorageType              = std::vector<SingleLinkageClusterNodeType>;
-    using SingleLinkageClusterNodePtr  = typename SingleLinkageClusterNodeType::NodePtr;
+    using SingleLinkageClusterNodeType   = SingleLinkageClusterNode<IndexType, ValueType>;
+    using NodeStorageType                = std::vector<SingleLinkageClusterNodeType>;
+    using SingleLinkageClusterNodePtr    = typename SingleLinkageClusterNodeType::NodePtr;
+    using SingleLinkageClusterNodeHandle = typename SingleLinkageClusterNodeType::NodeHandle;
 
     using ClusterIndexType = IndexType;
 
@@ -102,9 +103,9 @@ class SingleLinkageClusterTree {
 
     MinimumSpanningTreeType sorted_mst_;
 
-    // Every node of the tree, in one array. The root handle aliases it, so a condensed tree built from the
-    // root keeps the nodes alive even if this tree goes away first. Declared before the root: `build()` runs
-    // in the root's initialiser and assigns this member, so it has to be constructed first.
+    // Every node of the tree, in one array. The handle returned by root() aliases it, so a condensed tree
+    // built from the root keeps the nodes alive even if this tree goes away first. Declared before the root:
+    // `build()` runs in the root's initialiser and assigns this member, so it has to be constructed first.
     std::shared_ptr<NodeStorageType> nodes_;
 
     SingleLinkageClusterNodePtr root_;
@@ -145,7 +146,8 @@ SingleLinkageClusterTree<IndexType, ValueType>& SingleLinkageClusterTree<IndexTy
 
 template <typename IndexType, typename ValueType>
 constexpr auto SingleLinkageClusterTree<IndexType, ValueType>::root() const {
-    return root_;
+    // an owning handle: it points at the root and shares ownership of the whole node array
+    return SingleLinkageClusterNodeHandle(nodes_, root_);
 }
 
 template <typename IndexType, typename ValueType>
@@ -221,10 +223,8 @@ auto SingleLinkageClusterTree<IndexType, ValueType>::build() -> SingleLinkageClu
             left_node->parent_  = &cluster_node;
             right_node->parent_ = &cluster_node;
 
-            // Non-owning handles: the arena owns every node, so a child must not also own the arena, or the
-            // arena would keep itself alive through its own nodes.
-            cluster_node.left_  = SingleLinkageClusterNodePtr(left_node, [](auto*) {});
-            cluster_node.right_ = SingleLinkageClusterNodePtr(right_node, [](auto*) {});
+            cluster_node.left_  = left_node;
+            cluster_node.right_ = right_node;
 
             // the common representative is one of the two, so clear them before setting it
             component_to_node[representative_1]      = nullptr;
@@ -236,8 +236,7 @@ auto SingleLinkageClusterTree<IndexType, ValueType>::build() -> SingleLinkageClu
 
     nodes_ = std::move(nodes);
 
-    // the root handle aliases the array, so it keeps every node alive
-    return SingleLinkageClusterNodePtr(nodes_, root_node);
+    return root_node;
 }
 
 template <typename IndexType, typename ValueType>
