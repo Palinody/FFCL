@@ -5,11 +5,12 @@ project(ffcl)
 # =============================================================================
 #  FFCL
 #
-#  The tree is split into three independent parts:
+#  The tree is split into four independent parts:
 #
 #    include/  src/   the library itself (header-only, src/ has one translation unit)
 #    test/            fast functional unit tests (should stay well under a minute)
 #    benchmark/       dataset-driven measurements of FFCL
+#    benchmark_references/  the comparison against other libraries (own CMake project)
 #
 #  Every build directory lives under build/:
 #
