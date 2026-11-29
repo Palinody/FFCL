@@ -1,13 +1,29 @@
-# Build directories
+# Build directories. Every build lives under a build/ folder:
+#   build/                     the library
+#   test/build/                the unit tests
+#   benchmark/build/           the FFCL benchmark
+#   benchmark/build-par/       the same benchmark with THREADS_ENABLED=true
+#   benchmark_references/build the reference adapters
 build/
-build_*/
+*/build/
+*/build-*/
 cmake-build-*/
 Testing/
 
-# Everything the benchmark generates: datasets (mnist.txt alone is ~187 MB), plots and the raw
-# result files. All of it is produced by the scripts in benchmark/scripts/, so it stays out of the
-# repository; benchmark/README.md holds the tables, which are what a reader wants.
+# Everything the benchmark generates: datasets (mnist.txt alone is ~187 MB), plots and the raw result
+# files. All of it is produced by the scripts in benchmark/scripts/ and
+# benchmark_references/scripts/, so it stays out of the repository; the READMEs hold the tables,
+# which are what a reader wants.
 benchmark/bin
+benchmark_references/bin
+
+# The cloned third-party libraries and their installed prefix. The adapters, scripts and README next
+# to them are part of the project.
+benchmark_references/*
+!benchmark_references/CMakeLists.txt
+!benchmark_references/README.md
+!benchmark_references/src/
+!benchmark_references/scripts/
 
 # Python
 .venv/
@@ -22,6 +38,3 @@ __pycache__/
 .idea/
 *.swp
 .DS_Store
-
-# Reference libraries cloned next to the build for comparison work; not part of the project
-benchmark_references

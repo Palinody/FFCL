@@ -9,18 +9,28 @@
 - [Compiling](#compiling)
 - [How to use](#how-to-use)
 - [Benchmark results](benchmark/README.md)
-- [Multi-dimension, all-library matrix](benchmark/references/README.md)
+- [Multi-dimension, all-library matrix](benchmark_references/README.md)
 
 ## Where things are
 
 ```
-include/ src/   the library (header-only; src/ holds one translation unit)
-test/           fast functional unit tests, mirroring include/ffcl
-benchmark/      dataset-driven measurements against the reference libraries,
-                with the results tables in benchmark/README.md
+include/ src/            the library (header-only; src/ holds one translation unit)
+test/                   fast functional unit tests, mirroring include/ffcl
+benchmark/              dataset-driven measurements of FFCL, tables in benchmark/README.md
+benchmark_references/   the comparison against other libraries: clones, adapters, scripts and the
+                        tables in benchmark_references/README.md
+build/                  the library build
+test/build/             the test build
+benchmark/build/        the benchmark build
+benchmark_references/build/  the reference build
 ```
 
-The unit tests are the place to check correctness; `benchmark/` is where FFCL is compared to FLANN, scikit-learn, scipy and hdbscan on real datasets. See [benchmark/README.md](benchmark/README.md) for the tables and the exact settings used, and [benchmark/references/README.md](benchmark/references/README.md) for the multi-dimension comparison against pico_tree, ArborX, mlpack, pdbscan, pargeo, nanoflann and FLANN.
+The unit tests are the place to check correctness. `benchmark/` measures FFCL on real datasets and
+reports FFCL numbers only; `benchmark_references/` is the only place another library appears, and holds
+the FFCL-versus-references comparison. See [benchmark/README.md](benchmark/README.md) for the FFCL
+tables and [benchmark_references/README.md](benchmark_references/README.md) for the multi-dimension
+comparison against pico_tree, ArborX, mlpack, pdbscan, pargeo, nanoflann, FLANN, sklearn, scipy and
+hdbscan.
 
 ## Architecture
 
@@ -213,8 +223,6 @@ test/                  gtest sources + fixtures (MODE=gtest)
 ```sh
 cd <your_repo>
 git clone <this_repo>
-mkdir build
-cd build
 ```
 
 ## Compiling
@@ -222,8 +230,8 @@ cd build
 ### 1) As a library
 
 ```sh
-cmake ..
-make
+cmake -B build .
+cmake --build build
 ```
 
 This creates `libffcl.so` in `build/`. FFCL is header-only, so you can also just add `include/` to
@@ -232,33 +240,37 @@ your include path.
 ### 2) To run the unit tests
 
 ```sh
-cmake .. -DMODE=gtest
-make -j"$(nproc)"
-ctest
+cmake -B test/build -DMODE=gtest .
+cmake --build test/build -j"$(nproc)"
+ctest --test-dir test/build
 ```
 
 The suite is fast (well under a second) and covers the library function by function.
 
 ### 3) To run the benchmark
 
-The benchmark is a separate build mode: it measures FFCL against FLANN, scikit-learn, scipy and
-hdbscan on generated datasets.
+The benchmark is a separate build mode and measures FFCL only.
 
 ```sh
-python3 benchmark/scripts/MakeClusteringDatasets.py        # -> benchmark/bin/datasets/
-cmake .. -DMODE=benchmark
-make -j"$(nproc)"
-./ffcl_benchmark all                                        # -> benchmark/bin/results/ffcl.json
-python3 benchmark/scripts/benchmark_reference.py            # -> benchmark/bin/results/reference.json
-python3 benchmark/scripts/make_tables.py                    # -> benchmark/README.md
+python3 benchmark/scripts/MakeClusteringDatasets.py   # -> benchmark/bin/datasets/
+cmake -B benchmark/build -DMODE=benchmark .
+cmake --build benchmark/build -j"$(nproc)"
+./benchmark/build/ffcl_benchmark all                  # -> benchmark/bin/results/ffcl.json
+python3 benchmark/scripts/make_tables.py              # -> benchmark/README.md
 ```
 
-`./ffcl_benchmark` also accepts a single stage: `kdtree`, `flann`, `mst`, `hdbscan`, `dbscan`,
-`kmeans`, `kmedoids`. The reference libraries are optional at configure time (PCL, MLPACK); FLANN is
-detected automatically. The resulting tables, the machine they were measured on and the exact settings
+`./benchmark/build/ffcl_benchmark` also accepts a single stage: `kdtree`, `mst`, `hdbscan`, `dbscan`,
+`kmeans`, `kmedoids`. The resulting tables, the machine they were measured on and the exact settings
 are in [benchmark/README.md](benchmark/README.md).
 
-### 4) CMake options
+### 4) The reference comparison
+
+`benchmark_references/` is a standalone CMake project. It clones the reference libraries next to its
+own sources (they are gitignored), builds one adapter per library and merges their measurements with
+the FFCL ones. See [benchmark_references/README.md](benchmark_references/README.md) for the tables and
+the exact commands.
+
+### 5) CMake options
 
 - `-DMODE="gtest"` — build the unit tests
 - `-DMODE="benchmark"` — build the benchmark

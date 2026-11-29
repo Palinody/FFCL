@@ -2,9 +2,8 @@
 
 // Shared harness for the FFCL benchmark.
 //
-// Every measurement is one JSON line, so the FFCL numbers and the reference-library numbers (produced
-// by benchmark/scripts/) share a format and can be merged into the tables by
-// benchmark/scripts/make_tables.py.
+// Every measurement is one JSON line, so a run can be merged and ranked by the scripts in
+// benchmark/scripts/.
 //
 // Timing policy, applied to every single measurement: run the workload `kTries` times and report both
 // the mean and the median. Three tries keeps a full run short while still being able to spot a first
