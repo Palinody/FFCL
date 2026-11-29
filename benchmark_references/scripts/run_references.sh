@@ -3,11 +3,11 @@
 # workload it supports, at 1 and 6 threads where the library is actually parallel. It then measures
 # the Python references for the same dimension.
 #
-#   benchmark_references/scripts/run_references.sh <build_dir> <output_dir>
+#   benchmark_references/scripts/run_references.sh <build_dir> <matrix_dir>
 #
 # <build_dir> is benchmark_references/build. One JSON file per (library, dimension, threads) is
-# written to <output_dir>, plus reference_<d>d.json for the Python rows, in the same schema as the
-# FFCL harness, so aggregate_references.py can merge everything.
+# written to <matrix_dir>/refs, plus <matrix_dir>/reference_<d>d.json for the Python rows, in the
+# same schema as the FFCL harness, so aggregate_references.py can merge everything.
 #
 # Environment:
 #   FFCL_PYTHON  interpreter with numpy, scikit-learn, scipy and hdbscan (default: python3)
@@ -15,7 +15,8 @@
 set -euo pipefail
 
 BUILD="${1:?build directory}"
-OUT="${2:?output directory}"
+MATRIX="${2:?matrix directory}"
+OUT="$MATRIX/refs"
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 # A multi-thread row is the best of this many whole runs, see benchmark/scripts/best_of_runs.py.
 MULTI_THREAD_RUNS=5
@@ -24,7 +25,7 @@ MULTI_THREAD_RUNS=5
 . "$REPO/benchmark/scripts/bench_env.sh"
 
 ffcl_check_governor
-mkdir -p "$OUT"
+mkdir -p "$OUT" "$MATRIX"
 : > "$OUT/stderr.log"
 
 # Single-threaded libraries: one run per workload, threads recorded as 1.
@@ -105,11 +106,11 @@ for dim in ${FFCL_MATRIX_DIMS:-2 3 4}; do
 
     # Every Python row is measured again on every run: a stale file from an earlier run must never be
     # picked up, so it is removed first and a failing interpreter stops the script.
-    local_inputs="$REPO/benchmark/bin/datasets_${dim}d/inputs"
-    rm -f "$OUT/reference_${dim}d.json" "$OUT/reference.json"
-    if FFCL_DATASETS_DIR="$local_inputs" FFCL_RESULTS_DIR="$OUT" \
+    inputs="$REPO/benchmark/bin/datasets_${dim}d/inputs"
+    rm -f "$MATRIX/reference_${dim}d.json" "$MATRIX/reference.json"
+    if FFCL_DATASETS_DIR="$inputs" FFCL_RESULTS_DIR="$MATRIX" \
         "$FFCL_PYTHON" "$REPO/benchmark_references/scripts/benchmark_reference.py" >/dev/null; then
-        mv "$OUT/reference.json" "$OUT/reference_${dim}d.json"
+        mv "$MATRIX/reference.json" "$MATRIX/reference_${dim}d.json"
         echo "  python references ${dim}d done ($FFCL_PYTHON)"
     else
         echo "  error: python references not regenerated for ${dim}d" \

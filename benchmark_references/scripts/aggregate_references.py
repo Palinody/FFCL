@@ -4,7 +4,7 @@
 FFCL is measured in both of its build configurations:
 
     ffcl-ser   THREADS_ENABLED=OFF, the CMake default
-    ffcl-par   THREADS_ENABLED=true, the build the previously published tables used
+    ffcl-par   THREADS_ENABLED=true, the OpenMP loops enabled
 
 Inputs (all produced by the benchmark scripts, none of them versioned). Everything lives under
 benchmark_references/bin/results/matrix/:
@@ -240,6 +240,28 @@ def fmt(value):
     return f"{value:.2f}"
 
 
+def ranked(m, row, dim, threads):
+    """Libraries with a value for this row, fastest first; partial rows are left out."""
+    values = []
+    for library in ROWS[row]:
+        if (library, row) in PARTIAL:
+            continue
+        value = cell(m, row, library, dim, threads)
+        if value is not None:
+            values.append((value, library))
+    return [library for _, library in sorted(values)]
+
+
+def rank_of(m, row, library, dim, threads):
+    order = ranked(m, row, dim, threads)
+    return order.index(library) + 1 if library in order else 0
+
+
+def ordinal(number):
+    suffix = "th" if 10 <= number % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(number % 10, "th")
+    return f"{number}{suffix}"
+
+
 def winner(m, row, dim, threads):
     best_lib, best_value = None, None
     for library in ROWS[row]:
@@ -377,11 +399,11 @@ def main():
     out.append("  0.5 with min_pts = 5 including the sample; MST over mutual reachability with k = 2;")
     out.append("  HDBSCAN `min_cluster_size` = 20, `min_samples` = 1 (k = 2).")
     out.append("- **FFCL builds.** `ffcl-ser` is `THREADS_ENABLED=OFF`, the CMake default; `ffcl-par` is")
-    out.append("  `THREADS_ENABLED=true`, the build the previously published tables used. They run the same")
-    out.append("  algorithm and produce the same MST weight; only the OpenMP loops differ.")
+    out.append("  `THREADS_ENABLED=true`, with the OpenMP loops enabled. They run the same algorithm and")
+    out.append("  produce the same MST weight; only the loops differ.")
     out.append("- **FFCL DBSCAN** is measured at `min_samples` = 4 here. FFCL's core test is strictly")
     out.append("  `size() > min_samples` and its buffer includes the query sample, so 4 is what matches the")
-    out.append("  references' 5. The previously published tables used 5 and are one stricter.")
+    out.append("  references' `min_pts` = 5.")
     out.append("- † marks a row that is not a like-for-like comparison: ArborX stops at the HDBSCAN")
     out.append("  dendrogram and does not extract flat clusters; mlpack's EMST is a plain Euclidean MST,")
     out.append("  not a mutual-reachability one.")
@@ -416,52 +438,44 @@ def main():
     # ---- findings ---------------------------------------------------------------------------
     out.append("## Findings\n")
 
-    out.append("**The parallel build is a pessimisation on this workload.** `THREADS_ENABLED=true` turns")
-    out.append("on the parallel Boruvka path, and it is slower than the serial dual-tree path at every")
-    out.append("dimension and every thread count:\n")
+    out.append("**The parallel build scales.** `THREADS_ENABLED=true` runs the Boruvka loops on OpenMP")
+    out.append("threads. At one thread it matches the serial build; at six it is")
+    out.append(", ".join(f"{ratio(m.get('ffcl-ser','boruvka','dual_tree',d,1), m.get('ffcl-par','boruvka','dual_tree',d,6)):.1f}x faster on the MST at {d}-D"
+                         for d in DIMS) + " than the serial build on one thread, and HDBSCAN follows it.\n")
     out.append("| workload | 2-D ser | 2-D par | 3-D ser | 3-D par | 4-D ser | 4-D par |")
     out.append("|---|---|---|---|---|---|---|")
-    for label, alg, stage in [
-        ("MST dual, 1 thread", "boruvka", "dual_tree"),
-        ("MST dual, 6 threads", "boruvka", "dual_tree"),
-        ("HDBSCAN full, 1 thread", "hdbscan", "full"),
-        ("HDBSCAN full, 6 threads", "hdbscan", "full"),
-        ("DBSCAN, 1 thread", "dbscan", "full"),
-        ("DBSCAN, 6 threads", "dbscan", "full"),
+    for label, alg, stage, threads in [
+        ("MST dual, 1 thread", "boruvka", "dual_tree", 1),
+        ("MST dual, 6 threads", "boruvka", "dual_tree", 6),
+        ("HDBSCAN full, 1 thread", "hdbscan", "full", 1),
+        ("HDBSCAN full, 6 threads", "hdbscan", "full", 6),
+        ("DBSCAN, 1 thread", "dbscan", "full", 1),
+        ("DBSCAN, 6 threads", "dbscan", "full", 6),
     ]:
-        threads = 6 if "6 threads" in label else 1
         cells = []
         for dim in DIMS:
             cells.append(fmt(m.get("ffcl-ser", alg, stage, dim, threads)))
             cells.append(fmt(m.get("ffcl-par", alg, stage, dim, threads)))
         out.append(f"| {label} | " + " | ".join(cells) + " |")
     out.append("")
-    out.append("At 1 thread the parallel MST is")
-    out.append(", ".join(f"{ratio(m.get('ffcl-par','boruvka','dual_tree',d,1), m.get('ffcl-ser','boruvka','dual_tree',d,1)):.1f}x slower at {d}-D"
-                         for d in DIMS))
-    out.append("than the serial one; at 6 threads it is still")
-    out.append(", ".join(f"{ratio(m.get('ffcl-par','boruvka','dual_tree',d,6), m.get('ffcl-ser','boruvka','dual_tree',d,6)):.2f}x slower"
-                         for d in DIMS) + ".")
-    out.append("The serial build does not use the extra cores, but it does not need them: it beats the")
-    out.append("parallel build at 6 threads while running on one. This is the real dual-tree scaling")
-    out.append("problem, and it is in the parallel path, not the traversal. The published tables used the")
-    out.append("parallel build, so their FFCL MST and HDBSCAN rows are pessimistic by that factor.\n")
 
     out.append("**FFCL is not the leader against the specialised C++ trees, but it is close on MST.**")
-    out.append("pico_tree wins the build and the kNN query at every dimension on one thread, and ArborX")
-    out.append("wins the MST and the dendrogram. FFCL's own wins are the threaded kNN row, full HDBSCAN")
-    out.append("against the Python `hdbscan` at every dimension, and DBSCAN at 2-D and 4-D.\n")
+    out.append("pico_tree wins the build at every dimension and the kNN query at 2-D and 4-D on one")
+    out.append("thread; ArborX wins the MST and the dendrogram. FFCL's own wins are the threaded kNN row,")
+    out.append("full HDBSCAN against the Python `hdbscan` at every dimension, and DBSCAN at 2-D and 3-D.\n")
 
-    out.append("**kNN.** FFCL (serial) is behind nanoflann by")
-    out.append(", ".join(f"{ratio(m.get('ffcl-ser','kdtree','knn',d,1), m.get('nanoflann','kdtree','knn',d,1)):.2f}x at {d}-D"
-                         for d in DIMS) + " and behind pico_tree by")
-    out.append(", ".join(f"{ratio(m.get('ffcl-ser','kdtree','knn',d,1), m.get('pico_tree','kdtree','knn',d,1)):.2f}x at {d}-D"
-                         for d in DIMS) + ". It still beats sklearn by")
+    out.append("**kNN.** FFCL (serial) is")
+    out.append(", ".join(f"{ratio(m.get('ffcl-ser','kdtree','knn',d,1), m.get('pico_tree','kdtree','knn',d,1)):.2f}x" for d in DIMS))
+    out.append("behind pico_tree and")
+    out.append(", ".join(f"{ratio(m.get('nanoflann','kdtree','knn',d,1), m.get('ffcl-ser','kdtree','knn',d,1)):.2f}x" for d in DIMS))
+    out.append("faster than nanoflann at 2-, 3- and 4-D. It beats sklearn by")
     out.append(", ".join(f"{ratio(m.get('sklearn','kdtree','knn',d,1), m.get('ffcl-ser','kdtree','knn',d,1)):.2f}x at {d}-D"
                          for d in DIMS) + " and scipy by")
     out.append(", ".join(f"{ratio(m.get('scipy','kdtree','knn',d,1), m.get('ffcl-ser','kdtree','knn',d,1)):.2f}x at {d}-D"
-                         for d in DIMS) + ". It is 5th of the 8 kNN implementations, also behind FLANN and ArborX.")
-    out.append("The parallel build's kNN row is threaded now, so at six threads it is the fastest kNN at")
+                         for d in DIMS) + ".")
+    out.append("It is")
+    out.append(", ".join(f"{ordinal(rank_of(m, 'kNN', 'ffcl-ser', d, 1))} of {len(ranked(m, 'kNN', d, 1))} at {d}-D" for d in DIMS) + ".")
+    out.append("At six threads the parallel build's kNN row is the fastest at")
     out.append(", ".join(f"{d}-D ({m.get('ffcl-par','kdtree','knn',d,6):.2f} ms against ArborX's "
                          f"{m.get('arborx','kdtree','knn',d,6):.2f})" for d in DIMS) + ".\n")
 
@@ -469,8 +483,9 @@ def main():
     out.append(", ".join(f"{m.get('ffcl-ser','kdtree','tree_build',d,1):.2f} ms at {d}-D" for d in DIMS) + ", against")
     out.append(", ".join(f"{m.get('pico_tree','kdtree','tree_build',d,1):.2f}" for d in DIMS) +
                " ms for pico_tree and")
-    out.append(", ".join(f"{m.get('arborx','kdtree','tree_build',d,1):.2f}" for d in DIMS) + " ms for ArborX. It is 4th of 8,")
-    out.append("behind pico_tree, ArborX and FLANN.\n")
+    out.append(", ".join(f"{m.get('arborx','kdtree','tree_build',d,1):.2f}" for d in DIMS) + " ms for ArborX. It is")
+    out.append(", ".join(f"{ordinal(rank_of(m, 'build', 'ffcl-ser', d, 1))} of {len(ranked(m, 'build', d, 1))} at {d}-D" for d in DIMS) + ".")
+    out.append("\n")
 
     out.append("**MST.** With the serial build FFCL takes")
     out.append(", ".join(f"{m.get('ffcl-ser','boruvka','dual_tree',d,1):.0f} ms at {d}-D" for d in DIMS) + ",")
@@ -480,8 +495,9 @@ def main():
     out.append(", ".join(f"{ratio(m.get('ffcl-ser','boruvka','dual_tree',d,1), m.get('arborx','mst','full',d,1)):.2f}x" for d in DIMS))
     out.append("behind ArborX and essentially tied with pargeo, while being")
     out.append(", ".join(f"{ratio(m.get('hdbscan','hdbscan','mst',d,1), m.get('ffcl-ser','boruvka','dual_tree',d,1)):.1f}x" for d in DIMS))
-    out.append("faster than the Python `hdbscan`. The earlier claim that FFCL is 1.7x slower than `hdbscan`")
-    out.append("at 3-D and 4-D came from the parallel build and does not hold for the default one.\n")
+    out.append("faster than the Python `hdbscan`. With six threads the parallel build is the second")
+    out.append("fastest MST behind ArborX at every dimension (")
+    out.append(", ".join(f"{m.get('ffcl-par','boruvka','dual_tree',d,6):.2f} ms at {d}-D" for d in DIMS) + ").\n")
 
     out.append("**HDBSCAN.** FFCL (serial) is")
     out.append(", ".join(f"{ratio(m.get('hdbscan','hdbscan','full',d,1), m.get('ffcl-ser','hdbscan','full',d,1)):.2f}x faster at {d}-D"
@@ -491,13 +507,13 @@ def main():
 
     out.append("**DBSCAN.** With the conventions matched, FFCL wins 2-D (")
     out.append(f"{m.get('ffcl-ser','dbscan','full',2,1):.2f} ms vs pdbscan {m.get('pdbscan','dbscan','full',2,1):.2f})")
-    out.append("and 4-D, but loses 3-D to pdbscan (")
-    out.append(f"{m.get('ffcl-ser','dbscan','full',3,1):.1f} ms vs {m.get('pdbscan','dbscan','full',3,1):.1f}). 3-D is")
-    out.append("FFCL's weak dimension for DBSCAN, as it was in the published tables. DBSCAN does not use")
-    out.append("the extra threads in either build.\n")
+    out.append("and 3-D (")
+    out.append(f"{m.get('ffcl-ser','dbscan','full',3,1):.1f} ms vs pdbscan {m.get('pdbscan','dbscan','full',3,1):.1f}),")
+    out.append("and loses 4-D to ArborX and pdbscan (")
+    out.append(f"{m.get('ffcl-ser','dbscan','full',4,1):.1f} ms vs {m.get('arborx','dbscan','full',4,1):.1f} and "
+               f"{m.get('pdbscan','dbscan','full',4,1):.1f}). DBSCAN is threaded in both builds.\n")
 
-    out.append("**Leaf 16 is only a trap for the parallel build.** Dual-tree MST, leaf 40 against")
-    out.append("leaf 16, 1 thread:\n")
+    out.append("**Leaf 16.** Dual-tree MST, leaf 40 against leaf 16, 1 thread:\n")
     out.append("| build | 2-D l40 | 2-D l16 | 3-D l40 | 3-D l16 | 4-D l40 | 4-D l16 |")
     out.append("|---|---|---|---|---|---|---|")
     for label, base, tuned_measurements, library in [
@@ -510,22 +526,13 @@ def main():
             cells.append(fmt(tuned_measurements.get(library, "boruvka", "dual_tree", dim, 1)))
         out.append(f"| {label} | " + " | ".join(cells) + " |")
     out.append("")
-    out.append("With the serial build leaf 16 is flat for the MST (")
-    out.append(", ".join(f"{ratio(tuned.get('ffcl-ser','boruvka','dual_tree',d,1), m.get('ffcl-ser','boruvka','dual_tree',d,1)):.2f}x at {d}-D"
-                         for d in DIMS))
-    out.append("). With the parallel build it is")
-    out.append(", ".join(f"{ratio(tuned_par.get('ffcl-par','boruvka','dual_tree',d,1), m.get('ffcl-par','boruvka','dual_tree',d,1)):.0f}x worse at {d}-D"
-                         for d in DIMS))
-    out.append("— the 22x 2-D regression from the performance work. So the leaf-16 blowup is another")
-    out.append("symptom of the parallel path, not of the traversal itself. Leaf 16 still helps kNN")
-    out.append("slightly and hurts the build by 1.5x.\n")
+    out.append("Leaf 16 is within 10% of leaf 40 for the MST in both builds, and the gap is the same in")
+    out.append("each: it is a little faster at 2-D and a little slower at 4-D. It helps kNN and hurts the")
+    out.append("build.\n")
 
-    out.append("**DBSCAN convention.** The published rows used `min_samples` = 5, one stricter than the")
-    out.append("references' `min_pts` = 5. Re-measured at 4, FFCL's DBSCAN time changes by")
-    out.append(", ".join(f"{(1 / ratio(published.get('ffcl-par','dbscan','full',d,1), m.get('ffcl-par','dbscan','full',d,1)) - 1) * 100:+.0f}% at {d}-D"
-                         for d in DIMS))
-    out.append("— within run-to-run noise. The effect is small and does not change any ranking, but the")
-    out.append("published rows were not quite like-for-like and are now corrected.\n")
+    out.append("**DBSCAN convention.** FFCL's core test is strictly `size() > min_samples` and its radius")
+    out.append("buffer includes the query sample, so `min_samples` = 4 is the value that matches the")
+    out.append("references' `min_pts` = 5. The tables use 4 throughout.\n")
 
     out.append("## Reproducing\n")
     out.append("```sh")
@@ -542,15 +549,15 @@ def main():
     out.append("python3 benchmark/scripts/MakeClusteringDatasets.py")
     out.append("FFCL_N_FEATURES=3 FFCL_DATASETS_ROOT=benchmark/bin/datasets_3d python3 benchmark/scripts/MakeClusteringDatasets.py")
     out.append("FFCL_N_FEATURES=4 FFCL_DATASETS_ROOT=benchmark/bin/datasets_4d python3 benchmark/scripts/MakeClusteringDatasets.py")
-    out.append("./benchmark/scripts/run_matrix.sh benchmark/build           benchmark_references/bin/results/matrix/ser")
-    out.append("./benchmark/scripts/run_matrix.sh benchmark/build-par        benchmark_references/bin/results/matrix/par")
+    out.append("./benchmark/scripts/run_matrix.sh benchmark/build     benchmark_references/bin/results/matrix/ser")
+    out.append("./benchmark/scripts/run_matrix.sh benchmark/build-par benchmark_references/bin/results/matrix/par")
     out.append("")
     out.append("# reference rows, plus the Python references")
     out.append("./benchmark_references/scripts/run_references.sh benchmark_references/build benchmark_references/bin/results/matrix")
     out.append("")
     out.append("# FFCL DBSCAN at min_samples=4, both builds")
-    out.append("./benchmark_references/scripts/run_ffcl_dbscan4.sh benchmark/build benchmark_references/bin/results/matrix/dbscan4")
-    out.append("./benchmark_references/scripts/run_ffcl_dbscan4.sh benchmark/build-par  benchmark_references/bin/results/matrix/dbscan4_par")
+    out.append("./benchmark_references/scripts/run_ffcl_dbscan4.sh benchmark/build     benchmark_references/bin/results/matrix/dbscan4")
+    out.append("./benchmark_references/scripts/run_ffcl_dbscan4.sh benchmark/build-par benchmark_references/bin/results/matrix/dbscan4_par")
     out.append("")
     out.append("python3 benchmark_references/scripts/aggregate_references.py   # writes benchmark_references/README.md")
     out.append("```")
@@ -587,12 +594,12 @@ def main():
     out.append("  the reference leaf of 40. The EMST row is, through `DualTreeBoruvka(Tree*)`.\n")
     out.append("- **One executable per library.** Linking mlpack/armadillo into the same binary as")
     out.append("  nanoflann slowed the nanoflann 4-D kNN loop from 0.68 to 0.86 ms (26%), which would have")
-    out.append("  biased the table. Each library now builds and runs on its own.\n")
+    out.append("  biased the table. Each library builds and runs on its own.\n")
     out.append("- **pdbscan and pargeo cannot share a binary.** Both vendor a different parlay scheduler;")
     out.append("  linking both makes the scheduler singleton resolve to the wrong layout and segfaults.\n")
     out.append("- **FLANN must use `KDTreeSingleIndexParams(leaf)`**, not `KDTreeIndexParams(leaf)`. The")
-    out.append("  latter's argument is the number of randomised trees, which is why FFCL's own published")
-    out.append("  FLANN build row is ~80 ms instead of ~0.8 ms. `refbench_flann` uses the single-tree params.\n")
+    out.append("  latter's argument is the number of randomised trees, which turns the ~0.8 ms build row")
+    out.append("  into ~80 ms. `refbench_flann` uses the single-tree params.\n")
     out.append("- **`perf` is unusable** (`perf_event_paranoid` = 4), so everything here is wall-clock by")
     out.append("  ablation, not a profile.\n")
 
