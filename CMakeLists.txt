@@ -220,6 +220,7 @@ if(MODE STREQUAL "gtest")
         test/src/common/IteratorRangeTest.cpp
         test/src/common/algorithms/SortingTest.cpp
         test/src/common/algorithms/NthNearestTest.cpp
+        test/src/common/algorithms/RadixSortTest.cpp
         test/src/common/math/linear_algebra/TransposeTest.cpp
         test/src/common/math/linear_algebra/TranslationTest.cpp
         test/src/common/math/random/DistributionsTest.cpp
@@ -273,7 +274,7 @@ if(MODE STREQUAL "gtest")
     endforeach()
 
     set_tests_properties(
-        SortingTest NthNearestTest DistributionsTest SamplingTest VosesAliasMethodTest
+        SortingTest NthNearestTest RadixSortTest DistributionsTest SamplingTest VosesAliasMethodTest
         PROPERTIES LABELS "utilities"
     )
     set_tests_properties(
