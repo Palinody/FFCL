@@ -158,4 +158,34 @@ TEST(SearchTest, BruteForceShortestEdgeIsExact) {
     EXPECT_NEAR(std::get<2>(brute_force), 12.020815280171307, 1e-4);
 }
 
+// Integer features are ranked by the squared Manhattan distance, so the leaf scan's compile-time
+// dimension has to follow the feature type and not assume a Euclidean one.
+TEST(SearchTest, IntegerFeaturesAreRankedByTheSquaredManhattanDistance) {
+    using IntegerType      = std::int32_t;
+    using IntegerIterator  = std::vector<IntegerType>::iterator;
+
+    // one feature, so the Manhattan and the Euclidean distance coincide and the expected index is
+    // unambiguous
+    auto data    = std::vector<IntegerType>{0, 3, 10, 25, 4};
+    auto indices = Fixture::make_indices(data.size());
+
+    auto tree = Fixture::make_kdtree(data, indices, std::size_t{1});
+
+    auto searcher = ffcl::search::Searcher<decltype(tree)>(std::move(tree));
+
+    auto buffer = searcher(ffcl::search::buffer::Unsorted<IntegerIterator>(
+        searcher.features_range_first(0), searcher.features_range_last(0), std::size_t{3}));
+
+    // the query is sample 0 (value 0): itself, then 3 and 4
+    ASSERT_EQ(buffer.size(), 3u);
+    EXPECT_EQ(buffer.closest_index(), 0u);
+    EXPECT_EQ(buffer.closest_distance(), 0);
+
+    const auto distances = buffer.distances();
+    ASSERT_EQ(distances.size(), 3u);
+    EXPECT_EQ(distances[0], 0);
+    EXPECT_EQ(distances[1], 3);
+    EXPECT_EQ(distances[2], 4);
+}
+
 }  // namespace
