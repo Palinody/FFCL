@@ -119,6 +119,8 @@ class DBSCAN {
     using StencilType   = datastruct::grid::CellStencil;
     using AdjacencyType = datastruct::grid::CellAdjacency<GridType>;
 
+    using NodePtr = typename Indexer::NodePtr;
+
     enum class SampleStatus : LabelType { noise = 0 };
 
     // Below this many samples the thread team costs more than the loop it splits.
@@ -140,6 +142,20 @@ class DBSCAN {
     // samples, connect the core samples with a lock-free union-find, then assign the labels. The phases do
     // a little more distance work than the frontier, so they only pay off with several threads.
     auto predict_tree_phases(const search::Searcher<Indexer>& searcher) const -> std::vector<LabelType>;
+
+    // Calls `visitor(sample_index)` for every sample of the subtree of `node` that is strictly within the
+    // radius of the query, and stops as soon as `visitor` returns true. Returns whether it stopped.
+    //
+    // The phases below only need a visiting order and a stopping rule, never the neighbourhood itself, so
+    // they walk the tree directly instead of collecting candidates into a buffer: no allocation, no
+    // per-candidate bookkeeping, and a visitor can abandon a query as soon as it has its answer.
+    template <typename QueryIterator, typename Visitor>
+    static bool visit_within_radius(const Indexer&       indexer,
+                                    const NodePtr&       node,
+                                    const QueryIterator& query_first,
+                                    const QueryIterator& query_last,
+                                    const DataType&      squared_radius,
+                                    Visitor&&            visitor);
 
     template <typename NeighborsIndices, typename VisitedIndices, typename Predictions>
     void predict_inner(NeighborsIndices&                neighbors_indices,
@@ -361,95 +377,163 @@ auto DBSCAN<Indexer>::predict_frontier(const search::Searcher<Indexer>& searcher
 }
 
 template <typename Indexer>
-auto DBSCAN<Indexer>::predict_tree_phases(const search::Searcher<Indexer>& searcher) const -> std::vector<LabelType> {
-    const std::size_t n_samples   = searcher.n_samples();
-    const std::size_t min_samples = options_.min_samples_;
-    const DataType    radius      = options_.radius_;
+template <typename QueryIterator, typename Visitor>
+bool DBSCAN<Indexer>::visit_within_radius(const Indexer&       indexer,
+                                          const NodePtr&       node,
+                                          const QueryIterator& query_first,
+                                          const QueryIterator& query_last,
+                                          const DataType&      squared_radius,
+                                          Visitor&&            visitor) {
+    // every sample of the node is at least this far away: nothing of it is strictly within the radius
+    if (!(datastruct::bounds::squared_min_distance(query_first, query_last, node->bound_) < squared_radius)) {
+        return false;
+    }
+    if (node->is_leaf()) {
+        const auto n_features = indexer.n_features();
 
-    // A radius query that keeps at most `max_capacity` candidates; a capacity of zero is the buffer's
-    // "unbounded" sentinel. Phase 1 caps at `min_samples + 1`, so once the buffer holds that many the
-    // sample is known to be core and the rest of its neighbourhood is not collected.
-    const auto make_neighbourhood_query = [&](std::size_t sample_index, std::size_t max_capacity) {
-        return search::buffer::Unsorted(datastruct::bounds::BallView(searcher.features_range_first(sample_index),
-                                                                     searcher.features_range_last(sample_index),
-                                                                     radius),
-                                        max_capacity);
+        for (auto index_it = node->indices_range_.first(); index_it != node->indices_range_.last(); ++index_it) {
+            const auto sample_first = indexer.begin() + static_cast<std::ptrdiff_t>(*index_it * n_features);
+
+            const auto squared_distance = common::math::heuristics::squared_auto_distance(
+                query_first, query_last, sample_first, sample_first + n_features);
+
+            if (squared_distance < squared_radius && visitor(static_cast<std::size_t>(*index_it))) {
+                return true;
+            }
+        }
+        return false;
+    }
+    // the child on the query's side of the cut first, so the visitors that stop early finish sooner
+    const auto axis       = static_cast<std::size_t>(node->cut_axis_feature_index_);
+    const auto split      = node->cut_value_;
+    const bool go_left    = query_first[axis] < split;
+    const auto near_child = go_left ? node->left_ : node->right_;
+    const auto far_child  = go_left ? node->right_ : node->left_;
+
+    return visit_within_radius(indexer, near_child, query_first, query_last, squared_radius, visitor) ||
+           visit_within_radius(indexer, far_child, query_first, query_last, squared_radius, visitor);
+}
+
+template <typename Indexer>
+auto DBSCAN<Indexer>::predict_tree_phases(const search::Searcher<Indexer>& searcher) const -> std::vector<LabelType> {
+    const std::size_t n_samples      = searcher.n_samples();
+    const DataType    squared_radius = options_.radius_ * options_.radius_;
+    const std::size_t core_threshold = options_.min_samples_ + 1;
+
+    const auto&       indexer = searcher.indexer();
+    const auto        root    = indexer.root();
+    const auto        n_features = indexer.n_features();
+    const auto        samples_first = indexer.begin();
+
+    // The samples are visited in tree order, leaf after leaf: consecutive queries are spatially close and
+    // walk the same nodes, which stay in cache. No phase depends on the visiting order. Internal nodes own
+    // no sample, so the order spans from the leftmost leaf's first index to the rightmost leaf's last one;
+    // index order is the fallback when the leaves do not cover the samples contiguously.
+    const auto tree_order = indexer.samples_in_tree_order();
+    const auto sample_at  = [&tree_order](std::size_t order_index) {
+        return tree_order.empty() ? order_index : static_cast<std::size_t>(tree_order[order_index]);
     };
+    const auto query_first = [&](std::size_t sample_index) {
+        return samples_first + static_cast<std::ptrdiff_t>(sample_index * n_features);
+    };
+    const auto query_last = [&](std::size_t sample_index) { return query_first(sample_index) + n_features; };
 
     // --- phase 1: core samples ---------------------------------------------------------------------
-    // Every sample counts its own neighbourhood and writes only its own flag.
+    // Every sample counts its own neighbourhood and writes only its own flag. The walk stops as soon as
+    // the sample is known to be core, so the rest of its neighbourhood is never looked at.
     auto core = std::vector<char>(n_samples, 0);
 
-    common::parallel_for_indices(
-        n_samples, kMinParallelSamples, [&](const std::size_t sample_index) {
-            const auto neighbour_count = searcher(make_neighbourhood_query(sample_index, min_samples + 1)).size();
+    common::parallel_for_indices(n_samples, kMinParallelSamples, [&](const std::size_t order_index) {
+        const auto  sample_index = sample_at(order_index);
+        std::size_t n_neighbours = 0;
 
-            core[sample_index] = neighbour_count > min_samples ? char{1} : char{0};
-        });
+        visit_within_radius(indexer,
+                            root,
+                            query_first(sample_index),
+                            query_last(sample_index),
+                            squared_radius,
+                            [&n_neighbours, core_threshold](std::size_t) {
+                                return ++n_neighbours >= core_threshold;
+                            });
+
+        core[sample_index] = n_neighbours >= core_threshold ? char{1} : char{0};
+    });
 
     // --- phase 2: connectivity of the core samples --------------------------------------------------
     // Each core sample merges itself with the core samples of its neighbourhood. Only the neighbours with
-    // a larger index are merged, so every core pair is handled once. The union-find is lock free.
+    // a smaller index are merged, so every core pair is handled once. The union-find is lock free and
+    // links the larger root under the smaller one, so a component's root is its smallest core sample.
     auto union_find = datastruct::ConcurrentUnionFind<LabelType>(n_samples);
 
-    common::parallel_for_indices(
-        n_samples, kMinParallelSamples, [&](const std::size_t sample_index) {
-            if (!core[sample_index]) {
-                return;
-            }
-            const auto neighbours_indices = searcher(make_neighbourhood_query(sample_index, 0)).indices();
+    common::parallel_for_indices(n_samples, kMinParallelSamples, [&](const std::size_t order_index) {
+        const auto sample_index = sample_at(order_index);
 
-            for (const auto& neighbour_index : neighbours_indices) {
-                if (neighbour_index > sample_index && core[neighbour_index]) {
-                    union_find.merge(static_cast<LabelType>(sample_index), static_cast<LabelType>(neighbour_index));
-                }
-            }
-        });
+        if (!core[sample_index]) {
+            return;
+        }
+        visit_within_radius(indexer,
+                            root,
+                            query_first(sample_index),
+                            query_last(sample_index),
+                            squared_radius,
+                            [&](std::size_t neighbour_index) {
+                                if (neighbour_index < sample_index && core[neighbour_index]) {
+                                    union_find.merge(static_cast<LabelType>(sample_index),
+                                                     static_cast<LabelType>(neighbour_index));
+                                }
+                                return false;
+                            });
+    });
 
     // --- phase 3: labels ---------------------------------------------------------------------------
-    // A component's representative is its smallest core sample index, so numbering the representatives in
-    // index order is exactly the order in which the sequential frontier expansion discovers the clusters.
+    // A component's root is its smallest core sample index, so numbering the roots in index order is
+    // exactly the order in which the sequential frontier expansion discovers the clusters.
     auto      predictions = std::vector<LabelType>(n_samples, static_cast<LabelType>(SampleStatus::noise));
-    auto      root_label  = std::vector<LabelType>(n_samples, static_cast<LabelType>(0));
     LabelType next_label  = 0;
 
     for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
-        if (!core[sample_index]) {
-            continue;
-        }
-        const auto root = union_find.find(static_cast<LabelType>(sample_index));
-
-        if (root_label[root] == static_cast<LabelType>(0)) {
-            root_label[root] = ++next_label;
+        if (core[sample_index] && union_find.find(static_cast<LabelType>(sample_index)) == sample_index) {
+            predictions[sample_index] = ++next_label;
         }
     }
-    // core samples take their component's label
-    common::parallel_for_indices(n_samples, kMinParallelSamples, [&](const std::size_t sample_index) {
+    // a core sample takes its component's label, which the root already carries
+    common::parallel_for_indices(n_samples, kMinParallelSamples, [&](const std::size_t order_index) {
+        const auto sample_index = sample_at(order_index);
+
         if (core[sample_index]) {
-            predictions[sample_index] = root_label[union_find.find(static_cast<LabelType>(sample_index))];
+            predictions[sample_index] = predictions[union_find.find(static_cast<LabelType>(sample_index))];
         }
     });
     // A non-core sample belongs to the first cluster that reaches it. The frontier expands one cluster to
     // completion before starting the next, so that is the smallest label among its core neighbours; a
     // non-core sample without a core neighbour stays noise.
-    common::parallel_for_indices(n_samples, kMinParallelSamples, [&](const std::size_t sample_index) {
+    common::parallel_for_indices(n_samples, kMinParallelSamples, [&](const std::size_t order_index) {
+        const auto sample_index = sample_at(order_index);
+
         if (core[sample_index]) {
             return;
         }
-        const auto neighbours_indices = searcher(make_neighbourhood_query(sample_index, 0)).indices();
-
         auto best_label = static_cast<LabelType>(SampleStatus::noise);
 
-        for (const auto& neighbour_index : neighbours_indices) {
-            if (!core[neighbour_index]) {
-                continue;
-            }
-            const auto neighbour_label = predictions[neighbour_index];
+        visit_within_radius(indexer,
+                            root,
+                            query_first(sample_index),
+                            query_last(sample_index),
+                            squared_radius,
+                            [&](std::size_t neighbour_index) {
+                                if (!core[neighbour_index]) {
+                                    return false;
+                                }
+                                const auto neighbour_label = predictions[neighbour_index];
 
-            if (best_label == static_cast<LabelType>(SampleStatus::noise) || neighbour_label < best_label) {
-                best_label = neighbour_label;
-            }
-        }
+                                if (best_label == static_cast<LabelType>(SampleStatus::noise) ||
+                                    neighbour_label < best_label) {
+                                    best_label = neighbour_label;
+                                }
+                                // no cluster is numbered below the first one
+                                return best_label == static_cast<LabelType>(1);
+                            });
+
         predictions[sample_index] = best_label;
     });
     return predictions;
