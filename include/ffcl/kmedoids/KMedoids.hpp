@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ffcl/common/Utils.hpp"
+#include "ffcl/common/algorithms/RestartDriver.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 #include "ffcl/common/math/random/Distributions.hpp"
 #include "ffcl/common/math/random/Sampling.hpp"
@@ -175,14 +176,6 @@ std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(
         // if the medoids indices were already assigned, copy them once
         medoids_candidates.emplace_back(medoids_);
     }
-    // make the losses buffer for each centroids candidates
-    auto candidates_losses = std::vector<Data>(medoids_candidates.size());
-
-    // creates a n_candidates vector of vectors (of n_medoids size with each elements initialized to infinity if we
-    // wanted to be precise but common::are_containers_equal checks for datastruct sizes. So we dont need to do
-    // it). We could use only one candidate with a single thread but we make it thread safe this way we dont necessarily
-    // need to initialize with vectors of infinities because
-    auto medoids_candidates_prev = std::vector<std::vector<std::size_t>>(medoids_candidates.size());
 
     // instanciate a pairwise_distance_matrix only if PrecomputePairwiseDistanceMatrix is set to true
     std::unique_ptr<datastruct::PairwiseDistanceMatrix<SamplesIterator>> pairwise_distance_matrix_ptr;
@@ -191,52 +184,30 @@ std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(
         pairwise_distance_matrix_ptr =
             std::make_unique<datastruct::PairwiseDistanceMatrix<SamplesIterator>>(dataset_descriptor);
     }
-#if defined(_OPENMP) && THREADS_ENABLED == true
-#pragma omp parallel for
-#endif
-    for (std::size_t medoid_index = 0; medoid_index < medoids_candidates.size(); ++medoid_index) {
-        auto kmedoids_algorithm =
-            PrecomputePairwiseDistanceMatrix
-                ? KMedoidsAlgorithm(*pairwise_distance_matrix_ptr, medoids_candidates[medoid_index])
-                : KMedoidsAlgorithm(dataset_descriptor, medoids_candidates[medoid_index]);
 
-        std::size_t patience_iteration = 0;
+    using AlgorithmType = KMedoidsAlgorithm<SamplesIterator>;
 
-        for (std::size_t iteration = 0; iteration < options_.max_iter_; ++iteration) {
-#if defined(VERBOSE) && VERBOSE == true
-            // loss before step to also get the initial loss
-            std::cout << kmedoids_algorithm.total_deviation() << " ";
-#endif
+    const auto restart_options = common::algorithms::RestartOptions{
+        options_.max_iter_, options_.early_stopping_, options_.patience_};
 
-            medoids_candidates[medoid_index] = kmedoids_algorithm.step();
-
-            if (options_.early_stopping_ &&
-                common::are_containers_equal(medoids_candidates[medoid_index], medoids_candidates_prev[medoid_index])) {
-                if (patience_iteration == options_.patience_) {
-                    break;
+    const auto [best_index, states] =
+        common::algorithms::run_restarts<AlgorithmType, std::vector<std::size_t>>(
+            medoids_candidates.size(),
+            restart_options,
+            [&](const std::size_t index) {
+                if constexpr (PrecomputePairwiseDistanceMatrix) {
+                    return std::make_unique<AlgorithmType>(*pairwise_distance_matrix_ptr, medoids_candidates[index]);
+                } else {
+                    return std::make_unique<AlgorithmType>(dataset_descriptor, medoids_candidates[index]);
                 }
-                ++patience_iteration;
+            },
+            [](AlgorithmType& algorithm) { return algorithm.step(); },
+            [](AlgorithmType& algorithm) { return algorithm.total_deviation(); },
+            [](const std::vector<std::size_t>& left, const std::vector<std::size_t>& right) {
+                return common::are_containers_equal(left, right);
+            });
 
-            } else {
-                // reset the patience iteration to zero if the medoids have changed
-                patience_iteration = 0;
-            }
-            // save the results from the current step
-            medoids_candidates_prev[medoid_index] = medoids_candidates[medoid_index];
-        }
-#if defined(VERBOSE) && VERBOSE == true
-        // final loss
-        std::cout << kmedoids_algorithm.total_deviation() << " ";
-        std::cout << "\n";
-#endif
-        // save the loss for each candidate
-        candidates_losses[medoid_index] = kmedoids_algorithm.total_deviation();
-    }
-    // find the index of the medoids indices container with the lowest loss
-    const std::size_t min_loss_index =
-        common::math::statistics::argmin(candidates_losses.begin(), candidates_losses.end());
-    // return best centroids accordingly to the lowest loss
-    medoids_ = medoids_candidates[min_loss_index];
+    medoids_ = states[best_index];
 
     return medoids_;
 }
@@ -263,8 +234,7 @@ std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(
     if (medoids_.empty()) {
         for (std::size_t medoid_index = 0; medoid_index < options_.n_init_; ++medoid_index) {
             const auto random_medoids = common::math::random::make_n_elements_from_interval<std::size_t>(
-                n_medoids_,
-                {0, pairwise_distance_matrix.n_rows()});
+                n_medoids_, {0, pairwise_distance_matrix.n_rows()});
 
             // default initialization of the medoids indices if not initialized
             medoids_candidates.emplace_back(random_medoids);
@@ -273,58 +243,26 @@ std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(
         // if the medoids indices were already assigned, copy them once
         medoids_candidates.emplace_back(medoids_);
     }
-    // make the losses buffer for each centroids candidates
-    auto candidates_losses = std::vector<Data>(medoids_candidates.size());
 
-    // creates a n_candidates vector of vectors (of n_medoids size with each elements initialized to infinity if we
-    // wanted to be precise but common::are_containers_equal checks for datastruct sizes. So we dont need to do
-    // it). We could use only one candidate with a single thread but we make it thread safe this way we dont necessarily
-    // need to initialize with vectors of infinities because
-    auto medoids_candidates_prev = std::vector<std::vector<std::size_t>>(medoids_candidates.size());
+    using AlgorithmType = KMedoidsAlgorithm<SamplesIterator>;
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
-#pragma omp parallel for
-#endif
-    for (std::size_t medoid_index = 0; medoid_index < medoids_candidates.size(); ++medoid_index) {
-        auto kmedoids_algorithm = KMedoidsAlgorithm(pairwise_distance_matrix, medoids_candidates[medoid_index]);
+    const auto restart_options = common::algorithms::RestartOptions{
+        options_.max_iter_, options_.early_stopping_, options_.patience_};
 
-        std::size_t patience_iteration = 0;
+    const auto [best_index, states] =
+        common::algorithms::run_restarts<AlgorithmType, std::vector<std::size_t>>(
+            medoids_candidates.size(),
+            restart_options,
+            [&](const std::size_t index) {
+                return std::make_unique<AlgorithmType>(pairwise_distance_matrix, medoids_candidates[index]);
+            },
+            [](AlgorithmType& algorithm) { return algorithm.step(); },
+            [](AlgorithmType& algorithm) { return algorithm.total_deviation(); },
+            [](const std::vector<std::size_t>& left, const std::vector<std::size_t>& right) {
+                return common::are_containers_equal(left, right);
+            });
 
-        for (std::size_t iteration = 0; iteration < options_.max_iter_; ++iteration) {
-#if defined(VERBOSE) && VERBOSE == true
-            // loss before step to also get the initial loss
-            std::cout << kmedoids_algorithm.total_deviation() << " ";
-#endif
-
-            medoids_candidates[medoid_index] = kmedoids_algorithm.step();
-
-            if (options_.early_stopping_ &&
-                common::are_containers_equal(medoids_candidates[medoid_index], medoids_candidates_prev[medoid_index])) {
-                if (patience_iteration == options_.patience_) {
-                    break;
-                }
-                ++patience_iteration;
-
-            } else {
-                // reset the patience iteration to zero if the medoids have changed
-                patience_iteration = 0;
-            }
-            // save the results from the current step
-            medoids_candidates_prev[medoid_index] = medoids_candidates[medoid_index];
-        }
-#if defined(VERBOSE) && VERBOSE == true
-        // last loss
-        std::cout << kmedoids_algorithm.total_deviation() << " ";
-        std::cout << "\n";
-#endif
-        // save the loss for each candidate
-        candidates_losses[medoid_index] = kmedoids_algorithm.total_deviation();
-    }
-    // find the index of the medoids indices container with the lowest loss
-    const std::size_t min_loss_index =
-        common::math::statistics::argmin(candidates_losses.begin(), candidates_losses.end());
-    // update the medoids accordingly to the lowest loss
-    medoids_ = medoids_candidates[min_loss_index];
+    medoids_ = states[best_index];
 
     return medoids_;
 }

@@ -322,6 +322,63 @@ TYPED_TEST(KDTreeAlgorithmsTestFixture, PrintQuickselectMedianRangeTest) {
 }
 // */
 
+// A node holding exactly two samples must pick its split axis from its own two samples. It used to
+// build the bounding box of the whole dataset instead, so every such node scanned every sample and
+// always cut the same axis. Invisible at leaf 40 (those nodes are leaves), but at leaf 1 it made the
+// median build 60 ms instead of 2 ms.
+TYPED_TEST(KDTreeAlgorithmsTestFixture, TwoSampleNodeSelectsItsOwnSpreadAxis) {
+    using DataType = TypeParam;
+
+    using IndicesIterator = typename std::vector<std::size_t>::iterator;
+    using SamplesIterator = typename std::vector<DataType>::iterator;
+    using BoundType       = ffcl::datastruct::bounds::AABBWithCentroid<
+        ffcl::datastruct::bounds::segment::LowerBoundAndUpperBound<DataType>>;
+
+    // The dataset is wide on the first axis and narrow on the second one, so a box built from the
+    // whole dataset always answers 0.
+    auto samples = std::vector<DataType>{0, 0, 0, 1, 100, 0, 100, 1};
+    // The node holds the two samples that differ on the second axis only, so its own box answers 1.
+    auto indices = std::vector<std::size_t>{0, 1};
+
+    const auto axis =
+        ffcl::datastruct::kdtree::algorithms::select_largest_variance_axis<IndicesIterator, SamplesIterator, BoundType>(
+            indices.begin(),
+            indices.end(),
+            samples.begin(),
+            samples.end(),
+            /*n_features=*/2,
+            /*n_samples_rate=*/0.1);
+
+    EXPECT_EQ(axis, 1u) << "the axis has to come from the node's two samples, not from the whole dataset";
+}
+
+// Same for the masked overload: the mask restricts the answer to the masked features, but the box it
+// is derived from still has to be the node's own.
+TYPED_TEST(KDTreeAlgorithmsTestFixture, TwoSampleNodeSelectsItsOwnSpreadAxisWithAMask) {
+    using DataType = TypeParam;
+
+    using IndicesIterator = typename std::vector<std::size_t>::iterator;
+    using SamplesIterator = typename std::vector<DataType>::iterator;
+    using BoundType       = ffcl::datastruct::bounds::AABBWithCentroid<
+        ffcl::datastruct::bounds::segment::LowerBoundAndUpperBound<DataType>>;
+
+    auto samples = std::vector<DataType>{0, 0, 0, 1, 100, 0, 100, 1};
+    auto indices = std::vector<std::size_t>{0, 1};
+    auto mask    = std::vector<std::size_t>{0, 1};
+
+    const auto axis =
+        ffcl::datastruct::kdtree::algorithms::select_largest_variance_axis<IndicesIterator, SamplesIterator, BoundType>(
+            indices.begin(),
+            indices.end(),
+            samples.begin(),
+            samples.end(),
+            /*n_features=*/2,
+            /*n_samples_rate=*/0.1,
+            mask);
+
+    EXPECT_EQ(axis, 1u);
+}
+
 int main(int argc, char** argv) {
     testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();

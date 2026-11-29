@@ -33,7 +33,8 @@ from sklearn.preprocessing import StandardScaler, MinMaxScaler
 
 VERBOSE = True
 # Set to False to skip the MNIST download (it is by far the slowest part of this script).
-MAKE_MNIST = True
+# FFCL_MAKE_MNIST=0 does the same from the environment.
+MAKE_MNIST = os.environ.get("FFCL_MAKE_MNIST", "1") != "0"
 
 # processing on input data
 SCALE_MULTIPLIER = 10
@@ -42,7 +43,7 @@ DATA_TYPE = np.float32
 
 # n_samples for all the toy datasets except mnist
 n_samples = 10000
-n_features = 2
+n_features = int(os.environ.get("FFCL_N_FEATURES") or 2)
 # None to load everything else specify
 n_samples_mnist = None
 n_samples_mnist = n_samples
@@ -51,11 +52,34 @@ RESCALE_MNIST = True
 # np.random.seed(1)
 random_state = 7
 
-noisy_circles = datasets.make_circles(
-    n_samples=n_samples, factor=0.5, noise=0.05, random_state=random_state
+def make_two_feature_dataset(generator, noise, seed):
+    """Generate a two-feature set and pad it to `n_features` with Gaussian columns.
+
+    `make_circles` and `make_moons` always return two columns, whatever the requested feature count,
+    so the 3-D and 4-D runs would otherwise mix 2-D data into them. The extra columns are drawn at the
+    generator's own noise level, and the two generated columns are left untouched, which keeps the
+    2-D files byte-identical.
+    """
+    inputs, labels = generator()
+
+    if n_features > 2:
+        rng = np.random.RandomState(seed)
+        inputs = np.hstack((inputs, rng.normal(scale=noise, size=(len(inputs), n_features - 2))))
+
+    return inputs, labels
+
+
+noisy_circles = make_two_feature_dataset(
+    lambda: datasets.make_circles(
+        n_samples=n_samples, factor=0.5, noise=0.05, random_state=random_state
+    ),
+    noise=0.05,
+    seed=random_state + 3,
 )
-noisy_moons = datasets.make_moons(
-    n_samples=n_samples, noise=0.1, random_state=random_state
+noisy_moons = make_two_feature_dataset(
+    lambda: datasets.make_moons(n_samples=n_samples, noise=0.1, random_state=random_state),
+    noise=0.1,
+    seed=random_state + 4,
 )
 blobs = datasets.make_blobs(
     n_samples=n_samples, n_features=n_features, random_state=random_state
@@ -282,7 +306,9 @@ def write_datasets(root_folder):
 
 
 # Where the datasets live: benchmark/bin/datasets/{inputs,targets}
-DATASETS_ROOT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "bin", "datasets")
+DATASETS_ROOT = os.environ.get("FFCL_DATASETS_ROOT") or os.path.join(
+    os.path.dirname(os.path.realpath(__file__)), "..", "bin", "datasets"
+)
 
 if __name__ == "__main__":
     # ref lib: https://scikit-learn.org/stable/modules/classes.html

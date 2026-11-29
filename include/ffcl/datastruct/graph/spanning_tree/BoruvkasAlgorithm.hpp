@@ -1,9 +1,11 @@
 #pragma once
 
+#include "ffcl/common/Parallel.hpp"
 #include "ffcl/common/Timer.hpp"
 #include "ffcl/common/Utils.hpp"
 
 #include "ffcl/datastruct/UnionFind.hpp"
+#include "ffcl/datastruct/graph/spanning_tree/ComponentShortestEdges.hpp"
 #include "ffcl/datastruct/graph/spanning_tree/CoreDistances.hpp"
 #include "ffcl/datastruct/graph/spanning_tree/MSTBuilder.hpp"
 #include "ffcl/datastruct/graph/spanning_tree/MinimumSpanningTree.hpp"
@@ -13,20 +15,13 @@
 
 #include "ffcl/search/Search.hpp"
 
-#include <cassert>
-#include <cstddef>
-#include <functional>
-#include <memory>
-#include <numeric>
-#include <tuple>
-#include <unordered_map>
-#include <unordered_set>
-#include <vector>
-
 #include <algorithm>
+#include <cassert>
 #include <cmath>
+#include <cstddef>
 #include <memory>
-#include <unordered_map>
+#include <tuple>
+#include <vector>
 
 #if defined(_OPENMP) && THREADS_ENABLED == true
 #include <omp.h>
@@ -56,6 +51,9 @@ class BoruvkasAlgorithm {
     using SquaredCoreDistancesArrayType = datastruct::mst::CoreDistancesArray<ValueType>;
 
     using MSTBuilderType = MSTBuilder<IndexType, ValueType>;
+
+    // Shortest outgoing edge of every component, reduced over the per-thread buffers of a step.
+    using ComponentShortestEdgesType = datastruct::mst::ComponentShortestEdges<IndexType, ValueType>;
 
     struct Options {
         Options() = default;
@@ -105,8 +103,9 @@ class BoruvkasAlgorithm {
   private:
     void step_sequential(const search::Searcher<Indexer>& searcher, MSTBuilderType& mst_builder) const;
 
+    // `core_distances` is null for the plain Euclidean MST and set for the mutual reachability one.
     void step_sequential(const search::Searcher<Indexer>& searcher,
-                         const CoreDistancesArrayType&    core_distances,
+                         const CoreDistancesArrayType*    core_distances,
                          MSTBuilderType&                  mst_builder) const;
 
     using NodePtr        = typename Indexer::NodePtr;
@@ -114,18 +113,30 @@ class BoruvkasAlgorithm {
 
     // Merge the per-component shortest edges of one Boruvka step into the builder. The buffer works in
     // squared space, so the weight is converted back once per merged edge.
-    void merge_shortest_edges(const std::vector<EdgeType>& component_to_shortest_edges,
-                              MSTBuilderType&              mst_builder) const;
+    void merge_shortest_edges(const ComponentShortestEdgesType& component_shortest_edges,
+                              MSTBuilderType&                   mst_builder) const;
 
     void step_dual_tree_sequential(const search::Searcher<Indexer>&     searcher,
                                    const SquaredCoreDistancesArrayType& squared_core_distances,
+                                   ComponentShortestEdgesType&          component_shortest_edges,
                                    MSTBuilderType&                      mst_builder) const;
 
-    void step_dual_tree_parallel(const search::Searcher<Indexer>&     searcher,
-                                 const SquaredCoreDistancesArrayType& squared_core_distances,
-                                 MSTBuilderType&                      mst_builder) const;
+    void step_dual_tree_parallel(const search::Searcher<Indexer>&              searcher,
+                                 const SquaredCoreDistancesArrayType&          squared_core_distances,
+                                 const std::vector<NodePtr>&                   query_nodes,
+                                 std::vector<std::unique_ptr<EdgeBufferType>>& edge_buffers,
+                                 ComponentShortestEdgesType&                   component_shortest_edges,
+                                 MSTBuilderType&                               mst_builder) const;
 
-    static void collect_leaves(const NodePtr& node, std::vector<NodePtr>& leaves);
+    // Disjoint query nodes that together cover every sample, about `target_count` of them. Handing out
+    // whole subtrees instead of single leaves keeps the internal query nodes and their bounds, so a
+    // reference subtree can still be pruned against a query subtree rather than against one leaf.
+    static void collect_query_nodes(const NodePtr& root, std::size_t target_count, std::vector<NodePtr>& nodes);
+
+    // Query subtrees handed out per thread and per step. Enough of them to balance the dynamic schedule,
+    // few enough that the subtrees stay large and the query-side bounds keep pruning whole groups of leaves.
+    // Measured at 6 threads: 16 per thread is 7 to 14% faster than 4 (dual-tree MST, leaf 40).
+    static constexpr std::size_t kQueryNodesPerThread = 16;
 
     Options options_;
 };
@@ -143,86 +154,57 @@ BoruvkasAlgorithm<Indexer>& BoruvkasAlgorithm<Indexer>::set_options(const Option
 template <typename Indexer>
 void BoruvkasAlgorithm<Indexer>::step_sequential(const search::Searcher<Indexer>& searcher,
                                                  MSTBuilderType&                  mst_builder) const {
-    // keep track of the shortest edge from a component's sample index to a sample index thats not within the
-    // same component
-    auto components_closest_edge = std::unordered_map<IndexType, EdgeType>{};
-
-    for (std::size_t query_index = 0; query_index < searcher.n_samples(); ++query_index) {
-        const auto component_representative = mst_builder.find(query_index);
-        // initialize a nearest neighbor buffer to compare the query_index with sample indices that don't belong to
-        // the same component using the UnionFind data structure
-        auto nn_buffer_query = searcher(search::buffer::WithUnionFind(searcher.features_range_first(query_index),
-                                                                      searcher.features_range_last(query_index),
-                                                                      mst_builder.get_union_find_const_ref(),
-                                                                      component_representative,
-                                                                      static_cast<IndexType>(1)));
-
-        // the furthest nearest neighbor is also the closest in this case since we query only 1 neighbor
-        const auto nearest_neighbor_index    = nn_buffer_query.furthest_index();
-        const auto nearest_neighbor_distance = nn_buffer_query.furthest_distance();
-
-        // Set the default distance using common::infinity if no edge exists for this component
-        auto current_closest_edge_distance = common::infinity<ValueType>();
-
-        if (components_closest_edge.find(component_representative) != components_closest_edge.end()) {
-            current_closest_edge_distance = std::get<2>(components_closest_edge[component_representative]);
-        }
-        // update the current shortest edge if the nearest_neighbor_distance is indeed shortest than the current
-        // shortest edge distance
-        if (nearest_neighbor_distance < current_closest_edge_distance) {
-            components_closest_edge[component_representative] =
-                EdgeType{query_index, nearest_neighbor_index, nearest_neighbor_distance};
-        }
-    }
-    // merge components based on the best edges found in each component so far
-    for (const auto& [component_representative, edge] : components_closest_edge) {
-        assert(std::get<2>(edge) < common::infinity<ValueType>());
-        common::ignore_parameters(component_representative);
-        mst_builder.merge_components(edge);
-    }
+    step_sequential(searcher, nullptr, mst_builder);
 }
 
 template <typename Indexer>
 void BoruvkasAlgorithm<Indexer>::step_sequential(const search::Searcher<Indexer>& searcher,
-                                                 const CoreDistancesArrayType&    core_distances,
+                                                 const CoreDistancesArrayType*    core_distances,
                                                  MSTBuilderType&                  mst_builder) const {
-    // keep track of the shortest edge from a component's sample index to a sample index thats not within the
-    // same component
-    auto components_closest_edge = std::unordered_map<IndexType, EdgeType>{};
+    // The shortest edge of every component, in a flat array indexed by the component representative. The
+    // datasets are shuffled, so a hash map keyed by representative is a lookup per query for no reason.
+    auto components_closest_edge = ComponentShortestEdgesType(searcher.n_samples());
 
-    for (std::size_t query_index = 0; query_index < searcher.n_samples(); ++query_index) {
+    // Query the samples in tree order rather than in index order. The leaves are contiguous in the index
+    // array, so consecutive queries walk the same nodes and the tree stays warm; the results are stored by
+    // component, so nothing depends on the order.
+    const auto index_range = searcher.indexer().samples_in_tree_order();
+    const auto n_queries   = index_range.size();
+
+    for (std::size_t query_position = 0; query_position < n_queries; ++query_position) {
+        const auto query_index              = static_cast<IndexType>(index_range[query_position]);
         const auto component_representative = mst_builder.find(query_index);
-        // Initialize a nearest neighbor buffer to compare the query_index with sample indices that don't belong to
+
+        // initialize a nearest neighbor buffer to compare the query_index with sample indices that don't belong to
         // the same component using the UnionFind data structure
-        auto nn_buffer_query = searcher(search::buffer::WithUnionFind(searcher.features_range_first(query_index),
-                                                                      searcher.features_range_last(query_index),
-                                                                      mst_builder.get_union_find_const_ref(),
-                                                                      component_representative,
-                                                                      static_cast<IndexType>(1)));
+        auto nn_buffer_query = search::buffer::WithUnionFind(searcher.features_range_first(query_index),
+                                                             searcher.features_range_last(query_index),
+                                                             mst_builder.get_union_find_const_ref(),
+                                                             component_representative,
+                                                             static_cast<IndexType>(1));
 
-        // The furthest nearest neighbor is also the closest in this case since we query only 1 neighbor
-        const auto nearest_neighbor_index    = nn_buffer_query.furthest_index();
-        const auto nearest_neighbor_distance = nn_buffer_query.furthest_distance();
-
-        // Set the default distance using common::infinity if no edge exists for this component
-        auto current_closest_edge_distance = common::infinity<ValueType>();
-
-        if (components_closest_edge.find(component_representative) != components_closest_edge.end()) {
-            current_closest_edge_distance = std::get<2>(components_closest_edge[component_representative]);
+        if (core_distances) {
+            // Rank the candidates by mutual reachability, not by Euclidean distance: the Euclidean nearest
+            // neighbour of a sample is not necessarily its mutual-reachability-nearest one, so ranking by
+            // the raw distance would merge components through edges that are not their cheapest. The plane
+            // test stays valid because mutual reachability is never smaller than the Euclidean distance.
+            nn_buffer_query.set_core_distances(core_distances->data(), query_index);
         }
-        const auto k_mutual_reachability_distance =
-            std::max({core_distances[query_index], core_distances[nearest_neighbor_index], nearest_neighbor_distance});
+        const auto nn_buffer_result = searcher(std::move(nn_buffer_query));
 
-        // Update the current shortest edge if the k_mutual_reachability_distance is indeed shorter
-        if (k_mutual_reachability_distance < current_closest_edge_distance) {
-            components_closest_edge[component_representative] =
-                EdgeType{query_index, nearest_neighbor_index, k_mutual_reachability_distance};
-        }
+        // the furthest nearest neighbor is also the closest in this case since we query only 1 neighbor
+        const auto nearest_neighbor_index = nn_buffer_result.furthest_index();
+        // already the mutual reachability distance when core distances are set, so it is used as it is
+        const auto nearest_neighbor_distance = nn_buffer_result.furthest_distance();
+
+        components_closest_edge.offer(
+            component_representative,
+            datastruct::mst::make_edge(query_index, nearest_neighbor_index, nearest_neighbor_distance));
     }
     // merge components based on the best edges found in each component so far
-    for (const auto& [component_representative, edge] : components_closest_edge) {
+    for (const auto& component_representative : components_closest_edge.components()) {
+        const auto& edge = components_closest_edge.edge(component_representative);
         assert(std::get<2>(edge) < common::infinity<ValueType>());
-        common::ignore_parameters(component_representative);
         mst_builder.merge_components(edge);
     }
 }
@@ -242,7 +224,7 @@ auto BoruvkasAlgorithm<Indexer>::make_tree(ForwardedIndexer&& indexer) const {
             datastruct::mst::make_static_core_distances(searcher, options_.k_nearest_neighbors_);
 
         while (mst_builder.n_components() > 1) {
-            step_sequential(searcher, core_distances, mst_builder);
+            step_sequential(searcher, &core_distances, mst_builder);
         }
     } else {
         while (mst_builder.n_components() > 1) {
@@ -257,20 +239,27 @@ auto BoruvkasAlgorithm<Indexer>::make_tree(ForwardedIndexer&& indexer) const {
 template <typename Indexer>
 void BoruvkasAlgorithm<Indexer>::step_dual_tree_sequential(const search::Searcher<Indexer>&     searcher,
                                                            const SquaredCoreDistancesArrayType& squared_core_distances,
-                                                           MSTBuilderType&                      mst_builder) const {
+                                                           ComponentShortestEdgesType& component_shortest_edges,
+                                                           MSTBuilderType&             mst_builder) const {
     // The MST has to be built on the mutual reachability distances, not on the raw ones, otherwise
     // `k_nearest_neighbors > 1` has no effect on the dual-tree path.
+    component_shortest_edges.clear();
+
     const auto& component_to_shortest_edges = searcher.dtt_shortest_edge(searcher.indexer(),
                                                                          mst_builder.get_union_find_const_ref(),
                                                                          squared_core_distances.data());
 
-    merge_shortest_edges(component_to_shortest_edges, mst_builder);
+    for (const auto& edge : component_to_shortest_edges) {
+        component_shortest_edges.offer(static_cast<IndexType>(std::get<0>(edge)), edge);
+    }
+    merge_shortest_edges(component_shortest_edges, mst_builder);
 }
 
 template <typename Indexer>
-void BoruvkasAlgorithm<Indexer>::merge_shortest_edges(const std::vector<EdgeType>& component_to_shortest_edges,
-                                                      MSTBuilderType&              mst_builder) const {
-    for (const auto& edge : component_to_shortest_edges) {
+void BoruvkasAlgorithm<Indexer>::merge_shortest_edges(const ComponentShortestEdgesType& component_shortest_edges,
+                                                      MSTBuilderType&                   mst_builder) const {
+    for (const auto& component : component_shortest_edges.components()) {
+        const auto& edge = component_shortest_edges.edge(component);
         // The buffer works in squared space. Floating point cancellation can leave a tiny negative value for
         // near-coincident samples, so the argument is clamped before the square root.
         const auto squared_weight = std::max(ValueType{}, std::get<2>(edge));
@@ -281,77 +270,87 @@ void BoruvkasAlgorithm<Indexer>::merge_shortest_edges(const std::vector<EdgeType
 }
 
 template <typename Indexer>
-void BoruvkasAlgorithm<Indexer>::collect_leaves(const NodePtr& node, std::vector<NodePtr>& leaves) {
-    if (node->is_leaf()) {
-        leaves.emplace_back(node);
-        return;
+void BoruvkasAlgorithm<Indexer>::collect_query_nodes(const NodePtr&        root,
+                                                     std::size_t           target_count,
+                                                     std::vector<NodePtr>& nodes) {
+    nodes.clear();
+    nodes.emplace_back(root);
+
+    // Split the frontier level by level until there are enough disjoint subtrees. A leaf cannot be split,
+    // so an unbalanced tree simply stops at its leaves.
+    while (nodes.size() < target_count) {
+        auto next_nodes = std::vector<NodePtr>{};
+        bool can_split  = false;
+        next_nodes.reserve(2 * nodes.size());
+
+        for (const auto& node : nodes) {
+            if (node->is_leaf()) {
+                next_nodes.emplace_back(node);
+                continue;
+            }
+            next_nodes.emplace_back(node->left_);
+            next_nodes.emplace_back(node->right_);
+            can_split = true;
+        }
+        if (!can_split) {
+            break;
+        }
+        nodes = std::move(next_nodes);
     }
-    collect_leaves(node->left_, leaves);
-    collect_leaves(node->right_, leaves);
 }
 
 template <typename Indexer>
 void BoruvkasAlgorithm<Indexer>::step_dual_tree_parallel(const search::Searcher<Indexer>&     searcher,
                                                          const SquaredCoreDistancesArrayType& squared_core_distances,
-                                                         MSTBuilderType&                      mst_builder) const {
+                                                         const std::vector<NodePtr>&          query_nodes,
+                                                         std::vector<std::unique_ptr<EdgeBufferType>>& edge_buffers,
+                                                         ComponentShortestEdgesType& component_shortest_edges,
+                                                         MSTBuilderType&             mst_builder) const {
 #if !defined(_OPENMP) || THREADS_ENABLED != true
     // No OpenMP available: the parallel step degrades to the sequential one.
-    step_dual_tree_sequential(searcher, squared_core_distances, mst_builder);
+    common::ignore_parameters(query_nodes, edge_buffers);
+    step_dual_tree_sequential(searcher, squared_core_distances, component_shortest_edges, mst_builder);
 #else
     // The dual-tree descent has no shared mutable state on the reference side: the candidate of a sample is
-    // only ever touched by the thread that owns the query leaf containing it, and the node bounds are per
-    // query node. So the step is parallelised over disjoint query leaves, each thread running the reference
-    // descent for its own leaves with its own buffer. The per-component shortest edges are reduced and merged
-    // sequentially afterwards, which keeps the union-find single threaded.
+    // only ever touched by the thread that owns the query node containing it, and the node bounds are per
+    // buffer. So the step is parallelised over disjoint query nodes, each thread running the reference
+    // descent for its own nodes with its own buffer. The per-component shortest edges are reduced and
+    // merged sequentially afterwards, which keeps the union-find single threaded.
+    //
+    // Each thread prepares its own buffer inside the region: the preparation resolves the component of
+    // every sample and seeds the buffer, both O(n), so doing it once per thread per step is the cheapest
+    // place for it. Preparing the buffers one after another outside the region would serialise that work.
+    //
+    // The buffers already hold the core distances, so the array itself is not needed here.
+    common::ignore_parameters(squared_core_distances);
+
     const auto query_indexer = searcher.indexer();
 
-    auto leaves = std::vector<NodePtr>{};
-    leaves.reserve(query_indexer.n_nodes() / 2 + 1);
-    collect_leaves(query_indexer.root(), leaves);
+    component_shortest_edges.clear();
 
-    const auto n_threads = static_cast<std::size_t>(std::max(1, omp_get_max_threads()));
+#pragma omp parallel
+    {
+        const auto thread_index = common::thread_index();
 
-    auto edge_buffers = std::vector<std::unique_ptr<EdgeBufferType>>{};
-    edge_buffers.reserve(n_threads);
+        // the buffers were sized by `omp_get_max_threads()`, which bounds any team size
+        assert(thread_index < edge_buffers.size());
+        auto& edge_buffer = *edge_buffers[thread_index];
 
-    for (std::size_t thread_index = 0; thread_index < n_threads; ++thread_index) {
-        edge_buffers.emplace_back(
-            std::make_unique<EdgeBufferType>(search::buffer::make_edge_buffer(query_indexer,
-                                                                              query_indexer,
-                                                                              mst_builder.get_union_find_const_ref(),
-                                                                              squared_core_distances.data())));
-    }
+        edge_buffer.prepare();
 
-#pragma omp parallel for schedule(dynamic, 1)
-    for (std::size_t leaf_index = 0; leaf_index < leaves.size(); ++leaf_index) {
-        const auto thread_index = static_cast<std::size_t>(omp_get_thread_num());
-
-        searcher.dtt_shortest_edge(query_indexer, {leaves[leaf_index]}, *edge_buffers[thread_index]);
-    }
-
-    // Reduce the per-thread component -> shortest edge maps into a single one.
-    auto component_to_edge = std::unordered_map<IndexType, EdgeType>{};
-    component_to_edge.reserve(leaves.size());
-
-    for (const auto& edge_buffer : edge_buffers) {
-        for (const auto& edge : edge_buffer->component_to_shortest_edge()) {
-            const auto component = mst_builder.find(std::get<0>(edge));
-
-            const auto existing_it = component_to_edge.find(component);
-
-            if (existing_it == component_to_edge.end() || std::get<2>(edge) < std::get<2>(existing_it->second)) {
-                component_to_edge[component] = edge;
-            }
+#pragma omp for schedule(dynamic, 1)
+        for (std::size_t node_index = 0; node_index < query_nodes.size(); ++node_index) {
+            searcher.dtt_shortest_edge(query_indexer, {query_nodes[node_index]}, edge_buffer);
         }
     }
-    auto shortest_edges = std::vector<EdgeType>{};
-    shortest_edges.reserve(component_to_edge.size());
-
-    for (const auto& [component, edge] : component_to_edge) {
-        common::ignore_parameters(component);
-        shortest_edges.emplace_back(edge);
+    // Reduce the per-thread candidates through the flat array indexed by component. The order of the
+    // reduction does not matter: `offer` keeps the lightest edge of a component.
+    for (const auto& edge_buffer : edge_buffers) {
+        for (const auto& component : edge_buffer->components_with_edge()) {
+            component_shortest_edges.offer(component, edge_buffer->component_best_edge(component));
+        }
     }
-    merge_shortest_edges(shortest_edges, mst_builder);
+    merge_shortest_edges(component_shortest_edges, mst_builder);
 #endif
 }
 
@@ -365,18 +364,43 @@ auto BoruvkasAlgorithm<Indexer>::make_tree_2(ForwardedIndexer&& indexer) const {
     const auto squared_core_distances =
         datastruct::mst::make_squared_core_distances(searcher, options_.k_nearest_neighbors_);
 
+    auto component_shortest_edges = ComponentShortestEdgesType(searcher.n_samples());
+
 #if defined(_OPENMP) && THREADS_ENABLED == true
-    const bool parallel_execution = options_.parallel_execution_;
-#else
-    const bool parallel_execution = false;
+    if (options_.parallel_execution_) {
+        const auto n_threads = common::thread_count();
+
+        // The buffers live for the whole MST and are only reset at each step, so the per-node core
+        // distance minima they cache are computed once. They hold references to the query indexer and to
+        // the union-find, both of which outlive them here.
+        const auto query_indexer = searcher.indexer();
+
+        auto query_nodes = std::vector<NodePtr>{};
+        collect_query_nodes(query_indexer.root(), kQueryNodesPerThread * n_threads, query_nodes);
+
+        auto edge_buffers = std::vector<std::unique_ptr<EdgeBufferType>>{};
+        edge_buffers.reserve(n_threads);
+
+        for (std::size_t thread_index = 0; thread_index < n_threads; ++thread_index) {
+            edge_buffers.emplace_back(
+                std::make_unique<EdgeBufferType>(search::buffer::make_edge_buffer(query_indexer,
+                                                                                  query_indexer,
+                                                                                  forest.get_union_find_const_ref(),
+                                                                                  squared_core_distances.data())));
+        }
+        while (forest.n_components() > 1) {
+            step_dual_tree_parallel(searcher,
+                                    squared_core_distances,
+                                    query_nodes,
+                                    edge_buffers,
+                                    component_shortest_edges,
+                                    forest);
+        }
+        return std::move(forest).minimum_spanning_tree();
+    }
 #endif
     while (forest.n_components() > 1) {
-        if (parallel_execution) {
-            step_dual_tree_parallel(searcher, squared_core_distances, forest);
-
-        } else {
-            step_dual_tree_sequential(searcher, squared_core_distances, forest);
-        }
+        step_dual_tree_sequential(searcher, squared_core_distances, component_shortest_edges, forest);
     }
     return std::move(forest).minimum_spanning_tree();
 }

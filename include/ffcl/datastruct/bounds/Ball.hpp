@@ -36,6 +36,13 @@ class Ball : public StaticBoundWithCentroid<Ball<Value, NFeatures>> {
         const OtherFeaturesIterator& features_range_first,
         const OtherFeaturesIterator& features_range_last) const;
 
+    template <typename OtherFeaturesIterator>
+    constexpr auto squared_distance_to_centroid_impl(const OtherFeaturesIterator& features_range_first,
+                                                     const OtherFeaturesIterator& features_range_last) const;
+
+    template <typename SquaredType>
+    constexpr bool is_within_squared_bounds_impl(const SquaredType& squared_distance) const;
+
     constexpr auto centroid_to_furthest_bound_distance_impl() const;
     constexpr auto centroid_to_bound_distance_impl(std::size_t feature_index) const;
 
@@ -46,17 +53,22 @@ class Ball : public StaticBoundWithCentroid<Ball<Value, NFeatures>> {
   private:
     CentroidType centroid_;
     ValueType    radius_;
+    // The radius squared in double precision: a float radius and a float squared distance are both
+    // exact there, so the squared test agrees with `distance < radius` at the boundary.
+    double squared_radius_;
 };
 
 template <typename Value, std::size_t NFeatures>
 Ball<Value, NFeatures>::Ball(const CentroidType& centroid, const ValueType& radius)
   : centroid_{centroid}
-  , radius_{radius} {}
+  , radius_{radius}
+  , squared_radius_{static_cast<double>(radius) * static_cast<double>(radius)} {}
 
 template <typename Value, std::size_t NFeatures>
 Ball<Value, NFeatures>::Ball(CentroidType&& centroid, const ValueType& radius) noexcept
   : centroid_{std::move(centroid)}
-  , radius_{radius} {}
+  , radius_{radius}
+  , squared_radius_{static_cast<double>(radius) * static_cast<double>(radius)} {}
 
 template <typename Value, std::size_t NFeatures>
 constexpr auto Ball<Value, NFeatures>::diameter_impl() const {
@@ -96,6 +108,26 @@ constexpr auto Ball<Value, NFeatures>::compute_distance_to_centroid_if_within_bo
     assert(centroid_.size() == std::distance(features_range_first, features_range_last));
     const auto feature_distance = distance_to_centroid_impl(features_range_first, features_range_last);
     return feature_distance < radius_ ? std::optional<ValueType>(feature_distance) : std::nullopt;
+}
+
+template <typename Value, std::size_t NFeatures>
+template <typename OtherFeaturesIterator>
+constexpr auto Ball<Value, NFeatures>::squared_distance_to_centroid_impl(
+    const OtherFeaturesIterator& features_range_first,
+    const OtherFeaturesIterator& features_range_last) const {
+    assert(centroid_.size() == std::distance(features_range_first, features_range_last));
+    return common::math::heuristics::squared_auto_distance(features_range_first,
+                                                           features_range_last,
+                                                           centroid_.begin(),
+                                                           centroid_.end());
+}
+
+// The radius is squared in double precision, where a float radius and a float squared distance are
+// both exact, so the test agrees with `distance < radius` instead of drifting at the boundary.
+template <typename Value, std::size_t NFeatures>
+template <typename SquaredType>
+constexpr bool Ball<Value, NFeatures>::is_within_squared_bounds_impl(const SquaredType& squared_distance) const {
+    return static_cast<double>(squared_distance) < squared_radius_;
 }
 
 template <typename Value, std::size_t NFeatures>
@@ -156,6 +188,13 @@ class BallView : public StaticBoundWithCentroid<BallView<FeaturesIterator>> {
         const OtherFeaturesIterator& other_features_range_first,
         const OtherFeaturesIterator& other_features_range_last) const;
 
+    template <typename OtherFeaturesIterator>
+    constexpr auto squared_distance_to_centroid_impl(const OtherFeaturesIterator& other_features_range_first,
+                                                     const OtherFeaturesIterator& other_features_range_last) const;
+
+    template <typename SquaredType>
+    constexpr bool is_within_squared_bounds_impl(const SquaredType& squared_distance) const;
+
     constexpr auto centroid_to_furthest_bound_distance_impl() const;
     constexpr auto centroid_to_bound_distance_impl(std::size_t feature_index) const;
 
@@ -166,6 +205,7 @@ class BallView : public StaticBoundWithCentroid<BallView<FeaturesIterator>> {
   private:
     FeaturesIterator centroid_features_range_first_, centroid_features_range_last_;
     ValueType        radius_;
+    double           squared_radius_;
 };
 
 template <typename FeaturesIterator>
@@ -174,7 +214,8 @@ BallView<FeaturesIterator>::BallView(const FeaturesIterator& center_point_range_
                                      const ValueType&        radius)
   : centroid_features_range_first_{center_point_range_first}
   , centroid_features_range_last_{center_point_range_last}
-  , radius_{radius} {}
+  , radius_{radius}
+  , squared_radius_{static_cast<double>(radius) * static_cast<double>(radius)} {}
 
 template <typename FeaturesIterator>
 constexpr auto BallView<FeaturesIterator>::diameter_impl() const {
@@ -215,6 +256,24 @@ constexpr auto BallView<FeaturesIterator>::compute_distance_to_centroid_if_withi
     assert(n_features_impl() == std::distance(other_features_range_first, other_features_range_last));
     const auto feature_distance = distance_to_centroid_impl(other_features_range_first, other_features_range_last);
     return feature_distance < radius_ ? std::optional<ValueType>(feature_distance) : std::nullopt;
+}
+
+template <typename FeaturesIterator>
+template <typename OtherFeaturesIterator>
+constexpr auto BallView<FeaturesIterator>::squared_distance_to_centroid_impl(
+    const OtherFeaturesIterator& other_features_range_first,
+    const OtherFeaturesIterator& other_features_range_last) const {
+    assert(n_features_impl() == std::distance(other_features_range_first, other_features_range_last));
+    return common::math::heuristics::squared_auto_distance(other_features_range_first,
+                                                           other_features_range_last,
+                                                           centroid_features_range_first_,
+                                                           centroid_features_range_last_);
+}
+
+template <typename FeaturesIterator>
+template <typename SquaredType>
+constexpr bool BallView<FeaturesIterator>::is_within_squared_bounds_impl(const SquaredType& squared_distance) const {
+    return static_cast<double>(squared_distance) < squared_radius_;
 }
 
 template <typename FeaturesIterator>

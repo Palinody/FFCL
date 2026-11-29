@@ -26,14 +26,17 @@ void benchmark_dbscan(std::ostream& results, float radius, std::size_t min_sampl
         measurement.note = "radius=" + std::to_string(radius) + " min_samples=" + std::to_string(min_samples);
 
         measure_and_emit(results, measurement, [&] {
-            auto indices = make_indices(dataset.n_samples);
             auto samples = dataset.data;
-            auto indexer = make_indexer(indices, samples, n_features, leaf_size);
 
             auto dbscan = DBSCAN<IndexerType>();
             dbscan.set_options(typename DBSCAN<IndexerType>::Options().radius(radius).min_samples(min_samples));
 
-            const auto predictions = dbscan.predict(std::move(indexer));
+            // The samples-first entry point builds the tree itself only when the grid cannot be used,
+            // so the 2-D and 3-D rows no longer pay for a tree the grid never reads.
+            const auto predictions = dbscan.predict(samples.begin(),
+                                                    samples.end(),
+                                                    n_features,
+                                                    make_indexer_options(dataset.n_samples, leaf_size));
             (void)predictions;
         });
     }

@@ -6,6 +6,8 @@
 #include "gtest/gtest.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <numeric>
 #include <limits>
 #include <optional>
 #include <vector>
@@ -95,14 +97,13 @@ TYPED_TEST(SortingTestFixture, PartitionAroundNTHRangeTest) {
                 for (std::size_t feature_index = 0; feature_index < features; ++feature_index) {
                     // check on all the possible pivot indices
                     for (std::size_t pivot_index = 0; pivot_index < samples; ++pivot_index) {
-                        const auto new_pivot_index =
-                            ffcl::common::algorithms::partition_around_pivot_index(data_indices.begin(),
-                                                                                   data_indices.end(),
-                                                                                   data.begin(),
-                                                                                   data.end(),
-                                                                                   features,
-                                                                                   pivot_index,
-                                                                                   feature_index);
+                        const auto new_pivot_index = ffcl::common::algorithms::partition_fat_pivot(data_indices.begin(),
+                                                                                                   data_indices.end(),
+                                                                                                   data.begin(),
+                                                                                                   data.end(),
+                                                                                                   features,
+                                                                                                   pivot_index,
+                                                                                                   feature_index);
 
                         // the values before the pivot according to the feature_index dimension should be less
                         // the values after the pivot according to the feature_index dimension should be greater or
@@ -165,13 +166,13 @@ TYPED_TEST(SortingTestFixture, QuickselectRangeTest) {
                                                                                       features);
 
                         const auto [kth_smallest_index_begin, kth_smallest_index_end] =
-                            ffcl::common::algorithms::quickselect(data_indices.begin(),
-                                                                  data_indices.end(),
-                                                                  shuffled_ascending_elements_array.begin(),
-                                                                  shuffled_ascending_elements_array.end(),
-                                                                  features,
-                                                                  kth_smallest_index,
-                                                                  feature_index);
+                            ffcl::common::algorithms::quickselect_fat_pivot(data_indices.begin(),
+                                                                            data_indices.end(),
+                                                                            shuffled_ascending_elements_array.begin(),
+                                                                            shuffled_ascending_elements_array.end(),
+                                                                            features,
+                                                                            kth_smallest_index,
+                                                                            feature_index);
 
                         // the range returned from quickselect should be the same as in the sorted dataset at index
                         // kth_smallest_index
@@ -251,6 +252,75 @@ TYPED_TEST(SortingTestFixture, QuicksortRangeTest) {
             }
         }
     }
+}
+
+// The counting sort has to place every element under its key, keep equal keys in element order and report
+// the start offset of every key.
+TEST(SortingTest, CountingSortByKeyIsStableAndReportsTheKeyStarts) {
+    // values 0..9 with keys 0, 2, 1, 2, 0, 1, 2, 0, 1, 2
+    const auto keys   = std::vector<std::size_t>{0, 2, 1, 2, 0, 1, 2, 0, 1, 2};
+    auto       values = std::vector<std::size_t>(keys.size());
+    std::iota(values.begin(), values.end(), std::size_t{0});
+
+    auto output = std::vector<std::size_t>{};
+
+    const auto key_start = ffcl::common::algorithms::counting_sort_by_key(
+        /*n_keys=*/3,
+        values,
+        [&keys](std::size_t value) { return keys[value]; },
+        [](std::size_t value) { return value; },
+        output);
+
+    ASSERT_EQ(key_start.size(), 4u);
+    EXPECT_EQ(key_start[0], 0u);
+    EXPECT_EQ(key_start[1], 3u);  // three elements with key 0
+    EXPECT_EQ(key_start[2], 6u);  // three with key 1
+    EXPECT_EQ(key_start[3], 10u);  // four with key 2
+
+    ASSERT_EQ(output.size(), keys.size());
+
+    // the keys of the output are non-decreasing
+    for (std::size_t position = 1; position < output.size(); ++position) {
+        EXPECT_LE(keys[output[position - 1]], keys[output[position]]);
+    }
+    // and within a key the element order is kept
+    for (std::size_t key = 0; key < 3; ++key) {
+        for (auto position = key_start[key] + 1; position < key_start[key + 1]; ++position) {
+            EXPECT_LT(output[position - 1], output[position]) << "key " << key;
+        }
+    }
+}
+
+// A key with no elements still gets a start offset, and the offsets stay non-decreasing.
+TEST(SortingTest, CountingSortHandlesEmptyKeys) {
+    const auto elements = std::vector<std::size_t>{0, 4, 4, 1};
+
+    auto output = std::vector<std::size_t>{};
+
+    const auto key_start = ffcl::common::algorithms::counting_sort_by_key(
+        /*n_keys=*/6,
+        elements,
+        [](std::size_t element) { return element; },
+        [](std::size_t element) { return element; },
+        output);
+
+    ASSERT_EQ(key_start.size(), 7u);
+    EXPECT_TRUE(std::is_sorted(key_start.begin(), key_start.end()));
+    EXPECT_EQ(key_start[3], key_start[2]) << "key 2 is empty";
+    EXPECT_EQ(key_start[4], key_start[3]) << "key 3 is empty";
+    EXPECT_EQ(key_start[6], key_start[5]) << "key 5 is empty";
+    EXPECT_EQ(output, (std::vector<std::size_t>{0, 1, 4, 4}));
+}
+
+// The radix sort has to be stable, otherwise the samples of a grid cell would not stay in index order.
+TEST(SortingTest, RadixSortIsStable) {
+    const auto keys  = std::vector<std::uint64_t>{5, 1, 5, 1, 5, 0};
+    auto       order = std::vector<std::size_t>{0, 1, 2, 3, 4, 5};
+    auto       buffer = std::vector<std::size_t>{};
+
+    ffcl::common::algorithms::stable_radix_sort_by_key(keys, order, buffer);
+
+    EXPECT_EQ(order, (std::vector<std::size_t>{5, 1, 3, 0, 2, 4}));
 }
 
 int main(int argc, char** argv) {

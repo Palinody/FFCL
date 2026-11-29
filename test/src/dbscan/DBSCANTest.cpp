@@ -10,6 +10,10 @@
 #include <numeric>
 #include <vector>
 
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#include <omp.h>
+#endif
+
 namespace {
 
 using dType = float;
@@ -22,13 +26,7 @@ TEST(DBSCANTest, SeparatesTwoWellSeparatedSquares) {
     auto&      data       = Fixture::two_blobs();
     const auto n_features = std::size_t{2};
 
-    auto indices = Fixture::make_indices(data.size() / n_features);
-    auto indexer = Fixture::make_kdtree(data, indices, n_features);
-
-    auto dbscan = ffcl::DBSCAN<decltype(indexer)>();
-    dbscan.set_options(ffcl::DBSCAN<decltype(indexer)>::Options().radius(2.0f).min_samples(3));
-
-    const auto predictions = dbscan.predict(std::move(indexer));
+    const auto predictions = Fixture::run_dbscan(data, n_features, 2.0f, 3);
 
     ASSERT_EQ(predictions.size(), 8u);
 
@@ -57,13 +55,7 @@ TEST(DBSCANTest, IsolatedPointsAreNoise) {
     constexpr std::size_t kLeftOutlier  = 8;
     constexpr std::size_t kRightOutlier = 9;
 
-    auto indices = Fixture::make_indices(data.size() / n_features);
-    auto indexer = Fixture::make_kdtree(data, indices, n_features);
-
-    auto dbscan = ffcl::DBSCAN<decltype(indexer)>();
-    dbscan.set_options(ffcl::DBSCAN<decltype(indexer)>::Options().radius(2.0f).min_samples(3));
-
-    const auto predictions = dbscan.predict(std::move(indexer));
+    const auto predictions = Fixture::run_dbscan(data, n_features, 2.0f, 3);
 
     ASSERT_EQ(predictions.size(), 10u);
 
@@ -82,13 +74,7 @@ TEST(DBSCANTest, LargeRadiusMergesEverything) {
     auto&      data       = Fixture::two_blobs();
     const auto n_features = std::size_t{2};
 
-    auto indices = Fixture::make_indices(data.size() / n_features);
-    auto indexer = Fixture::make_kdtree(data, indices, n_features);
-
-    auto dbscan = ffcl::DBSCAN<decltype(indexer)>();
-    dbscan.set_options(ffcl::DBSCAN<decltype(indexer)>::Options().radius(20.0f).min_samples(2));
-
-    const auto predictions = dbscan.predict(std::move(indexer));
+    const auto predictions = Fixture::run_dbscan(data, n_features, 20.0f, 2);
 
     EXPECT_EQ(Fixture::count_clusters(predictions, std::size_t{0}), 1u);
 }
@@ -99,13 +85,7 @@ TEST(DBSCANTest, TinyRadiusLabelsEverythingAsNoise) {
     auto&      data       = Fixture::two_blobs();
     const auto n_features = std::size_t{2};
 
-    auto indices = Fixture::make_indices(data.size() / n_features);
-    auto indexer = Fixture::make_kdtree(data, indices, n_features);
-
-    auto dbscan = ffcl::DBSCAN<decltype(indexer)>();
-    dbscan.set_options(ffcl::DBSCAN<decltype(indexer)>::Options().radius(0.01f).min_samples(2));
-
-    const auto predictions = dbscan.predict(std::move(indexer));
+    const auto predictions = Fixture::run_dbscan(data, n_features, 0.01f, 2);
 
     EXPECT_EQ(Fixture::count_clusters(predictions, std::size_t{0}), 0u);
     EXPECT_EQ(std::count(predictions.begin(), predictions.end(), std::size_t{0}), predictions.size());
@@ -123,12 +103,9 @@ auto reference_dbscan(const std::vector<dType>& data, std::size_t n_features, dT
     auto neighbours_of = [&](std::size_t sample_index) {
         auto neighbours = std::vector<std::size_t>{};
         for (std::size_t other_index = 0; other_index < n_samples; ++other_index) {
-            auto squared_distance = dType{0};
-            for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
-                const auto difference =
-                    data[sample_index * n_features + feature_index] - data[other_index * n_features + feature_index];
-                squared_distance += difference * difference;
-            }
+            const auto squared_distance = Fixture::reference_squared_euclidean_distance(
+                data.data() + sample_index * n_features, data.data() + other_index * n_features, n_features);
+
             if (squared_distance < radius * radius) {
                 neighbours.push_back(other_index);
             }
@@ -200,13 +177,7 @@ TEST(DBSCANTest, MatchesReferenceOnAGridWithWidelySpreadPoints) {
 
     const auto expected = reference_dbscan(data, n_features, radius, 5);
 
-    auto indices = Fixture::make_indices(data.size() / n_features);
-    auto indexer = Fixture::make_kdtree(data, indices, n_features);
-
-    auto dbscan = ffcl::DBSCAN<decltype(indexer)>();
-    dbscan.set_options(ffcl::DBSCAN<decltype(indexer)>::Options().radius(radius).min_samples(5));
-
-    const auto predictions = dbscan.predict(std::move(indexer));
+    const auto predictions = Fixture::run_dbscan(data, n_features, radius, 5);
 
     ASSERT_EQ(predictions.size(), expected.size());
     for (std::size_t sample_index = 0; sample_index < predictions.size(); ++sample_index) {
@@ -214,6 +185,7 @@ TEST(DBSCANTest, MatchesReferenceOnAGridWithWidelySpreadPoints) {
             << "sample " << sample_index << " disagrees on being noise";
     }
     EXPECT_TRUE(Fixture::same_partition(predictions, expected)) << "the partitions differ";
+    EXPECT_EQ(predictions, expected) << "the labels differ";
     EXPECT_GT(Fixture::count_clusters(predictions, std::size_t{0}), 1u) << "the fixture must split";
 }
 
@@ -226,17 +198,457 @@ TEST(DBSCANTest, MatchesReferenceWithARadiusSpanningEveryPoint) {
 
     const auto expected = reference_dbscan(data, n_features, radius, 3);
 
-    auto indices = Fixture::make_indices(data.size() / n_features);
-    auto indexer = Fixture::make_kdtree(data, indices, n_features);
-
-    auto dbscan = ffcl::DBSCAN<decltype(indexer)>();
-    dbscan.set_options(ffcl::DBSCAN<decltype(indexer)>::Options().radius(radius).min_samples(3));
-
-    const auto predictions = dbscan.predict(std::move(indexer));
+    const auto predictions = Fixture::run_dbscan(data, n_features, radius, 3);
 
     ASSERT_EQ(predictions.size(), expected.size());
     EXPECT_TRUE(Fixture::same_partition(predictions, expected));
     EXPECT_EQ(Fixture::count_clusters(predictions, std::size_t{0}), 1u);
+}
+
+// A border point visited and labelled noise before any cluster reaches it must still end up in the
+// cluster whose core point covers it.
+//
+// The sample at index 0 is the border point: it sits within the radius of the second dense block but
+// not of the first, so it is only reached once the expansion has already moved on to the second block.
+// Being visited first, it is labelled noise and skipped by the frontier, which is the order that used
+// to lose it.
+TEST(DBSCANTest, BorderPointsVisitedBeforeTheirClusterAreNotLost) {
+    const auto n_features  = std::size_t{2};
+    const auto radius      = 0.5F;
+    const auto min_samples = std::size_t{5};
+
+    auto data = std::vector<dType>{
+        // index 0: the border point, four neighbours, so not core at this minimum
+        0.80F,
+        0.00F,
+        // indices 1-5: first dense block, core
+        0.00F,
+        0.00F,
+        0.05F,
+        0.00F,
+        0.00F,
+        0.05F,
+        0.05F,
+        0.05F,
+        0.10F,
+        0.00F,
+        // indices 6-8: second dense block, core, and within reach of the border point
+        0.40F,
+        0.00F,
+        0.42F,
+        0.02F,
+        0.42F,
+        -0.02F,
+        // index 9: genuine noise
+        10.0F,
+        10.0F,
+    };
+
+    const auto expected = reference_dbscan(data, n_features, radius, min_samples);
+
+    const auto predictions = Fixture::run_dbscan(data, n_features, radius, min_samples);
+
+    ASSERT_EQ(predictions.size(), expected.size());
+    EXPECT_NE(predictions[0], 0u) << "the border point belongs to the block's cluster";
+    EXPECT_EQ(predictions[0], predictions[1]) << "and carries that cluster's label";
+    EXPECT_EQ(predictions[9], 0u) << "the far sample stays noise";
+    EXPECT_TRUE(Fixture::same_partition(predictions, expected));
+}
+
+// A deterministic jittered grid in `n_features` dimensions, for the dimensions the grid path is used
+// in. The points are spread far enough apart that many of them are noise and the pruning decisions
+// matter.
+auto gapped_grid_nd(std::size_t n_side, std::size_t n_features) -> std::vector<dType> {
+    auto        data  = std::vector<dType>{};
+    std::size_t state = 424242;
+
+    auto next_random = [&state]() {
+        state = state * 1103515245 + 12345;
+        return static_cast<dType>((state / 65536) % 1000) / 1000.0F;
+    };
+
+    // straightforward nested loops for the dimensions the tests use
+    if (n_features == 1) {
+        for (std::size_t i = 0; i < n_side; ++i) {
+            data.push_back(static_cast<dType>(i) + next_random());
+        }
+    } else if (n_features == 2) {
+        for (std::size_t i = 0; i < n_side; ++i) {
+            for (std::size_t j = 0; j < n_side; ++j) {
+                data.push_back(static_cast<dType>(i) + next_random());
+                data.push_back(static_cast<dType>(j) + next_random());
+            }
+        }
+    } else {
+        for (std::size_t i = 0; i < n_side; ++i) {
+            for (std::size_t j = 0; j < n_side; ++j) {
+                for (std::size_t k = 0; k < n_side; ++k) {
+                    data.push_back(static_cast<dType>(i) + next_random());
+                    data.push_back(static_cast<dType>(j) + next_random());
+                    data.push_back(static_cast<dType>(k) + next_random());
+                }
+            }
+        }
+    }
+    return data;
+}
+
+// A box `extent` wide in `n_features` dimensions, holding short chains of samples `spacing` apart and
+// isolated noise. A third of the chains sit on the faces and in the corners of the box, where the
+// neighbour search is clamped by the margin, and the chains run along a different axis each time so
+// that every axis of the neighbour search is exercised.
+//
+// The spacing is what makes the fixture sensitive to the reach: consecutive members are neighbours,
+// members two apart are not, and a spacing between one and two cell widths puts consecutive members
+// two cells apart on some axes.
+auto boxed_clusters(std::size_t n_features,
+                    dType       extent,
+                    dType       spacing,
+                    std::size_t n_clusters,
+                    std::size_t cluster_size,
+                    std::size_t n_noise) -> std::vector<dType> {
+    auto        data  = std::vector<dType>{};
+    std::size_t state = 987654321;
+
+    auto next_random = [&state]() {
+        state = state * 1103515245 + 12345;
+        return static_cast<dType>((state / 65536) % 1000) / 1000.0F;
+    };
+
+    for (std::size_t cluster = 0; cluster < n_clusters; ++cluster) {
+        auto centre = std::vector<dType>(n_features);
+        for (std::size_t axis = 0; axis < n_features; ++axis) {
+            if (cluster % 3 == 0) {
+                centre[axis] = (cluster / 3 + axis) % 2 == 0 ? dType{0} : extent;
+            } else {
+                centre[axis] = 0.1F * extent + 0.8F * extent * next_random();
+            }
+        }
+        const auto chain_axis = cluster % n_features;
+        const auto direction  = (cluster / n_features) % 2 == 0 ? dType{1} : dType{-1};
+
+        for (std::size_t member = 0; member < cluster_size; ++member) {
+            for (std::size_t axis = 0; axis < n_features; ++axis) {
+                const auto offset = axis == chain_axis ? direction * static_cast<dType>(member) * spacing : dType{0};
+                data.push_back(centre[axis] + offset);
+            }
+        }
+    }
+
+    for (std::size_t noise = 0; noise < n_noise; ++noise) {
+        for (std::size_t axis = 0; axis < n_features; ++axis) {
+            data.push_back(extent * next_random());
+        }
+    }
+
+    return data;
+}
+
+// The same jittered grid in four dimensions, which is above the grid cache limit and therefore takes the
+// tree path.
+auto gapped_grid_4d(std::size_t n_side) -> std::vector<dType> {
+    auto        data  = std::vector<dType>{};
+    std::size_t state = 99991;
+
+    auto next_random = [&state]() {
+        state = state * 1103515245 + 12345;
+        return static_cast<dType>((state / 65536) % 1000) / 1000.0F;
+    };
+
+    for (std::size_t i = 0; i < n_side; ++i) {
+        for (std::size_t j = 0; j < n_side; ++j) {
+            for (std::size_t k = 0; k < n_side; ++k) {
+                for (std::size_t l = 0; l < n_side; ++l) {
+                    data.push_back(static_cast<dType>(i) + next_random());
+                    data.push_back(static_cast<dType>(j) + next_random());
+                    data.push_back(static_cast<dType>(k) + next_random());
+                    data.push_back(static_cast<dType>(l) + next_random());
+                }
+            }
+        }
+    }
+    return data;
+}
+
+// The grid path is used up to three features; one and three dimensions must agree with the reference
+// just like two do.
+TEST(DBSCANTest, MatchesReferenceInOneDimension) {
+    auto data = std::vector<dType>{0.0F, 0.1F, 0.2F, 0.25F, 1.0F, 1.1F, 3.0F, 3.05F, 3.1F, 3.15F, 10.0F};
+
+    for (const auto min_samples : {std::size_t{1}, std::size_t{2}, std::size_t{4}}) {
+        const auto expected = reference_dbscan(data, 1, 0.5F, min_samples);
+        const auto actual   = Fixture::run_dbscan(data, 1, 0.5F, min_samples);
+
+        ASSERT_EQ(actual.size(), expected.size());
+        EXPECT_EQ(actual, expected) << "min_samples " << min_samples;
+    }
+}
+
+TEST(DBSCANTest, MatchesReferenceInThreeDimensions) {
+    auto       data       = gapped_grid_nd(/*n_side=*/6, /*n_features=*/3);  // 216 samples
+    const auto n_features = std::size_t{3};
+    const auto radius     = 1.05F;
+
+    for (const auto min_samples : {std::size_t{2}, std::size_t{4}, std::size_t{7}}) {
+        const auto expected = reference_dbscan(data, n_features, radius, min_samples);
+        const auto actual   = Fixture::run_dbscan(data, n_features, radius, min_samples);
+
+        ASSERT_EQ(actual.size(), expected.size());
+        for (std::size_t sample_index = 0; sample_index < actual.size(); ++sample_index) {
+            EXPECT_EQ(actual[sample_index] == 0, expected[sample_index] == 0)
+                << "sample " << sample_index << " disagrees on being noise";
+        }
+        EXPECT_TRUE(Fixture::same_partition(actual, expected)) << "min_samples " << min_samples;
+        EXPECT_EQ(actual, expected) << "min_samples " << min_samples;
+    }
+}
+
+// Above three features the tree path is used. With one thread it runs the sequential frontier
+// expansion, with several it runs the three parallel phases; both must give the same labels, and the
+// same labels as the pruning-free reference.
+TEST(DBSCANTest, TreePhasesMatchTheSequentialFrontierInFourDimensions) {
+    auto       data       = gapped_grid_4d(/*n_side=*/4);  // 256 samples
+    const auto n_features = std::size_t{4};
+    const auto radius     = 1.05F;
+
+    for (const auto min_samples : {std::size_t{2}, std::size_t{4}, std::size_t{7}}) {
+        const auto expected = reference_dbscan(data, n_features, radius, min_samples);
+
+#if defined(_OPENMP) && THREADS_ENABLED == true
+        const auto previous_threads = omp_get_max_threads();
+        omp_set_num_threads(1);
+#endif
+        const auto frontier_labels = Fixture::run_dbscan(data, n_features, radius, min_samples);
+#if defined(_OPENMP) && THREADS_ENABLED == true
+        omp_set_num_threads(4);
+#endif
+        const auto phase_labels = Fixture::run_dbscan(data, n_features, radius, min_samples);
+#if defined(_OPENMP) && THREADS_ENABLED == true
+        omp_set_num_threads(previous_threads);
+#endif
+        EXPECT_EQ(frontier_labels, phase_labels) << "min_samples " << min_samples;
+        EXPECT_EQ(frontier_labels, expected) << "min_samples " << min_samples;
+    }
+}
+
+// A whole dense cell is core without any distance computation, so a fixture that fits in a single
+// cell must come out as one cluster with no noise.
+TEST(DBSCANTest, DenseSingleCellIsOneCluster) {
+    auto data = std::vector<dType>{};
+    for (std::size_t i = 0; i < 100; ++i) {
+        data.push_back(static_cast<dType>(i % 10) * 0.005F);
+        data.push_back(static_cast<dType>(i / 10) * 0.005F);
+    }
+
+    const auto expected = reference_dbscan(data, 2, 1.0F, 5);
+    const auto actual   = Fixture::run_dbscan(data, 2, 1.0F, 5);
+
+    ASSERT_EQ(actual.size(), expected.size());
+    EXPECT_EQ(Fixture::count_clusters(actual, std::size_t{0}), 1u);
+    EXPECT_EQ(std::count(actual.begin(), actual.end(), std::size_t{0}), 0);
+    EXPECT_EQ(actual, expected);
+}
+
+// A border point can be within the radius of two different clusters. It is not core itself (it only
+// reaches one core point of each side), so it must join the cluster that the sequential scan reaches
+// first, which is the one with the smaller core index.
+TEST(DBSCANTest, BorderPointBetweenTwoClustersJoinsTheEarlierOne) {
+    const auto n_features  = std::size_t{2};
+    const auto radius      = 1.0F;
+    const auto min_samples = std::size_t{3};
+
+    // Two chains running away from each other, so the bridge point only reaches their innermost
+    // samples and stays below the core threshold itself.
+    auto data = std::vector<dType>{};
+    for (std::size_t i = 0; i <= 10; ++i) {
+        data.push_back(-0.1F * static_cast<dType>(i));
+        data.push_back(0.0F);
+    }
+    data.push_back(0.99F);  // index 11: the border point
+    data.push_back(0.0F);
+    for (std::size_t i = 0; i <= 10; ++i) {
+        data.push_back(1.98F + 0.1F * static_cast<dType>(i));
+        data.push_back(0.0F);
+    }
+
+    const auto expected = reference_dbscan(data, n_features, radius, min_samples);
+    const auto actual   = Fixture::run_dbscan(data, n_features, radius, min_samples);
+
+    ASSERT_EQ(actual.size(), expected.size());
+    EXPECT_NE(actual[11], 0u) << "the bridge point is a border point, not noise";
+    EXPECT_EQ(actual[11], actual[0]) << "and it joins the first chain";
+    EXPECT_NE(actual[0], actual[12]) << "the chains stay separate";
+    EXPECT_EQ(actual, expected);
+}
+
+// The three ways the sparse grid finds the occupied neighbours of a cell have to agree with the
+// all-pairs reference. Which one is used follows from the size of the grid: a table over every cell
+// while the margin space has at most 2^16 cells, a table over the rows while the grid has at most 2^16
+// rows, and a cursor walk over the sorted cells above that.
+//
+// A 3-D box of a few dozen cells per side: with radius 1 the cell side is 0.52, so the 40 unit box has
+// 78 cells per axis and 82^3 = 551 000 margin cells, over the table limit, but only 82^2 = 6 724 rows.
+TEST(DBSCANTest, MatchesReferenceInAThreeDimensionalBoxUsingTheRowTable) {
+    const auto n_features  = std::size_t{3};
+    const auto radius      = 1.0F;
+    const auto min_samples = std::size_t{2};
+    auto       data        = boxed_clusters(n_features, /*extent=*/40.0F, /*spacing=*/0.7F, 24, 8, 30);
+
+    const auto expected = reference_dbscan(data, n_features, radius, min_samples);
+    const auto actual   = Fixture::run_dbscan(data, n_features, radius, min_samples);
+
+    ASSERT_EQ(actual.size(), expected.size());
+    for (std::size_t sample_index = 0; sample_index < actual.size(); ++sample_index) {
+        EXPECT_EQ(actual[sample_index] == 0, expected[sample_index] == 0)
+            << "sample " << sample_index << " disagrees on being noise";
+    }
+    EXPECT_TRUE(Fixture::same_partition(actual, expected));
+    EXPECT_EQ(actual, expected);
+    EXPECT_GT(Fixture::count_clusters(actual, std::size_t{0}), 1u) << "the fixture must split";
+    EXPECT_LT(std::count(actual.begin(), actual.end(), std::size_t{0}), actual.size()) << "and must not be all noise";
+}
+
+// A 3-D box hundreds of cells wide: with radius 0.5 the cell side is 0.26, so the 200 unit box has 770
+// cells per axis and 774^2 = 599 000 rows, over the row limit. The cursor walk is used.
+TEST(DBSCANTest, MatchesReferenceInAVeryWideThreeDimensionalBox) {
+    const auto n_features  = std::size_t{3};
+    const auto radius      = 0.5F;
+    const auto min_samples = std::size_t{2};
+    auto       data        = boxed_clusters(n_features, /*extent=*/200.0F, /*spacing=*/0.35F, 30, 8, 40);
+
+    const auto expected = reference_dbscan(data, n_features, radius, min_samples);
+    const auto actual   = Fixture::run_dbscan(data, n_features, radius, min_samples);
+
+    ASSERT_EQ(actual.size(), expected.size());
+    for (std::size_t sample_index = 0; sample_index < actual.size(); ++sample_index) {
+        EXPECT_EQ(actual[sample_index] == 0, expected[sample_index] == 0)
+            << "sample " << sample_index << " disagrees on being noise";
+    }
+    EXPECT_TRUE(Fixture::same_partition(actual, expected));
+    EXPECT_EQ(actual, expected);
+    EXPECT_GT(Fixture::count_clusters(actual, std::size_t{0}), 1u) << "the fixture must split";
+    EXPECT_GT(std::count(actual.begin(), actual.end(), std::size_t{0}), 0) << "and must keep its noise";
+}
+
+// The same wide box in 2-D: 633^2 = 400 000 margin cells is over the table limit, but 633 rows is not,
+// so the row table is used in two dimensions too.
+TEST(DBSCANTest, MatchesReferenceInAVeryWideTwoDimensionalBox) {
+    const auto n_features  = std::size_t{2};
+    const auto radius      = 0.5F;
+    const auto min_samples = std::size_t{2};
+    auto       data        = boxed_clusters(n_features, /*extent=*/200.0F, /*spacing=*/0.35F, 30, 8, 40);
+
+    const auto expected = reference_dbscan(data, n_features, radius, min_samples);
+    const auto actual   = Fixture::run_dbscan(data, n_features, radius, min_samples);
+
+    ASSERT_EQ(actual.size(), expected.size());
+    for (std::size_t sample_index = 0; sample_index < actual.size(); ++sample_index) {
+        EXPECT_EQ(actual[sample_index] == 0, expected[sample_index] == 0)
+            << "sample " << sample_index << " disagrees on being noise";
+    }
+    EXPECT_TRUE(Fixture::same_partition(actual, expected));
+    EXPECT_EQ(actual, expected);
+    EXPECT_GT(Fixture::count_clusters(actual, std::size_t{0}), 1u) << "the fixture must split";
+    EXPECT_GT(std::count(actual.begin(), actual.end(), std::size_t{0}), 0) << "and must keep its noise";
+}
+
+// A 3-D box of a few dozen cells per side with a threshold no thin neighbourhood can reach, so the
+// "cannot reach min_samples" bound is used and most cells are skipped without a distance computation.
+// The blobs are dense enough that their cells are core without one either.
+TEST(DBSCANTest, MatchesReferenceWithADenseThresholdInAThreeDimensionalBox) {
+    const auto n_features  = std::size_t{3};
+    const auto radius      = 1.0F;
+    const auto min_samples = std::size_t{12};
+    auto       data        = boxed_clusters(n_features, /*extent=*/40.0F, /*spacing=*/0.05F, 40, 20, 40);
+
+    const auto expected = reference_dbscan(data, n_features, radius, min_samples);
+    const auto actual   = Fixture::run_dbscan(data, n_features, radius, min_samples);
+
+    ASSERT_EQ(actual.size(), expected.size());
+    for (std::size_t sample_index = 0; sample_index < actual.size(); ++sample_index) {
+        EXPECT_EQ(actual[sample_index] == 0, expected[sample_index] == 0)
+            << "sample " << sample_index << " disagrees on being noise";
+    }
+    EXPECT_TRUE(Fixture::same_partition(actual, expected));
+    EXPECT_EQ(actual, expected);
+}
+
+// The grid shortcut must not change the meaning of min_samples, and it has to survive the whole
+// parameter range the benchmarks use.
+TEST(DBSCANTest, MatchesReferenceAcrossRadiiAndMinSamples) {
+    auto       data       = gapped_grid(/*n_side=*/10);  // 100 samples
+    const auto n_features = std::size_t{2};
+
+    for (const auto radius : {0.6F, 1.05F, 1.6F}) {
+        for (const auto min_samples : {std::size_t{1}, std::size_t{3}, std::size_t{8}}) {
+            const auto expected = reference_dbscan(data, n_features, radius, min_samples);
+            const auto actual   = Fixture::run_dbscan(data, n_features, radius, min_samples);
+
+            ASSERT_EQ(actual.size(), expected.size());
+            for (std::size_t sample_index = 0; sample_index < actual.size(); ++sample_index) {
+                EXPECT_EQ(actual[sample_index] == 0, expected[sample_index] == 0)
+                    << "radius " << radius << " min_samples " << min_samples << " sample " << sample_index;
+            }
+            EXPECT_TRUE(Fixture::same_partition(actual, expected))
+                << "radius " << radius << " min_samples " << min_samples;
+            EXPECT_EQ(actual, expected) << "radius " << radius << " min_samples " << min_samples;
+        }
+    }
+}
+
+// The samples-first entry point builds the indexer itself, and only when the grid cannot be used. It
+// must produce exactly the labels of the indexer-first entry point, on the grid path (one to three
+// features) and on the tree path (four features).
+TEST(DBSCANTest, SamplesFirstEntryPointMatchesTheIndexerFirstOne) {
+    const auto radius      = 1.05F;
+    const auto min_samples = std::size_t{4};
+
+    auto data_1d = std::vector<dType>{};
+    for (std::size_t i = 0; i < 60; ++i) {
+        data_1d.push_back(static_cast<dType>(i % 7) + 0.01F * static_cast<dType>(i));
+    }
+
+    for (const auto n_features : {std::size_t{1}, std::size_t{2}, std::size_t{3}, std::size_t{4}}) {
+        auto data = std::vector<dType>{};
+        if (n_features == 1) {
+            data = data_1d;
+        } else {
+            data = gapped_grid_nd(/*n_side=*/4, n_features);
+        }
+
+        auto indices = Fixture::make_indices(data.size() / n_features);
+        auto indexer = Fixture::make_kdtree(data, indices, n_features);
+
+        using IndexerType = decltype(indexer);
+        auto dbscan       = ffcl::DBSCAN<IndexerType>();
+        dbscan.set_options(typename ffcl::DBSCAN<IndexerType>::Options().radius(radius).min_samples(min_samples));
+
+        const auto from_indexer = dbscan.predict(std::move(indexer));
+        const auto from_samples = dbscan.predict(data.begin(), data.end(), n_features);
+
+        EXPECT_EQ(from_indexer, from_samples) << "n_features " << n_features;
+    }
+}
+
+// The tree is only built when the grid cannot be used, so the samples-first entry point must also
+// agree with the reference above three features.
+TEST(DBSCANTest, SamplesFirstEntryPointMatchesTheReferenceInFourDimensions) {
+    auto       data       = gapped_grid_4d(/*n_side=*/4);
+    const auto n_features = std::size_t{4};
+
+    const auto expected = reference_dbscan(data, n_features, 1.05F, 4);
+
+    auto indices = Fixture::make_indices(data.size() / n_features);
+    auto indexer = Fixture::make_kdtree(data, indices, n_features);
+
+    using IndexerType = decltype(indexer);
+    auto dbscan       = ffcl::DBSCAN<IndexerType>();
+    dbscan.set_options(typename ffcl::DBSCAN<IndexerType>::Options().radius(1.05F).min_samples(4));
+
+    const auto actual = dbscan.predict(data.begin(), data.end(), n_features);
+
+    ASSERT_EQ(actual.size(), expected.size());
+    EXPECT_EQ(actual, expected);
 }
 
 }  // namespace

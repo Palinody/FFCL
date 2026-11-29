@@ -74,12 +74,20 @@ auto make_static_core_distances(const search::Searcher<Indexer>&   searcher,
 
     auto core_distances = CoreDistancesArray<DataType>(searcher.n_samples());
 
-    const auto n_samples = searcher.n_samples();
+    // Query the samples in tree order rather than in index order. The datasets are shuffled, so in index
+    // order consecutive queries jump across the tree; the leaves are contiguous in the index array, so in
+    // tree order consecutive queries walk the same nodes. The results are stored by sample index either
+    // way, so nothing depends on the order.
+    const auto index_range = searcher.indexer().samples_in_tree_order();
+
+    const auto n_queries = index_range.size();
 
 #if defined(_OPENMP) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(dynamic, 64)
 #endif
-    for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
+    for (std::size_t query_index = 0; query_index < n_queries; ++query_index) {
+        const auto sample_index = static_cast<std::size_t>(index_range[query_index]);
+
         auto nn_buffer_query = search::buffer::Unsorted(searcher.features_range_first(sample_index),
                                                         searcher.features_range_last(sample_index),
                                                         k_nearest_neighbors);

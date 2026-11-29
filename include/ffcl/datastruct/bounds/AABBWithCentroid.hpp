@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ffcl/datastruct/bounds/BoxDistances.hpp"
 #include "ffcl/datastruct/bounds/StaticBoundWithCentroid.hpp"
 #include "ffcl/datastruct/bounds/segment/StaticSegment.hpp"
 #include "ffcl/datastruct/vector/FeaturesVector.hpp"
@@ -44,6 +45,13 @@ class AABBWithCentroid : public StaticBoundWithCentroid<AABBWithCentroid<Segment
         const OtherFeaturesIterator& features_range_first,
         const OtherFeaturesIterator& features_range_last) const;
 
+    template <typename OtherFeaturesIterator>
+    constexpr auto squared_distance_to_centroid_impl(const OtherFeaturesIterator& features_range_first,
+                                                     const OtherFeaturesIterator& features_range_last) const;
+
+    template <typename SquaredType>
+    constexpr bool is_within_squared_bounds_impl(const SquaredType& squared_distance) const;
+
     constexpr auto centroid_to_furthest_bound_distance_impl() const;
     constexpr auto centroid_to_bound_distance_impl(std::size_t feature_index) const;
 
@@ -69,9 +77,9 @@ template <typename Segment, std::size_t NFeatures>
 constexpr AABBWithCentroid<Segment, NFeatures>::AABBWithCentroid(const SegmentsType& segments)
   : centroid_{[&segments]() {
       if constexpr (SegmentsType::NFeaturesSize::value == 0) {
-          return std::vector<ValueType>(segments.size());
+          return typename CentroidType::ContainerType(segments.size());
       } else {
-          return std::array<ValueType, SegmentsType::NFeaturesSize::value>{};
+          return typename CentroidType::ContainerType{};
       }
   }()}
   , segments_{segments} {
@@ -84,9 +92,9 @@ template <typename Segment, std::size_t NFeatures>
 constexpr AABBWithCentroid<Segment, NFeatures>::AABBWithCentroid(SegmentsType&& segments)
   : centroid_{[&segments]() {
       if constexpr (SegmentsType::NFeaturesSize::value == 0) {
-          return std::vector<ValueType>(segments.size());
+          return typename CentroidType::ContainerType(segments.size());
       } else {
-          return std::array<ValueType, SegmentsType::NFeaturesSize::value>{};
+          return typename CentroidType::ContainerType{};
       }
   }()}
   , segments_{std::move(segments)} {
@@ -109,13 +117,7 @@ constexpr AABBWithCentroid<Segment, NFeatures>::AABBWithCentroid(CentroidType&& 
 
 template <typename Segment, std::size_t NFeatures>
 constexpr auto AABBWithCentroid<Segment, NFeatures>::diameter_impl() const {
-    ValueType diameter = 0;
-
-    for (const auto& segment : segments_) {
-        const auto segment_length = segment.upper_bound() - segment.lower_bound();
-        diameter += segment_length * segment_length;
-    }
-    return std::sqrt(diameter);
+    return box_diameter(*this);
 }
 
 template <typename Segment, std::size_t NFeatures>
@@ -162,17 +164,29 @@ constexpr auto AABBWithCentroid<Segment, NFeatures>::compute_distance_to_centroi
 }
 
 template <typename Segment, std::size_t NFeatures>
+template <typename OtherFeaturesIterator>
+constexpr auto AABBWithCentroid<Segment, NFeatures>::squared_distance_to_centroid_impl(
+    const OtherFeaturesIterator& features_range_first,
+    const OtherFeaturesIterator& features_range_last) const {
+    assert(centroid_.size() == std::distance(features_range_first, features_range_last));
+
+    return common::math::heuristics::squared_auto_distance(features_range_first,
+                                                           features_range_last,
+                                                           centroid_.begin(),
+                                                           centroid_.end());
+}
+
+// A box bound restricts by membership, not by a radius, so a squared distance alone cannot decide it:
+// the capacity of the buffer does.
+template <typename Segment, std::size_t NFeatures>
+template <typename SquaredType>
+constexpr bool AABBWithCentroid<Segment, NFeatures>::is_within_squared_bounds_impl(const SquaredType&) const {
+    return true;
+}
+
+template <typename Segment, std::size_t NFeatures>
 constexpr auto AABBWithCentroid<Segment, NFeatures>::centroid_to_furthest_bound_distance_impl() const {
-    auto furthest_distance = 0;
-
-    for (const auto& segment : segments_) {
-        const auto candidate_furthest_distance = segment.centroid_to_bound_distance();
-
-        if (candidate_furthest_distance > furthest_distance) {
-            furthest_distance = candidate_furthest_distance;
-        }
-    }
-    return furthest_distance;
+    return box_centroid_to_furthest_bound_distance(*this);
 }
 
 template <typename Segment, std::size_t NFeatures>

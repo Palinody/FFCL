@@ -2,6 +2,7 @@
 
 #include "ffcl/datastruct/vector/FeaturesVector.hpp"
 
+#include <iostream>
 #include <memory>
 #include <numeric>
 #include <type_traits>

@@ -3,12 +3,95 @@
 #include "ffcl/common/Utils.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>  // std::ptrdiff_t
 #include <cstddef>  // std::size_t
+#include <cstdint>
+#include <limits>
 #include <memory>
+#include <type_traits>
 #include <vector>
 
+// The selectors below are a *fat-pivot* quickselect: a Hoare two-pointer partition with a median-of-three
+// pivot, where the keys equal to the pivot are gathered into one contiguous run beside it and the pivot
+// position is followed through the swaps (Bentley & McIlroy, "Engineering a Sort Function", 1993).
+//
+// Why not `std::nth_element`: the standard library's introselect is two-way, so on duplicate-heavy data it
+// leaves all the equal keys on one side of the pivot and the recursion keeps walking through them. The
+// three-way partition here moves them out of the recursion in one pass.
+//
+// Which one is faster depends on the toolchain, so both stay reachable and `kdtree::algorithms::
+// kMedianSelector` is the single place that picks. Measured on this machine (g++ 11.4, -Ofast, 10 000
+// indices, 2 features, 2 000 repetitions of one median selection): see the commit message.
+
 namespace ffcl::common::algorithms {
+
+// Counting sort of `elements` by a key in [0, n_keys). `output` receives the values in key order and is
+// resized to the number of elements; the returned vector holds the start offset of every key, so its
+// size is `n_keys + 1` and `start[key + 1] - start[key]` is how many elements that key has.
+//
+// The scatter is in element order, so equal keys keep the order they came in. The buffers are passed in
+// and reused, which is what the callers in the hot paths need.
+template <typename Element, typename Value, typename KeyProjection, typename ValueProjection>
+auto counting_sort_by_key(std::size_t                 n_keys,
+                          const std::vector<Element>& elements,
+                          const KeyProjection&        key_of,
+                          const ValueProjection&      value_of,
+                          std::vector<Value>&         output) -> std::vector<std::size_t> {
+    auto key_start = std::vector<std::size_t>(n_keys + 1, 0);
+
+    for (const auto& element : elements) {
+        ++key_start[static_cast<std::size_t>(key_of(element)) + 1];
+    }
+    for (std::size_t key = 0; key < n_keys; ++key) {
+        key_start[key + 1] += key_start[key];
+    }
+
+    output.resize(elements.size());
+
+    auto cursor = std::vector<std::size_t>(key_start.begin(), key_start.end() - 1);
+    for (const auto& element : elements) {
+        output[cursor[static_cast<std::size_t>(key_of(element))]++] = value_of(element);
+    }
+    return key_start;
+}
+
+// Stable radix sort of `order` by `keys`, eight bits at a time, least significant first. `buffer` is
+// scratch of the same size as `order` and is left holding the last pass's input, so the caller must
+// not rely on its contents.
+template <typename Key, typename Index>
+void stable_radix_sort_by_key(const std::vector<Key>& keys, std::vector<Index>& order, std::vector<Index>& buffer) {
+    static_assert(std::is_unsigned_v<Key>, "The sort key must be an unsigned integer.");
+
+    Key max_key = 0;
+    for (const auto& key : keys) {
+        max_key = std::max(max_key, key);
+    }
+    buffer.resize(order.size());
+
+    constexpr std::size_t kBitsPerPass = 8;
+    constexpr std::size_t kBuckets      = std::size_t{1} << kBitsPerPass;
+
+    for (std::size_t shift = 0; shift < std::numeric_limits<Key>::digits; shift += kBitsPerPass) {
+        if (shift != 0 && (max_key >> shift) == 0) {
+            break;
+        }
+        auto count = std::array<std::size_t, kBuckets>{};
+        for (const auto index : order) {
+            ++count[(keys[index] >> shift) & (kBuckets - 1)];
+        }
+        std::size_t sum = 0;
+        for (auto& value : count) {
+            const auto current = value;
+            value              = sum;
+            sum += current;
+        }
+        for (const auto index : order) {
+            buffer[count[(keys[index] >> shift) & (kBuckets - 1)]++] = index;
+        }
+        order.swap(buffer);
+    }
+}
 
 template <typename IndicesIterator, typename SamplesIterator>
 std::size_t median_index_of_three(const IndicesIterator& indices_range_first,
@@ -45,13 +128,13 @@ std::size_t median_index_of_three(const IndicesIterator& indices_range_first,
 }
 
 template <typename IndicesIterator, typename SamplesIterator>
-std::size_t partition_around_pivot_index(const IndicesIterator& indices_range_first,
-                                         const IndicesIterator& indices_range_last,
-                                         const SamplesIterator& samples_range_first,
-                                         const SamplesIterator& samples_range_last,
-                                         std::size_t            n_features,
-                                         std::size_t            pivot_index,
-                                         std::size_t            feature_index) {
+std::size_t partition_fat_pivot(const IndicesIterator& indices_range_first,
+                                const IndicesIterator& indices_range_last,
+                                const SamplesIterator& samples_range_first,
+                                const SamplesIterator& samples_range_last,
+                                std::size_t            n_features,
+                                std::size_t            pivot_index,
+                                std::size_t            feature_index) {
     static_assert(std::is_integral_v<typename IndicesIterator::value_type>, "Index input should be integral.");
 
     ignore_parameters(samples_range_last);
@@ -150,14 +233,17 @@ std::size_t partition_around_pivot_index(const IndicesIterator& indices_range_fi
     return pivot_index;
 }
 
+// Partially orders the range so that the element at `kth_smallest` is the one that belongs there in
+// sorted order, and returns the range of the pivot element: one past the last key equal to it on the
+// left and the first key greater than it on the right.
 template <typename IndicesIterator, typename SamplesIterator>
-auto quickselect(const IndicesIterator& indices_range_first,
-                 const IndicesIterator& indices_range_last,
-                 const SamplesIterator& samples_range_first,
-                 const SamplesIterator& samples_range_last,
-                 std::size_t            n_features,
-                 std::size_t            kth_smallest,
-                 std::size_t            feature_index) {
+auto quickselect_fat_pivot(const IndicesIterator& indices_range_first,
+                           const IndicesIterator& indices_range_last,
+                           const SamplesIterator& samples_range_first,
+                           const SamplesIterator& samples_range_last,
+                           std::size_t            n_features,
+                           std::size_t            kth_smallest,
+                           std::size_t            feature_index) {
     std::size_t left_index  = 0;
     std::size_t right_index = std::distance(indices_range_first, indices_range_last) - 1;
 
@@ -174,13 +260,13 @@ auto quickselect(const IndicesIterator& indices_range_first,
 
         // partition the range around the pivot, which has moved to its sorted index. The pivot index is relative to the
         // left_index, so to get its absolute index, we need to shift it by the same amount
-        pivot_index = left_index + partition_around_pivot_index(indices_range_first + left_index,
-                                                                indices_range_first + right_index + 1,
-                                                                samples_range_first,
-                                                                samples_range_last,
-                                                                n_features,
-                                                                pivot_index,
-                                                                feature_index);
+        pivot_index = left_index + partition_fat_pivot(indices_range_first + left_index,
+                                                       indices_range_first + right_index + 1,
+                                                       samples_range_first,
+                                                       samples_range_last,
+                                                       n_features,
+                                                       pivot_index,
+                                                       feature_index);
 
         if (kth_smallest == pivot_index) {
             return std::make_pair(indices_range_first + pivot_index, indices_range_first + pivot_index + 1);
@@ -209,13 +295,13 @@ std::size_t quicksort(const IndicesIterator& indices_range_first,
         return initial_pivot_index;
     }
     // partial sort ranges around new pivot index
-    const std::size_t new_pivot_index = partition_around_pivot_index(indices_range_first,
-                                                                     indices_range_last,
-                                                                     samples_range_first,
-                                                                     samples_range_last,
-                                                                     n_features,
-                                                                     initial_pivot_index,
-                                                                     feature_index);
+    const std::size_t new_pivot_index = partition_fat_pivot(indices_range_first,
+                                                            indices_range_last,
+                                                            samples_range_first,
+                                                            samples_range_last,
+                                                            n_features,
+                                                            initial_pivot_index,
+                                                            feature_index);
 
     // compute the median of the subranges
 

@@ -1,419 +1,442 @@
 # FFCL
 
-**FFCL**: **F**lexible and (probably not the) **f**ast(est) c++ **c**lustering **l**ibrary.
+**FFCL** is a header-only C++17 clustering library built with robotics in mind, so it is tuned for
+the 2- and 3-dimensional data that point clouds, laser scans and localisation pipelines produce — and
+it stays correct and fast up to 4 dimensions and beyond.
 
-- [Where things are](#where-things-are)
-- [Architecture](#architecture)
-- [Features](#features)
-- [Installation](#installation)
-- [Compiling](#compiling)
-- [How to use](#how-to-use)
-- [Benchmark results](benchmark/README.md)
+It is a **competitive** library. On the workloads measured in
+[`benchmark_references/README.md`](benchmark_references/README.md) it is among the best of the seven
+reference implementations it is compared against: first on full HDBSCAN at every dimension, first or
+second on DBSCAN, and within about 1.2x of the fastest library on the minimum spanning tree. It is
+behind on raw KD-tree construction and single-threaded k-nearest-neighbour queries, where specialised
+header-only trees still win.
+
+Treat those rankings as indicative rather than absolute. **Deciding which clustering library is
+"best" is genuinely hard, because the answer depends on the distribution of the data** — density,
+dimension, cluster shape, duplicates, and whether the workload is a build, a query or a full
+clustering. The tables in [`benchmark/README.md`](benchmark/README.md) report FFCL alone across seven
+dataset shapes; [`benchmark_references/README.md`](benchmark_references/README.md) reports the
+side-by-side comparison, with the exact settings, so you can judge whether your own data resembles
+any of them.
+
+Everything is templated on **random-access iterators**, so any contiguous 2-D buffer you already hold
+is accepted directly: a `std::vector`, a raw `float*` from a sensor or a point-cloud library, an
+`Eigen::Matrix`'s `data()`. All an algorithm needs is a `begin`, an `end` and the number of features —
+there is no conversion step and your samples are never copied. Any coherent value type works,
+integers as well as `float` or `double`. There is nothing to link beyond a C++17 compiler and,
+optionally, OpenMP.
+
+It covers the whole path from a spatial index to labels: a KD-tree with pluggable axis-selection and
+splitting policies, k-nearest-neighbour and radius search with pruning buffers, DBSCAN, HDBSCAN,
+KMeans, KMedoids, a Borůvka minimum spanning tree over mutual reachability, and the silhouette method.
 
 ## Where things are
 
 ```
-include/ src/   the library (header-only; src/ holds one translation unit)
-test/           fast functional unit tests, mirroring include/ffcl
-benchmark/      dataset-driven measurements against the reference libraries,
-                with the results tables in benchmark/README.md
+include/ src/                the library (header-only; src/ holds one translation unit)
+test/                        fast functional unit tests, mirroring include/ffcl
+benchmark/                   FFCL on its own: measurements, tables in benchmark/README.md
+benchmark_references/        the comparison against other libraries: clones, adapters, scripts
+                             and the tables in benchmark_references/README.md
 ```
 
-The unit tests are the place to check correctness; `benchmark/` is where FFCL is compared to FLANN, scikit-learn, scipy and hdbscan on real datasets. See [benchmark/README.md](benchmark/README.md) for the tables and the exact settings used.
+`benchmark/` measures FFCL and reports FFCL numbers only; `benchmark_references/` is the only place
+another library appears.
+
+## What it provides
+
+| Component | What you get |
+| --- | --- |
+| KD-tree | `datastruct::KDTree` built over an index range only; the sample buffer is never copied. Axis selection `HighestVarianceBuild` (default), `MaximumSpreadBuild`, `CycleThroughAxesBuild`; splitting `QuickselectMedianRange` (default), `MidpointRange`. Both are policy classes you can replace, and an optional feature mask restricts the axes considered. |
+| Search | `search::Searcher` over an indexer: k-NN, radius and dual-tree edge queries. The CRTP buffers (`Unsorted`, `WithMemory`, `WithUnionFind`, `EdgesBuffer`) carry the bound and the pruning rule. |
+| DBSCAN | Grid-accelerated for up to 3 features, tree traversal above that. |
+| HDBSCAN | Borůvka MST over mutual reachability → single linkage tree → condensed tree → flat labels. |
+| KMeans | `Lloyd`, `Hamerly` (default), k-means++ initialisation. |
+| KMedoids | `FasterPAM` (default), `FasterMSC`, `pam::build` initialisation. |
+| MST | `BoruvkasAlgorithm::make_tree` (single-tree) and `make_tree_2` (dual-tree). |
+| Silhouette | Per-sample scores and their mean, for choosing k. |
+| Containers and bounds | `UnionFind`, `ConcurrentUnionFind`, `FeaturesVector`, `FeaturesMask`, `PairwiseDistanceMatrix`, `SmallVector`, `SparseGrid`; `AABB`, `AABBWithCentroid`, `Ball`, `UnboundedBall`. |
 
 ## Architecture
 
-FFCL is a **header-only C++17** library (`include/ffcl/**/*.hpp`) built around one idea: every clustering
-algorithm that needs neighborhood information talks to a *searcher* over an *indexer* (a `KDTree`), never to
-the raw dataset. `CMakeLists.txt` only wraps the headers into a `SHARED` library target (or into the benchmark /
-gtest executables), and OpenMP is the only hard dependency.
+```mermaid
+flowchart TB
+    subgraph ALGO["ffcl — clustering algorithms"]
+        DB["DBSCAN"]
+        HDB["HDBSCAN"]
+        KM["KMeans"]
+        KMD["KMedoids"]
+    end
 
-The code is organized in four layers plus a tooling layer:
+    subgraph SEARCH["ffcl::search — traversal and pruning"]
+        SEA["Searcher"]
+        TT["TreeTraverser"]
+        BUF["buffers<br/>Unsorted · WithMemory<br/>WithUnionFind · EdgesBuffer"]
+    end
 
-| Layer | Namespace | Responsibility |
-| --- | --- | --- |
-| Common | `ffcl::common` | `Utils`, `Timer`, distances, statistics, sorting, random distributions/sampling, linear algebra, silhouette method |
-| Data structures | `ffcl::datastruct` | feature containers, bounding volumes, `UnionFind`, pairwise distance matrices, `KDTree`, cluster trees, MST / Boruvka |
-| Search engine | `ffcl::search` | `Searcher` facade, single-tree and dual-tree traversals, pruning buffers |
-| Clustering | `ffcl` | `DBSCAN`, `HDBSCAN`, `KMeans`, `KMedoids` |
-| Tooling | — | `benchmark/` (datasets, measurements, result tables), `test/` (unit tests) |
+    subgraph DATA["ffcl::datastruct — index and containers"]
+        KDT["KDTree · KDNodeView"]
+        POL["policies<br/>axis selection · splitting rule"]
+        BND["bounds<br/>AABB · Ball · UnboundedBall"]
+        GR["MST · Boruvka<br/>CoreDistances"]
+        CT["SingleLinkage / Condensed<br/>cluster trees"]
+        CNT["UnionFind · FeaturesVector<br/>PairwiseDistanceMatrix"]
+    end
 
-### Layered view
+    subgraph COMMON["ffcl::common — utilities"]
+        MATH["math/<br/>distances · statistics · sorting<br/>sampling · silhouette"]
+        UTIL["Utils · Timer · Parallel"]
+    end
+
+    ALGO --> SEARCH
+    SEARCH --> DATA
+    DATA --> COMMON
+    HDB --> GR
+    HDB --> CT
+    SEA -.-> TT
+    SEA -.-> BUF
+    KDT -.-> POL
+    KDT -.-> BND
+```
+
+- **`common`** — distances, statistics, sorting, sampling, silhouette, `Timer`, OpenMP helpers.
+- **`datastruct`** — the index, its policies and bounds, spanning trees, cluster trees, containers.
+- **`search`** — one facade plus the traversals and buffers that decide which nodes a query visits.
+- **`ffcl`** — the four clustering algorithms, each a thin layer over a searcher.
+
+### HDBSCAN, the most involved path
 
 ```mermaid
 flowchart LR
-    subgraph L0["Tooling"]
-        direction TB
-        TB["benchmark/<br/>MODE=benchmark<br/>datasets · measurements · tables"]
-        TG["test/<br/>MODE=gtest<br/>unit tests"]
-    end
-
-    subgraph L4["Clustering algorithms — ffcl"]
-        direction TB
-        DB["DBSCAN<br/>radius queries"]
-        HDB["HDBSCAN<br/>MST + cluster trees"]
-        KM["KMeans<br/>Lloyd · Hamerly · KMeans++ init"]
-        KMD["KMedoids<br/>FasterPAM · FasterMSC · PAMBuild"]
-    end
-
-    subgraph L3["Search engine — ffcl::search"]
-        direction TB
-        SEA["Searcher<br/>facade over an indexer"]
-        TT["TreeTraverser<br/>single-tree and dual-tree traversal"]
-        BUF["buffers (CRTP StaticBuffer)<br/>Unsorted · WithMemory<br/>WithUnionFind · EdgesBuffer"]
-    end
-
-    subgraph L2["Data structures — ffcl::datastruct"]
-        direction TB
-        KDT["KDTree · KDNodeView<br/>axis selection + splitting policies"]
-        BOUND["bounds/<br/>AABB · AABBWithCentroid · Ball<br/>UnboundedBall · segment bounds"]
-        GRAPH["graph/spanning_tree/<br/>Edge · MinimumSpanningTree<br/>MSTBuilder · CoreDistances · Boruvka"]
-        CLT["tree/<br/>SingleLinkageClusterTree<br/>CondensedClusterTree"]
-        MISC["UnionFind · FeaturesVector<br/>FeaturesMask · PairwiseDistanceMatrix"]
-    end
-
-    subgraph L1["Common utilities — ffcl::common"]
-        direction TB
-        MA["math/<br/>Distances · Statistics · Sorting<br/>Distributions · Sampling · Silhouette"]
-        UT["Utils · Timer"]
-    end
-
-    TB --> L4
-    TG --> L4
-    L4 --> L3
-    L3 --> L2
-    L2 --> L1
-    HDB --> GRAPH
-    HDB --> CLT
-    SEA -.->|"traverses"| KDT
-    BUF -.->|"prunes with"| BOUND
+    A["samples + indices"] --> B["KDTree build"]
+    B --> C["core distances<br/>k-NN radius"]
+    C --> D["Boruvka MST<br/>mutual reachability"]
+    D --> E["single linkage tree<br/>dendrogram from the MST"]
+    E --> F["condensed tree<br/>min_cluster_size"]
+    F --> G["flat cluster labels"]
 ```
 
-### HDBSCAN pipeline (the most involved path)
+## Building
 
-```mermaid
-flowchart LR
-    A["samples + indices<br/>n_samples × n_features"] --> B["KDTree build<br/>bucket_size · max_depth · feature_mask<br/>axis selection + splitting policies"]
-    B --> C["Searcher over the KDTree"]
-    C --> D["core distances<br/>k-NN radius per sample"]
-    D --> E{"Boruvka loop<br/>while components > 1"}
-    E --> F["dual-tree traversal<br/>EdgesBuffer + UnionFind pruning<br/>k shortest inter-component edges"]
-    F --> G["MSTBuilder.merge_components<br/>UnionFind merge"]
-    G --> E
-    E -->|single component| H["MinimumSpanningTree<br/>sorted edge list"]
-    H --> I["SingleLinkageClusterTree<br/>dendrogram from the MST"]
-    I --> J["CondensedClusterTree<br/>min_cluster_size · return_leaf_nodes<br/>allow_single_cluster"]
-    J --> K["cluster labels"]
-```
-
-Key entry points:
-
-- `ffcl::datastruct::KDTree<IndicesIterator, SamplesIterator>` — recursive build that only rearranges the
-  *indices* range (the sample buffer is never copied); bounds are `AABBWithCentroid` over
-  `LowerBoundAndUpperBound` segments, and it can be serialized to JSON (rapidjson) for inspection/plotting.
-  Like mlpack/hdbscan, the **leaves own all the samples**: an internal node keeps only its pivot index
-  (`pivot_index_`) for query routing and its `indices_range_` is empty, the pivot itself lives at the end of
-  the left child range. This is what lets the dual-tree traversal descend a single side per call and reach
-  every leaf/leaf combination exactly once.
-- `ffcl::search::buffer::EdgesBuffer` — per-node caches (component membership, bounds limits, minimum core
-  distance) are flat vectors indexed by `node_id()`, not hash maps keyed by node pointer.
-
-> **Parallelism.** `-DTHREADS_ENABLED=true` parallelises the independent loops: the core-distance kNN
-> queries and the dual-tree Boruvka step (which is split over disjoint query leaves, one `EdgesBuffer` per
-> thread, reduced and merged sequentially). `BoruvkasAlgorithm::Options::parallel_execution(false)` forces the
-> sequential step. At n = 50 000 the Boruvka step is ~6x faster with 6 threads and produces a bit-identical
-> MST weight multiset.
->
-> **Bucket size.** A dual-tree traversal wants *small* buckets: the node level bound prune only pays off
-> when the nodes are tight. `sqrt(n_samples)` (the value used by the older tests) is a good bucket size for
-> the single-tree kNN path but a poor one for `make_tree_2` — at n = 50 000 it is ~2.2x slower than
-> `sqrt(n_samples) / 3`, which is what hdbscan uses internally for its Boruvka tree
-> (`leaf_size // 3`). The tests and benchmarks use `sqrt(n_samples) / 3` (clamped to 16).
-- `ffcl::search::Searcher<Indexer>` — the single entry point used by all algorithms: `operator()` for
-  k-NN / radius queries and `dtt_shortest_edge` for dual-tree edge queries.
-- `ffcl::search::buffer::*` — CRTP static-polymorphic buffers. The buffer *is* the query: it carries the bound
-  (unbounded ball, ball with radius, …) and the pruning rule (`WithUnionFind` skips same-component samples,
-  `EdgesBuffer` keeps a per-component priority queue of shortest edges).
-- `ffcl::BoruvkasAlgorithm` — `make_tree` (single-tree steps, optional core distances) and `make_tree_2`
-  (dual-tree steps, the path HDBSCAN uses).
-- `ffcl::HDBSCAN::predict` — Boruvka MST → single linkage tree → condensed tree → labels.
-
-### Directory map
-
-```
-include/ffcl/
-├── common/            Utils, Timer, math/{heuristics,statistics,random,linear_algebra,algorithms}
-├── datastruct/        bounds/, tree/{kdtree,single_linkage_cluster_tree,condensed_cluster_tree},
-│                      graph/spanning_tree/, matrix/, vector/, UnionFind.hpp
-├── search/            Search.hpp, TreeTraverser.hpp, ClosestPairOfSamples.hpp,
-│                      buffer/{StaticBuffer,Unsorted,WithMemory,WithUnionFind,EdgesBuffer}
-├── dbscan/            DBSCAN.hpp
-├── hdbscan/           HDBSCAN.hpp
-├── kmeans/            KMeans.hpp, Lloyd.hpp, Hamerly.hpp, KMeansPlusPlus.hpp, KMeansUtils.hpp
-└── kmedoids/          KMedoids.hpp, FasterPAM.hpp, FasterMSC.hpp, PAMBuild.hpp, PAMUtils.hpp
-include/rapidjson/     vendored JSON parser (KDTree / cluster-tree serialization)
-benchmark/             benchmark sources, scripts and results (see benchmark/README.md)
-test/                  gtest sources + fixtures (MODE=gtest)
-```
-
-## Features
-
-- ### HDBSCAN (kdtree)
-  - HDBSCAN
-  - CondensedClusterTree
-  - SingleLinkageTree
-  - BoruvkasAlgorithm 
-
-- ### DBSCAN (kdtree)
-
-  - DBSCAN [original paper](https://www2.cs.uh.edu/~ceick/7363/Papers/dbscan.pdf) | [used algorithm (sequential only)](https://arxiv.org/pdf/2103.05162.pdf)
-
-- ### KMedoids
-
-  - FasterMSC [paper](https://arxiv.org/pdf/2209.12553.pdf) | [author's repo](https://github.com/kno10/rust-kmedoids)
-  - FasterPAM [paper](https://arxiv.org/pdf/2008.05171.pdf) | [author's repo](https://github.com/kno10/rust-kmedoids)
-
-- ### KMeans
-
-  - Lloyd
-  - Hamerly [paper](https://epubs.siam.org/doi/pdf/10.1137/1.9781611972801.12) | [authors' repo](https://github.com/ghamerly/fast-kmeans)
-
-
-- ### Containers
-  - `KDTree` is currently used for `DBSCAN`
-    - Options
-      - `bucket_size(ssize_t)`: the maximum number of samples that a leaf node can contain
-      - `max_depth(ssize_t)`: the maximum recursion depth of the tree. The `max_depth` takes priority over `bucket_size`, meaning that if the maximum recursion depth cannot be satisfied without violating the bucket size condition, the latter may not be fulfilled.
-      - `axis_selection_policy`: `HighestVarianceBuild` (default) or `MaximumSpreadBuild`. Custom policies can be implmented and used.
-      - `feature_mask({feature_index_0, feature_index_1, ..., feature_index_n})`: dynamic feature mask used the select the features of interest for the axis selection procedure during the build phase. The feature indices can be specified in any order, as long as `0 <= feature_index_j < n_features`. Duplicates feature indices should result in valid results but it would bias the axis selection procedure and thus defeat its purpose.
-      - `splitting_rule_policy`: `QuickselectMedianRange` (default): quickselect median selection strategy for partitioning the children leaves around the pivot median value of the binary tree.
-  - `LowerTriangleMatrixPrecomputedPairwiseDistances` currently used for the pairwise distance values that can be buffered for `KMedoids`.
-
-- ### Distance functions
-
-  - euclidean
-  - manhattan
-  - cosine similarity
-  - levenstein
-
-- ### initialization
-
-  - random uniform
-  - spatial uniform
-  - pam::build
-  - kmeans++
-
-- ### Selecting the number of clusters
-
-  - silhouette method
-
-## Installation
+The root `CMakeLists.txt` drives every build through `-DMODE`; only the reference suite is a separate
+project.
 
 ```sh
-cd <your_repo>
-git clone <this_repo>
-mkdir build
-cd build
+# the library -> build/libffcl.so
+cmake -B build . && cmake --build build -j
+# the unit tests -> test/build/
+cmake -B test/build -DMODE=gtest . && cmake --build test/build -j
+ctest --test-dir test/build
+# the FFCL benchmark -> benchmark/build/
+cmake -B benchmark/build -DMODE=benchmark . && cmake --build benchmark/build -j
+# the same benchmark with OpenMP, for the threaded rows -> benchmark/build-par/
+cmake -B benchmark/build-par -DMODE=benchmark -DTHREADS_ENABLED=true . && cmake --build benchmark/build-par -j
+# the reference suite -> benchmark_references/build/
+cmake -S benchmark_references -B benchmark_references/build
+cmake --build benchmark_references/build -j
 ```
 
-## Compiling
+Options: `-DTHREADS_ENABLED=true` parallelises the independent loops with OpenMP, `-DVERBOSE=true`
+prints the per-stage timings. Benchmark datasets are generated, not versioned:
+`python3 benchmark/scripts/MakeClusteringDatasets.py` writes `benchmark/bin/datasets/`.
 
-### 1) As a library
+The reference suite needs the third-party libraries under `benchmark_references/`, which are
+gitignored and absent from a fresh clone. `benchmark_references/scripts/install_references.sh`
+fetches and builds them; Kokkos and ArborX are compiled from source and take a long time. See
+[`benchmark_references/README.md`](benchmark_references/README.md).
+
+## Add it to your own project
+
+FFCL is header-only: clone it, point the compiler at `include/`, and there is nothing to build or
+link.
 
 ```sh
-cmake ..
-make
+git clone <repo> ffcl
+g++ -std=c++17 -Ofast -march=native -Iffcl/include my_program.cpp
 ```
 
-This creates `libffcl.so` in `build/`. FFCL is header-only, so you can also just add `include/` to
-your include path.
+`-Iffcl/include` is the whole integration. `src/ffcl.cpp` only gives the shared-library target a
+translation unit and a version symbol; a consumer of the headers never compiles or links it. Add
+`-fopenmp -DTHREADS_ENABLED=true` for the OpenMP loops — without them every helper is sequential.
 
-### 2) To run the unit tests
+Your samples do not have to live in a `std::vector`. Anything contiguous and random-access works, so
+a buffer you already own is passed as it is:
 
-```sh
-cmake .. -DMODE=gtest
-make -j"$(nproc)"
-ctest
+```cpp
+float*          points     = sensor_buffer;      // x0 y0 x1 y1 ... row-major
+const std::size_t n_samples  = sensor_count;
+const std::size_t n_features = 3;
+
+auto indices = std::vector<std::size_t>(n_samples);
+std::iota(indices.begin(), indices.end(), std::size_t{0});
+
+float* const last = points + n_samples * n_features;
+
+auto indexer = ffcl::datastruct::KDTree(indices.begin(), indices.end(),
+                                        points, last, n_features);
 ```
 
-The suite is fast (well under a second) and covers the library function by function.
+The same holds for the algorithms that take samples without an indexer:
+`kmeans.fit<ffcl::Lloyd>(points, last, n_features)`. Only the index array is the library's own
+storage; the samples stay where they are.
 
-### 3) To run the benchmark
+`<ffcl.hpp>` pulls in everything; for one algorithm only, use its umbrella: `<ffcl/kmeans.hpp>`,
+`<ffcl/dbscan.hpp>`, `<ffcl/hdbscan.hpp>`, `<ffcl/kmedoids.hpp>`, `<ffcl/search.hpp>`,
+`<ffcl/datastruct.hpp>`, `<ffcl/common.hpp>`. Each pulls in its own headers, and nothing from
+`benchmark/` or `test/`.
 
-The benchmark is a separate build mode: it measures FFCL against FLANN, scikit-learn, scipy and
-hdbscan on generated datasets.
-
-```sh
-python3 benchmark/scripts/MakeClusteringDatasets.py        # -> benchmark/bin/datasets/
-cmake .. -DMODE=benchmark
-make -j"$(nproc)"
-./ffcl_benchmark all                                        # -> benchmark/bin/results/ffcl.json
-python3 benchmark/scripts/benchmark_reference.py            # -> benchmark/bin/results/reference.json
-python3 benchmark/scripts/make_tables.py                    # -> benchmark/README.md
-```
-
-`./ffcl_benchmark` also accepts a single stage: `kdtree`, `flann`, `mst`, `hdbscan`, `dbscan`,
-`kmeans`, `kmedoids`. The reference libraries are optional at configure time (PCL, MLPACK); FLANN is
-detected automatically. The resulting tables, the machine they were measured on and the exact settings
-are in [benchmark/README.md](benchmark/README.md).
-
-### 4) CMake options
-
-- `-DMODE="gtest"` — build the unit tests
-- `-DMODE="benchmark"` — build the benchmark
-- `-DVERBOSE=true` — print the per-stage timings
-- `-DTHREADS_ENABLED=true` — parallelise the independent loops with OpenMP
-
-## How to use
-
-### DBSCAN
-
-#### Practical example using one of the autogenerated datasets
-
-```c
-fs::path filename = "unbalanced_blobs.txt";
-
-// flattened vector: std::vector<dType>
-std::vector<dType> data = load_data<dType>(inputs_folder_ / filename, ' ');
-// the number of features is needed to use the flattened vector
-const std::size_t n_features = get_num_features_in_file(inputs_folder_ / filename);
-const std::size_t n_samples  = common::get_n_samples(data.begin(), data.end(), n_features);
-// the vector of indices that will be rearranged by the indexer: {0, 1, ..., n_samples-1}
-auto indices = generate_indices(n_samples);
-
-/*
-unfortunately those aliases will be needed if you want to explicitly specify axis selection or splitting rule algorithms as options.
-The default ones are currently based on a quickselect median selection strategy for the split and the highest variance with a sampling rate of 0.1 for the axis selection.
-You can also implement your own custom policies.
-
-axis_selection_policy: HighestVarianceBuild (default), MaximumSpreadBuild, CycleThroughAxesBuild
-splitting_rule_policy: QuickselectMedianRange (default)
-*/
-using IndicesIterator         = decltype(indices)::iterator;
-using SamplesIterator         = decltype(data)::iterator;
-using OptionsType             = ffcl::datastruct::KDTree<IndicesIterator, SamplesIterator>::Options;
-using AxisSelectionPolicyType = kdtree::policy::MaximumSpreadBuild<IndicesIterator, SamplesIterator>;
-using SplittingRulePolicyType = kdtree::policy::QuickselectMedianRange<IndicesIterator SamplesIterator>;
-
-
-// KDTree will only rearrange the 'indices' container. The 'data' container remains unchanged.
-auto kdtree = ffcl::datastruct::KDTree(indices.begin(),
-                                              indices.end(),
-                                              data.begin(),
-                                              data.end(),
-                                              n_features,
-                                              OptionsType()
-                                                  .bucket_size(std::sqrt(n_samples))
-                                                  .max_depth(std::log2(n_samples))
-                                                  .axis_selection_policy(AxisSelectionPolicyType{}.feature_mask({0, 1}))
-                                                  .splitting_rule_policy(SplittingRulePolicyType{})
-
-
-auto dbscan = ffcl::DBSCAN<dType>();
-// radius: 'epsilon' in DBSCAN paper
-// min_samples_in_radius: 'minPts' in DBSCAN paper
-dbscan.set_options(ffcl::DBSCAN<dType>::Options().radius(2).min_samples_in_radius(5));
-// returns a vector of labels that describe each sample of the data described by the following vector
-// label[sample_index] <-> std::vector(data.begin() + sample_index * n_features, data.begin() + sample_index * n_features + n_features]
-const auto predictions = dbscan.predict(kdtree);
-```
-
+Every algorithm follows the same shape: build an indexer over your samples once, then call the
+algorithm. The examples below are complete and compile on their own; each includes only its own
+umbrella header.
 
 ### KMeans
 
-#### Example with kmeans++ initialization
+`Lloyd`, `Hamerly` (the default, and the faster of the two) and k-means++ initialisation.
 
-```c
-using KMeans = ffcl::KMeans<float>;
+```cpp
+#include <ffcl/kmeans.hpp>
+#include <cstddef>
+#include <iostream>
+#include <vector>
 
-const std::size_t n_features = 3;
-// input_data.size() / n_features -> n_samples (4 in this case)
-std::vector<float> input_data = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
-// must be less than n_samples
-const std::size_t n_centroids = 2;
+int main() {
+    using dType                  = float;
+    const std::size_t n_features = 2;
+    std::vector<dType> data      = {  // two tight blobs of four, row-major: x0 y0 x1 y1 ...
+        0.0f, 0.0f, 0.1f, 0.0f, 0.0f, 0.1f, 0.1f, 0.1f,
+        5.0f, 5.0f, 5.1f, 5.0f, 5.0f, 5.1f, 5.1f, 5.1f,
+    };
+    auto kmeans = ffcl::KMeans<dType>(2);
+    kmeans.set_options(ffcl::KMeans<dType>::Options().n_init(10).max_iter(100));
 
-const auto centroids_init = ffcl::kmeansplusplus::make_centroids(input_data.begin(), input_data.end(), n_features, n_centroids))
-// initializing the centroids manually is optional
-auto kmeans = KMeans(n_centroids, n_features, centroids_init);
+    // k-means++ seeding, then Lloyd iterations
+    kmeans.fit<ffcl::Lloyd>(data.begin(), data.end(), n_features);
 
-const auto centroids = kmeans.fit(input_data.begin(), input_data.end());
+    const auto labels = kmeans.predict(data.begin(), data.end(), n_features);
+    for (std::size_t i = 0; i < labels.size(); ++i) std::cout << i << " -> " << labels[i] << '\n';
+}
 ```
+
+Swap `ffcl::Lloyd` for `ffcl::Hamerly` to use the bound-based variant: same result, fewer distance
+computations per iteration.
 
 ### KMedoids
 
-#### Simple example
+`FasterPAM` (the default), `FasterMSC`, and `pam::build` for the initial medoids. Medoids are real
+samples rather than means, which makes the result robust to outliers — usually what you want on a
+laser scan.
 
-```c
-using KMedoids = ffcl::KMedoids<float>;
+```cpp
+#include <ffcl/kmedoids.hpp>
+#include <cstddef>
+#include <iostream>
+#include <vector>
 
-const std::size_t n_features = 3;
-// input_data.size() / n_features -> n_samples (4 in this case)
-std::vector<float> input_data = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
-// must be less than n_samples
-const std::size_t n_medoids = 2;
+int main() {
+    using dType                  = float;
+    const std::size_t n_features = 2;
+    std::vector<dType> data      = {
+        0.0f, 0.0f, 0.1f, 0.0f, 0.0f, 0.1f, 0.1f, 0.1f,
+        5.0f, 5.0f, 5.1f, 5.0f, 5.0f, 5.1f, 5.1f, 5.1f,
+        9.0f, 0.0f,   // one outlier
+    };
+    auto kmedoids = ffcl::KMedoids<dType>(2);
 
-auto kmedoids = KMedoids(n_medoids, n_features);
-// swap medoids and returns the centroids
-const auto centroids = kmedoids.fit(input_data.begin(), input_data.end());
-```
+    // the medoid indices, one per cluster
+    const auto medoids = kmedoids.fit<ffcl::FasterPAM>(data.begin(), data.end(), n_features);
+    for (const auto medoid : medoids) std::cout << "medoid " << medoid << '\n';
 
-#### Complete example
-
-```c
-#include "ffcl/kmedoids/KMedoids.hpp"
-// dType: type of the training samples
-// true: PrecomputePairwiseDistanceMatrix (set to true by default)
-using KMedoids = ffcl::KMedoids<SomeDataType, true>;
-
-const std::size_t n_features = 3;
-// input_data.size() / n_features -> n_samples (4 in this case)
-std::vector<float> input_data = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
-// each elements of the labels vector maps to a sample from input_data
-std::vector<std::size_t> labels = {0, 0, 2, 1};
-// 3 for class 0, 1 and 2 from the labels vector
-const auto n_classes = 3;
-// must be less than n_samples
-const std::size_t n_medoids = 2;
-
-auto kmedoids = KMedoids(n_medoids, n_features);
-// set the options. The ones presented in this example are the same as the ones by default and provide no change
-kmedoids.set_options(KMedoids::Options().max_iter(100).early_stopping(true).patience(0).n_init(1));
-
-// Fit the data (inputs_first, inputs_last) with a PAM algorithm. Default: ffcl::FasterPAM
-const auto centroids = kmedoids.fit<ffcl::FasterMSC>(input_data.begin(), input_data.end());
-
-// map each data sample to its medoid
-const std::vector<std::size_t> predictions = kmedoids.predict(input_data.begin(), input_data.end());
-```
-
-### Silhouette method
-
-#### Example: select the best number of centroids/medoids k in a range
-
-```c
-std::size_t k_min = 2;
-std::size_t k_max = 10;
-
-std::vector<float> scores(k_max - k_min);
-
-// range n_centroids/n_medoids in [2, 10[
-for (std::size_t k = k_min; k < k_max; ++k) {
-    // use any clustering algorithm that better suits your use case
-    common::clustering::KMeans<dType> kmeans(k, n_features);
-    // fit the centroids (or medoids if it was KMedoids)
-    kmeans.fit(data.begin(), data.end());
-    // map the samples to their closest centroid/medoid
-    const auto predictions = kmeans.predict(data.begin(), data.end());
-    // compute the silhouette scores for each sample
-    const auto samples_silhouette_values =
-        math::heuristics::silhouette(data.begin(), data.end(), n_features, predictions.begin(), predictions.end());
-
-    // get the average score
-    const auto mean_silhouette_coefficient = math::heuristics::get_average_silhouette(
-        samples_silhouette_values.begin(), samples_silhouette_values.end());
-    // accumulate the current scores
-    scores[k - k_min] = mean_silhouette_coefficient;
+    const auto labels = kmedoids.predict(data.begin(), data.end(), n_features);
+    for (std::size_t i = 0; i < labels.size(); ++i) std::cout << i << " -> " << labels[i] << '\n';
 }
-// find the k corresponding to the number of centroids/medoids k with the best average silhouette score
-const auto best_k = k_min + math::statistics::argmax(scores.begin(), scores.end())
 ```
+
+### Choosing the number of clusters
+
+KMeans and KMedoids need `n_clusters` / `n_medoids` up front. When you do not know it, sweep the
+candidate values and keep the one with the highest mean silhouette score — `silhouette()` returns a
+per-sample score in `[-1, 1]`, and `get_average_silhouette()` reduces it to one number.
+
+```cpp
+#include <ffcl/kmeans.hpp>
+#include <ffcl/common/math/heuristics/SilhouetteMethod.hpp>
+#include <cstddef>
+#include <iostream>
+#include <vector>
+
+int main() {
+    using dType                  = float;
+    const std::size_t n_features = 2;
+    std::vector<dType> data      = {
+        0.0f, 0.0f, 0.1f, 0.0f, 0.0f, 0.1f, 0.1f, 0.1f,
+        5.0f, 5.0f, 5.1f, 5.0f, 5.0f, 5.1f, 5.1f, 5.1f,
+        9.0f, 9.0f, 9.1f, 9.0f, 9.0f, 9.1f, 9.1f, 9.1f,
+    };
+
+    std::size_t best_k     = 0;
+    double      best_score = -2.0;
+
+    for (std::size_t k = 2; k <= 6; ++k) {
+        auto kmeans = ffcl::KMeans<dType>(k);
+        kmeans.set_options(ffcl::KMeans<dType>::Options().n_init(10));
+        kmeans.fit<ffcl::Lloyd>(data.begin(), data.end(), n_features);
+
+        const auto labels = kmeans.predict(data.begin(), data.end(), n_features);
+
+        const auto scores = ffcl::common::math::heuristics::silhouette(
+            data.begin(), data.end(), n_features, labels.begin(), labels.end());
+        const auto score =
+            ffcl::common::math::heuristics::get_average_silhouette(scores.begin(), scores.end());
+
+        std::cout << "k = " << k << "  silhouette " << score << '\n';
+
+        if (score > best_score) {
+            best_score = score;
+            best_k     = k;
+        }
+    }
+    std::cout << "best k = " << best_k << '\n';
+}
+```
+
+The same loop works for `ffcl::KMedoids<dType>` with `fit<ffcl::FasterPAM>`. Two caveats: the score is
+computed pairwise, so it costs O(n²) and is worth it only on a subsample for large inputs; and it
+favours convex, well-separated clusters, which is exactly the shape KMeans and KMedoids produce but
+not what DBSCAN or HDBSCAN are for — those need no `k` and should not be tuned this way.
+
+### DBSCAN
+
+Grid-accelerated up to 3 features, tree traversal above that; the dispatch is automatic. `radius` and
+`min_samples` are the two knobs. Note that `min_samples` **excludes** the sample itself, unlike
+HDBSCAN's `k`.
+
+```cpp
+#include <ffcl/dbscan.hpp>
+#include <ffcl/datastruct/tree/kdtree/KDTree.hpp>
+#include <cstddef>
+#include <iostream>
+#include <numeric>
+#include <vector>
+
+int main() {
+    using dType                  = float;
+    const std::size_t n_features = 2;
+    std::vector<dType> data      = {
+        0.0f, 0.0f, 0.1f, 0.0f, 0.0f, 0.1f, 0.1f, 0.1f,
+        5.0f, 5.0f, 5.1f, 5.0f, 5.0f, 5.1f, 5.1f, 5.1f,
+        20.0f, 20.0f,  // isolated: noise
+    };
+    const std::size_t n_samples = data.size() / n_features;
+
+    auto indices = std::vector<std::size_t>(n_samples);
+    std::iota(indices.begin(), indices.end(), std::size_t{0});
+
+    using IndexerType = ffcl::datastruct::KDTree<std::vector<std::size_t>::iterator,
+                                                 std::vector<dType>::iterator>;
+    auto indexer = IndexerType(indices.begin(), indices.end(), data.begin(), data.end(), n_features);
+
+    auto dbscan = ffcl::DBSCAN<decltype(indexer)>();
+    dbscan.set_options(ffcl::DBSCAN<decltype(indexer)>::Options().radius(1.0f).min_samples(2));
+
+    const auto labels = dbscan.predict(std::move(indexer));
+    for (std::size_t i = 0; i < labels.size(); ++i) std::cout << i << " -> " << labels[i] << '\n';
+}
+```
+
+Label `0` is noise; the two blobs become clusters `1` and `2`.
+
+### HDBSCAN
+
+No radius to choose: it builds a hierarchy and selects clusters by stability. `min_cluster_size` is
+the main knob and `k_nearest_neighbors` sets the core distance.
+
+```cpp
+#include <ffcl/hdbscan.hpp>
+#include <ffcl/datastruct/tree/kdtree/KDTree.hpp>
+#include <cstddef>
+#include <iostream>
+#include <numeric>
+#include <vector>
+
+int main() {
+    using dType                  = float;
+    const std::size_t n_features = 2;
+    std::vector<dType> data      = {
+        0.0f, 0.0f, 0.1f, 0.0f, 0.0f, 0.1f, 0.1f, 0.1f,
+        5.0f, 5.0f, 5.1f, 5.0f, 5.0f, 5.1f, 5.1f, 5.1f,
+    };
+    const std::size_t n_samples = data.size() / n_features;
+
+    auto indices = std::vector<std::size_t>(n_samples);
+    std::iota(indices.begin(), indices.end(), std::size_t{0});
+
+    using IndexerType = ffcl::datastruct::KDTree<std::vector<std::size_t>::iterator,
+                                                 std::vector<dType>::iterator>;
+    auto indexer = IndexerType(indices.begin(), indices.end(), data.begin(), data.end(), n_features);
+
+    auto hdbscan = ffcl::HDBSCAN<IndexerType>();
+    hdbscan.set_options(typename ffcl::HDBSCAN<IndexerType>::Options()
+                            .min_cluster_size(4)
+                            .k_nearest_neighbors(2));
+
+    const auto labels = hdbscan.predict(std::move(indexer));
+    for (std::size_t i = 0; i < labels.size(); ++i) std::cout << i << " -> " << labels[i] << '\n';
+}
+```
+
+### Minimum spanning tree
+
+`make_tree` is the single-tree Borůvka step, `make_tree_2` the dual-tree one — both over mutual
+reachability, both exact. The dual tree is several times faster and is what HDBSCAN uses.
+
+```cpp
+#include <ffcl/datastruct/graph/spanning_tree/BoruvkasAlgorithm.hpp>
+#include <ffcl/datastruct/tree/kdtree/KDTree.hpp>
+#include <cstddef>
+#include <iostream>
+#include <numeric>
+#include <vector>
+
+int main() {
+    using dType                  = float;
+    const std::size_t n_features = 2;
+    std::vector<dType> data      = { 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 5.0f, 5.0f, 6.0f, 5.0f };
+    const std::size_t n_samples  = data.size() / n_features;
+
+    auto indices = std::vector<std::size_t>(n_samples);
+    std::iota(indices.begin(), indices.end(), std::size_t{0});
+
+    using IndexerType = ffcl::datastruct::KDTree<std::vector<std::size_t>::iterator,
+                                                 std::vector<dType>::iterator>;
+    auto indexer = IndexerType(indices.begin(), indices.end(), data.begin(), data.end(), n_features);
+
+    auto boruvka = ffcl::BoruvkasAlgorithm<decltype(indexer)>();
+    boruvka.set_options(typename ffcl::BoruvkasAlgorithm<decltype(indexer)>::Options()
+                            .k_nearest_neighbors(3));
+
+    const auto mst = boruvka.make_tree_2(std::move(indexer));
+    for (const auto& [u, v, weight] : mst) std::cout << u << " - " << v << " : " << weight << '\n';
+}
+```
+
+## Where the results are
+
+- [`benchmark/README.md`](benchmark/README.md) — FFCL's own numbers on the generated 2-D datasets.
+- [`benchmark_references/README.md`](benchmark_references/README.md) — the multi-dimension matrix
+  against the other libraries FFCL is compared with.
+
+Each file is regenerated from the raw JSON by the script next to it, so it records the machine and
+the exact settings of the run it describes.
+
+## Requirements and caveats
+
+- **C++17**, no dependencies other than the vendored `rapidjson` used for tree serialization.
+- **OpenMP** is linked by the CMake target; the headers only use it with `-DTHREADS_ENABLED=true`.
+- Release builds use `-Ofast -march=native`. `-Ofast` implies `-ffast-math`, so do not compare
+  floating-point results for exact equality.
+- **`k` counts the sample itself.** `k_nearest_neighbors(2)` is the distance to the nearest *other*
+  sample; `k = 1` gives all-zero core distances. DBSCAN's `min_samples` is the opposite convention:
+  it counts the *other* samples in the radius, because the query buffer already contains the sample.
+- **The ranking metric follows the feature type.** Floating-point features are ranked by squared
+  Euclidean distance, integral features by squared Manhattan distance.
+- `predict` takes the indexer by rvalue reference and consumes it.

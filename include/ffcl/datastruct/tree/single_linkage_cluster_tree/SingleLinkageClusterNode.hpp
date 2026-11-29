@@ -19,7 +19,13 @@ struct SingleLinkageClusterNode {
     static_assert(std::is_fundamental<ValueType>::value, "ValueType must be a fundamental type.");
 
     using NodeType = SingleLinkageClusterNode<IndexType, ValueType>;
-    using NodePtr  = std::shared_ptr<NodeType>;
+    // The nodes are owned by their SingleLinkageClusterTree, in one contiguous array, and link to each other
+    // with raw pointers: a tree is walked thousands of times and a shared_ptr link costs a reference count
+    // update per step.
+    using NodePtr = NodeType*;
+    // An owning handle to a node. It aliases the tree's node array, so a condensed tree built from `root()`
+    // keeps every node alive even if the single linkage tree goes away first.
+    using NodeHandle = std::shared_ptr<NodeType>;
 
     SingleLinkageClusterNode(const IndexType& representative, const ValueType& level = 0, std::size_t cluster_size = 1);
 
@@ -37,8 +43,9 @@ struct SingleLinkageClusterNode {
     ValueType level_;
     // the number of nodes that this node is an ancestor of (counting itself)
     std::size_t cluster_size_;
-    // parent pointer used to parse from the leaves to the root and the left/right ones for the opposite direction
-    NodePtr parent_, left_, right_;
+    // Ownership flows downward only, through the tree's node array: the links are plain pointers in both
+    // directions.
+    NodePtr parent_ = nullptr, left_ = nullptr, right_ = nullptr;
 };
 
 template <typename IndexType, typename ValueType>

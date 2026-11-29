@@ -1,8 +1,15 @@
 #include <gtest/gtest.h>
 
 #include "ffcl/kmeans/KMeans.hpp"
+#include "ffcl/kmeans/KMeansUtils.hpp"
 
 #include "base_fixtures/ClusteringFixtures.hpp"
+
+#include <vector>
+
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#include <omp.h>
+#endif
 
 namespace {
 
@@ -11,12 +18,15 @@ using dType = float;
 namespace Fixture = ffcl::fixtures;
 
 // With two centres and two well separated squares, the converged centroids are the centre of each
-// square regardless of the algorithm or the initialisation.
+// square for a good initialisation. A single random k-means++ start can put both centres in the same
+// square and then converges to a local optimum, which is a property of the algorithm and not of the
+// implementation, so the test asks for several restarts and keeps the best one.
 TEST(KMeansTest, ConvergesToTheTwoSquareCentres) {
     auto& data             = Fixture::two_blobs();
     const auto  n_features = std::size_t{2};
 
     auto kmeans = ffcl::KMeans<dType>(2);
+    kmeans.set_options(typename ffcl::KMeans<dType>::Options().n_init(10));
 
     const auto centroids = kmeans.fit(data.begin(), data.end(), n_features);
 
@@ -42,6 +52,7 @@ TEST(KMeansTest, PredictAssignsEachSquareToOneCluster) {
     const auto  n_features = std::size_t{2};
 
     auto kmeans = ffcl::KMeans<dType>(2);
+    kmeans.set_options(typename ffcl::KMeans<dType>::Options().n_init(10));
     kmeans.fit(data.begin(), data.end(), n_features);
 
     const auto predictions = kmeans.predict(data.begin(), data.end(), n_features);
@@ -53,6 +64,79 @@ TEST(KMeansTest, PredictAssignsEachSquareToOneCluster) {
     EXPECT_EQ(predictions[0], predictions[3]);
     EXPECT_EQ(predictions[4], predictions[5]);
     EXPECT_NE(predictions[0], predictions[4]);
+}
+
+// Lloyd and Hamerly must reach both square centres from *every* pair of starting samples, not just from a
+// lucky random start. This is the test that used to fail about three times in three hundred runs: with
+// ties ranked as "second distinct distance" and a k-means++ that weighted by distance instead of squared
+// distance, some starts stopped with both centroids in one square.
+template <template <typename> class Algorithm>
+void expect_both_square_centres_from_every_start() {
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
+    const auto n_samples  = data.size() / n_features;
+
+    for (std::size_t first = 0; first < n_samples; ++first) {
+        for (std::size_t second = first + 1; second < n_samples; ++second) {
+            const auto initial_centroids = std::vector<dType>{data[first * n_features],
+                                                              data[first * n_features + 1],
+                                                              data[second * n_features],
+                                                              data[second * n_features + 1]};
+
+            auto       kmeans    = ffcl::KMeans<dType>(2, initial_centroids);
+            const auto centroids = kmeans.fit<Algorithm>(data.begin(), data.end(), n_features);
+
+            ASSERT_EQ(centroids.size(), 4u);
+
+            // one centroid at the centre of each square, in some order
+            auto centres = std::vector<std::pair<dType, dType>>{{centroids[0], centroids[1]},
+                                                                {centroids[2], centroids[3]}};
+            std::sort(centres.begin(), centres.end());
+
+            EXPECT_NEAR(centres[0].first, 0.375f, 1e-3f) << "start " << first << "," << second;
+            EXPECT_NEAR(centres[0].second, 0.375f, 1e-3f) << "start " << first << "," << second;
+            EXPECT_NEAR(centres[1].first, 9.375f, 1e-3f) << "start " << first << "," << second;
+            EXPECT_NEAR(centres[1].second, 9.375f, 1e-3f) << "start " << first << "," << second;
+        }
+    }
+}
+
+TEST(KMeansTest, LloydReachesBothSquareCentresFromEveryStart) {
+    expect_both_square_centres_from_every_start<ffcl::Lloyd>();
+}
+
+TEST(KMeansTest, HamerlyReachesBothSquareCentresFromEveryStart) {
+    expect_both_square_centres_from_every_start<ffcl::Hamerly>();
+}
+
+// k-means++ draws the next centroid with probability proportional to the squared distance to the nearest
+// centroid already chosen. Two squares whose four points coincide make that checkable: every sample of
+// the square the first centroid fell in is at distance zero, so the second centroid can only come from the
+// other square. With plain distances the draw was biased and repeated a square.
+TEST(KMeansTest, KMeansPlusPlusNeverDrawsTheSameSquareTwice) {
+    const auto n_features = std::size_t{2};
+
+    auto data = std::vector<dType>{};
+    for (std::size_t repetition = 0; repetition < 4; ++repetition) {
+        data.insert(data.end(), {0.0f, 0.0f});
+    }
+    for (std::size_t repetition = 0; repetition < 4; ++repetition) {
+        data.insert(data.end(), {9.0f, 9.0f});
+    }
+
+    for (std::size_t draw = 0; draw < 200; ++draw) {
+        const auto centroids =
+            ffcl::kmeansplusplus::make_centroids(data.begin(), data.end(), n_features, /*n_centroids=*/2);
+
+        ASSERT_EQ(centroids.size(), 4u);
+
+        // the two centroids have to come from different squares
+        const auto first_in_square_0  = centroids[0] < 1.0f;
+        const auto second_in_square_0 = centroids[2] < 1.0f;
+
+        EXPECT_NE(first_in_square_0, second_in_square_0)
+            << "draw " << draw << " put both centroids in the same square";
+    }
 }
 
 // Lloyd and Hamerly must agree on this fixture: it is the property that the fast variant relies on.
@@ -79,6 +163,42 @@ TEST(KMeansTest, LloydAndHamerlyAgree) {
 
             EXPECT_EQ(same_group_lloyd, same_group_hamerly) << "samples " << i << " and " << j;
         }
+    }
+}
+
+// The per-thread accumulators are merged in a fixed chunk order, so the result must not depend on how
+// many threads ran the assignment pass. This is what makes an exact-convergence run terminate: with a
+// completion-order reduction the floating point sums would drift between iterations.
+TEST(KMeansTest, ResultDoesNotDependOnTheThreadCount) {
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
+
+    // a fixed initialisation, so the two runs differ only in the thread count
+    const auto initial_centroids = std::vector<dType>{0.0f, 0.0f, 9.0f, 9.0f};
+
+    const auto fit_with_threads = [&](int n_threads) {
+        auto kmeans = ffcl::KMeans<dType>(2, initial_centroids);
+        kmeans.set_options(typename ffcl::KMeans<dType>::Options().max_iter(100).tolerance(0.0f).patience(1));
+
+#if defined(_OPENMP) && THREADS_ENABLED == true
+        const auto previous_threads = omp_get_max_threads();
+        omp_set_num_threads(n_threads);
+#else
+        ffcl::common::ignore_parameters(n_threads);
+#endif
+        const auto centroids = kmeans.fit(data.begin(), data.end(), n_features);
+#if defined(_OPENMP) && THREADS_ENABLED == true
+        omp_set_num_threads(previous_threads);
+#endif
+        return centroids;
+    };
+
+    const auto one_thread  = fit_with_threads(1);
+    const auto many_thread = fit_with_threads(4);
+
+    ASSERT_EQ(one_thread.size(), many_thread.size());
+    for (std::size_t index = 0; index < one_thread.size(); ++index) {
+        EXPECT_EQ(one_thread[index], many_thread[index]) << "centroid feature " << index;
     }
 }
 

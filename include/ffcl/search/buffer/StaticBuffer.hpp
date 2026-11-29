@@ -7,6 +7,8 @@
 
 #include "ffcl/datastruct/bounds/UnboundedBall.hpp"  // default bound
 
+#include "ffcl/datastruct/vector/SmallVector.hpp"
+
 #include <cstddef>
 #include <optional>
 #include <tuple>
@@ -14,9 +16,84 @@
 
 namespace ffcl::search::buffer {
 
+// Number of results a buffer holds inside itself before it spills to the heap. A k-nearest-neighbours
+// query with k up to this value therefore never allocates.
+inline constexpr std::size_t kInlineBufferCapacity = 16;
+
 // https://stackoverflow.com/questions/6006614/c-static-polymorphism-crtp-and-using-typedefs-from-derived-classes
 template <typename DerivedBuffer>
 struct static_base_traits;
+
+// What every buffer's traits have in common: the index and distance types, the two small vectors, the
+// ranking convention and the four forwarders the base calls through the CRTP. A buffer whose traits differ
+// in nothing but its type arguments therefore only has to name itself.
+template <typename DerivedBuffer,
+          typename Bound,
+          typename DistancesIterator,
+          bool RanksBySquaredDistance,
+          bool HoistsFeatureDispatch = true>
+struct static_base_traits_defaults {
+    using BoundType = Bound;
+
+    using IndexType    = std::size_t;
+    using DistanceType = typename std::iterator_traits<DistancesIterator>::value_type;
+
+    using IndicesType   = datastruct::SmallVector<IndexType, kInlineBufferCapacity>;
+    using DistancesType = datastruct::SmallVector<DistanceType, kInlineBufferCapacity>;
+
+    using IndicesIteratorType   = typename IndicesType::iterator;
+    using DistancesIteratorType = DistancesIterator;
+
+    // Whether the buffer ranks its candidates by the squared distance.
+    static constexpr bool kRanksBySquaredDistance = RanksBySquaredDistance;
+
+    // Whether the leaf scan dispatches on the feature count once per leaf instead of once per candidate.
+    // That is faster for a buffer whose admission is a couple of comparisons, because the unrolled
+    // distance then sits in the loop. For a buffer with a large admission step it is slower: the scan is
+    // instantiated once per supported dimension and the loop bodies no longer fit the instruction cache.
+    static constexpr bool kHoistsFeatureDispatch = HoistsFeatureDispatch;
+
+    static constexpr void call_update(DerivedBuffer*      buffer,
+                                      const IndexType&    index_candidate,
+                                      const DistanceType& ranking_candidate) {
+        buffer->update_impl(index_candidate, ranking_candidate);
+    }
+
+    template <typename OtherIndicesIterator, typename OtherSamplesIterator>
+    static constexpr void call_partial_search(DerivedBuffer*              buffer,
+                                              const OtherIndicesIterator& indices_range_first,
+                                              const OtherIndicesIterator& indices_range_last,
+                                              const OtherSamplesIterator& samples_range_first,
+                                              const OtherSamplesIterator& samples_range_last,
+                                              std::size_t                 n_features) {
+        buffer->partial_search_impl(
+            indices_range_first, indices_range_last, samples_range_first, samples_range_last, n_features);
+    }
+
+    template <typename OptionalType>
+    static constexpr void call_update(DerivedBuffer*               buffer,
+                                      const IndexType&             index_candidate,
+                                      const DistanceType&          ranking_candidate,
+                                      std::optional<OptionalType>& optional_parameter) {
+        buffer->update_impl(index_candidate, ranking_candidate, optional_parameter);
+    }
+
+    template <typename OtherIndicesIterator, typename OtherSamplesIterator, typename OptionalType>
+    static constexpr void call_partial_search(DerivedBuffer*               buffer,
+                                              const OtherIndicesIterator&  indices_range_first,
+                                              const OtherIndicesIterator&  indices_range_last,
+                                              const OtherSamplesIterator&  samples_range_first,
+                                              const OtherSamplesIterator&  samples_range_last,
+                                              std::size_t                  n_features,
+                                              std::optional<OptionalType>& optional_parameter) {
+        buffer->partial_search_impl(indices_range_first,
+                                    indices_range_last,
+                                    samples_range_first,
+                                    samples_range_last,
+                                    n_features,
+                                    optional_parameter);
+    }
+};
 
 template <class DerivedBuffer>
 class StaticBuffer {
@@ -49,7 +126,17 @@ class StaticBuffer {
       , closest_distance_{common::infinity<DistanceType>()}
       , buffer_index_of_furthest_index_{0}
       , furthest_distance_{common::infinity<DistanceType>()}
-      , max_capacity_{max_capacity} {}
+      , furthest_ranking_{common::infinity<DistanceType>()}
+      , max_capacity_{max_capacity} {
+        // A capacity-bounded buffer (kNN) knows its final size up front. Up to `kInlineBufferCapacity`
+        // results the small vectors hold it in place, so the reserve only matters for a larger k. An
+        // unbounded buffer (radius search) has no size to reserve for: its sentinel capacity is 0, see
+        // `common::infinity` for integer types.
+        if (max_capacity_ != 0) {
+            indices_.reserve(max_capacity_);
+            distances_.reserve(max_capacity_);
+        }
+    }
 
     constexpr auto centroid_begin() const {
         return bound_.centroid_begin();
@@ -67,24 +154,23 @@ class StaticBuffer {
         return indices_;
     }
 
+    // The distances the buffer reports are always Euclidean, whatever it ranks the candidates by.
     auto distances() const {
-        return distances_;
+        auto distances = std::vector<DistanceType>{};
+        distances.reserve(size());
+
+        for (const auto& ranking : distances_) {
+            distances.emplace_back(ranking_to_distance(ranking));
+        }
+        return distances;
     }
 
     const auto& indices_const_ref() const& {
         return indices_;
     }
 
-    const auto& distances_const_ref() const& {
-        return distances_;
-    }
-
     auto&& move_indices() && {
         return std::move(indices_);
-    }
-
-    auto&& move_distances() && {
-        return std::move(distances_);
     }
 
     std::size_t size() const {
@@ -124,10 +210,20 @@ class StaticBuffer {
         return furthest_distance();
     }
 
-    void update(const IndexType& index_candidate, const DistanceType& distance_candidate) {
+    // A lower bound on the distance of any candidate the buffer could still accept. A full buffer whose
+    // furthest candidate already sits at the floor cannot be improved, so the traversal stops there.
+    // Zero for a plain k-nearest-neighbours buffer, the query's own core distance for the union-find
+    // buffer: mutual reachability is never below it.
+    DistanceType distance_floor() const {
+        return DistanceType{};
+    }
+
+    // `ranking_candidate` is the value the buffer ranks by: the squared distance for the plain buffers,
+    // the mutual reachability distance for the union-find one.
+    void update(const IndexType& index_candidate, const DistanceType& ranking_candidate) {
         static_base_traits<DerivedBuffer>::call_update(static_cast<DerivedBuffer*>(this),
                                                        index_candidate,
-                                                       distance_candidate);
+                                                       ranking_candidate);
     }
 
     template <typename OtherIndicesIterator, typename OtherSamplesIterator>
@@ -146,11 +242,11 @@ class StaticBuffer {
 
     template <typename OptionalType>
     void update(const IndexType&             index_candidate,
-                const DistanceType&          distance_candidate,
+                const DistanceType&          ranking_candidate,
                 std::optional<OptionalType>& optional_parameter) {
         static_base_traits<DerivedBuffer>::call_update(static_cast<DerivedBuffer*>(this),
                                                        index_candidate,
-                                                       distance_candidate,
+                                                       ranking_candidate,
                                                        optional_parameter);
     }
 
@@ -171,16 +267,125 @@ class StaticBuffer {
     }
 
   protected:
-    void try_update_static_buffers(const IndexType& index_candidate, const DistanceType& distance_candidate) {
+    // Whether the buffer ranks its candidates by the squared distance. The union-find buffer ranks by
+    // the mutual reachability distance instead, which is already Euclidean.
+    static constexpr bool kRanksBySquaredDistance = static_base_traits<DerivedBuffer>::kRanksBySquaredDistance;
+
+    static constexpr bool kHoistsFeatureDispatch = static_base_traits<DerivedBuffer>::kHoistsFeatureDispatch;
+
+    static auto ranking_to_distance(const DistanceType& ranking) -> DistanceType {
+        if constexpr (kRanksBySquaredDistance) {
+            return common::math::heuristics::distance_from_squared(ranking);
+        } else {
+            return ranking;
+        }
+    }
+
+    // Admission and insertion of one candidate, ranked by its squared distance. The square root is only
+    // taken for a candidate that is actually kept, so a rejected candidate costs no square root.
+    void try_update_static_buffers(const IndexType& index_candidate, const DistanceType& ranking_candidate) {
+        // reject on the ranking value before the square root
+        if (size() && !remaining_capacity() && !(ranking_candidate < furthest_ranking_)) {
+            return;
+        }
+        insert_candidate(index_candidate, ranking_candidate, ranking_to_distance(ranking_candidate));
+    }
+
+    // The leaf scan every buffer shares: measure the squared distance from the query to each index of the
+    // range and offer it to the derived buffer when the bound accepts it.
+    //
+    // The feature count is fixed for the whole scan, so it is dispatched on once here and the inner loop
+    // then calls the unrolled distance of that dimension. Dispatching per candidate instead put a jump
+    // table and a feature-count check in the loop the searches spend most of their time in.
+    template <typename OtherIndicesIterator, typename OtherSamplesIterator>
+    void scan_indices(const OtherIndicesIterator& indices_range_first,
+                      const OtherIndicesIterator& indices_range_last,
+                      const OtherSamplesIterator& samples_range_first,
+                      std::size_t                 n_features) {
+        assert(bound_.n_features() == n_features);
+
+        if constexpr (kHoistsFeatureDispatch) {
+            switch (n_features) {
+                case 1:
+                    return scan_indices_n<1>(indices_range_first, indices_range_last, samples_range_first, n_features);
+                case 2:
+                    return scan_indices_n<2>(indices_range_first, indices_range_last, samples_range_first, n_features);
+                case 3:
+                    return scan_indices_n<3>(indices_range_first, indices_range_last, samples_range_first, n_features);
+                case 4:
+                    return scan_indices_n<4>(indices_range_first, indices_range_last, samples_range_first, n_features);
+                default:
+                    break;
+            }
+        }
+        scan_indices_n<0>(indices_range_first, indices_range_last, samples_range_first, n_features);
+    }
+
+    // One leaf scan with the feature count fixed to `NFeatures` (zero: the run-time `n_features`).
+    template <std::size_t NFeatures, typename OtherIndicesIterator, typename OtherSamplesIterator>
+    void scan_indices_n(const OtherIndicesIterator& indices_range_first,
+                        const OtherIndicesIterator& indices_range_last,
+                        const OtherSamplesIterator& samples_range_first,
+                        std::size_t                 n_features) {
+        for (auto index_it = indices_range_first; index_it != indices_range_last; ++index_it) {
+            const auto sample_first =
+                samples_range_first + static_cast<std::ptrdiff_t>(*index_it * n_features);
+
+            const auto squared_candidate_distance =
+                bound_.template squared_distance_to_centroid_n<NFeatures>(sample_first);
+
+            if (bound_.is_within_squared_bounds(squared_candidate_distance)) {
+                static_cast<DerivedBuffer*>(this)->update_impl(*index_it, squared_candidate_distance);
+            }
+        }
+    }
+
+    // The same scan, remembering the first accepted candidate's optional value and giving up on it as soon
+    // as a later candidate differs. The two buffers that carry a per-node cache use this.
+    template <typename OtherIndicesIterator, typename OtherSamplesIterator, typename OptionalType>
+    void scan_indices(const OtherIndicesIterator& indices_range_first,
+                      const OtherIndicesIterator& indices_range_last,
+                      const OtherSamplesIterator& samples_range_first,
+                      std::size_t                 n_features,
+                      std::optional<OptionalType>& shared_value) {
+        shared_value = std::nullopt;
+
+        for (auto index_it = indices_range_first; index_it != indices_range_last; ++index_it) {
+            const auto squared_candidate_distance = bound_.squared_distance_to_centroid(
+                samples_range_first + static_cast<std::ptrdiff_t>(*index_it * n_features),
+                samples_range_first + static_cast<std::ptrdiff_t>((*index_it + 1) * n_features));
+
+            if (!bound_.is_within_squared_bounds(squared_candidate_distance)) {
+                continue;
+            }
+            auto candidate_value = std::optional<OptionalType>{std::nullopt};
+
+            static_cast<DerivedBuffer*>(this)->update_impl(*index_it, squared_candidate_distance, candidate_value);
+
+            if (index_it == indices_range_first) {
+                shared_value = candidate_value;
+
+            } else if (candidate_value != shared_value) {
+                // the candidates do not agree, so the node has no single value
+                shared_value = std::nullopt;
+            }
+        }
+    }
+
+  private:
+    void insert_candidate(const IndexType&    index_candidate,
+                          const DistanceType& ranking_candidate,
+                          const DistanceType& distance_candidate) {
         // update by default if it's being updated for the first time
         if (!size()) {
             closest_index_    = index_candidate;
             closest_distance_ = distance_candidate;
             // buffer_index_of_furthest_index_ stays 0 (default initialized)
             furthest_distance_ = distance_candidate;
+            furthest_ranking_  = ranking_candidate;
 
             indices_.emplace_back(index_candidate);
-            distances_.emplace_back(distance_candidate);
+            distances_.emplace_back(ranking_candidate);
         }
         // always populate if the max capacity isnt reached
         else if (remaining_capacity()) {
@@ -188,25 +393,27 @@ class StaticBuffer {
                 closest_index_    = index_candidate;
                 closest_distance_ = distance_candidate;
             }
-            // if the candidate's distance is greater than the current bound distance, we loosen the bound
-            if (distance_candidate > furthest_distance()) {
+            // if the candidate ranks after the current furthest one, it becomes the new furthest
+            if (ranking_candidate > furthest_ranking_) {
                 buffer_index_of_furthest_index_ = indices_.size();
                 furthest_distance_              = distance_candidate;
+                furthest_ranking_               = ranking_candidate;
             }
             indices_.emplace_back(index_candidate);
-            distances_.emplace_back(distance_candidate);
+            distances_.emplace_back(ranking_candidate);
         }
-        // populate if the max capacity is reached and the candidate has a closer distance
-        else if (distance_candidate < furthest_distance()) {
+        // populate if the max capacity is reached and the candidate ranks before the furthest one
+        else if (ranking_candidate < furthest_ranking_) {
             // Fast path for the single-candidate buffers (the common Boruvka case): the closest and the
             // furthest candidate are the same element, so no rescan of the buffer is needed.
             if (max_capacity_ == 1) {
                 closest_index_                  = index_candidate;
                 closest_distance_               = distance_candidate;
                 furthest_distance_              = distance_candidate;
+                furthest_ranking_               = ranking_candidate;
                 buffer_index_of_furthest_index_ = 0;
                 indices_[0]                     = index_candidate;
-                distances_[0]                   = distance_candidate;
+                distances_[0]                   = ranking_candidate;
                 return;
             }
             // If distance_candidate is lesser than furthest_distance, it could as well be lesser than the closest one.
@@ -216,16 +423,20 @@ class StaticBuffer {
             }
             // replace the previous greatest distance now that the vectors overflow the max capacity
             indices_[buffer_index_of_furthest_index_]   = index_candidate;
-            distances_[buffer_index_of_furthest_index_] = distance_candidate;
+            distances_[buffer_index_of_furthest_index_] = ranking_candidate;
             // find the new furthest neighbor and update the cache accordingly
-            std::tie(buffer_index_of_furthest_index_, furthest_distance_) =
+            std::tie(buffer_index_of_furthest_index_, furthest_ranking_) =
                 common::math::statistics::get_max_index_value_pair(distances_.begin(), distances_.end());
+            furthest_distance_ = ranking_to_distance(furthest_ranking_);
         }
     }
 
+  protected:
     BoundType bound_;
 
-    IndicesType   indices_;
+    IndicesType indices_;
+    // The value the candidates are ranked by, parallel to `indices_`. For the plain buffers it is the
+    // squared distance; the union-find buffer ranks by the mutual reachability distance instead.
     DistancesType distances_;
 
     IndexType    closest_index_;
@@ -233,6 +444,7 @@ class StaticBuffer {
 
     IndexType    buffer_index_of_furthest_index_;
     DistanceType furthest_distance_;
+    DistanceType furthest_ranking_;
 
     IndexType max_capacity_;
 };

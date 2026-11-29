@@ -24,8 +24,8 @@ class WithMemory : public StaticBuffer<WithMemory<DistancesIterator, Bound>> {
     using IndexType    = std::size_t;
     using DistanceType = typename std::iterator_traits<DistancesIterator>::value_type;
 
-    using IndicesType   = std::vector<IndexType>;
-    using DistancesType = std::vector<DistanceType>;
+    using IndicesType   = datastruct::SmallVector<IndexType, kInlineBufferCapacity>;
+    using DistancesType = datastruct::SmallVector<DistanceType, kInlineBufferCapacity>;
 
     using IndicesIteratorType   = typename IndicesType::iterator;
     using DistancesIteratorType = DistancesIterator;
@@ -88,13 +88,14 @@ class WithMemory : public StaticBuffer<WithMemory<DistancesIterator, Bound>> {
                    visited_indices_last,
                    max_capacity) {}
 
-    void update_impl(const IndexType& index_candidate, const DistanceType& distance_candidate) {
+    // `squared_distance_candidate` is what the bound reported: the squared distance to the query.
+    void update_impl(const IndexType& index_candidate, const DistanceType& squared_distance_candidate) {
         // consider an update only if the candidate hasnt been visited
         const bool is_not_visited =
             visited_indices_const_reference_.find(index_candidate) == visited_indices_const_reference_.end();
 
         if (is_not_visited) {
-            this->try_update_static_buffers(index_candidate, distance_candidate);
+            this->try_update_static_buffers(index_candidate, squared_distance_candidate);
         }
     }
 
@@ -106,31 +107,7 @@ class WithMemory : public StaticBuffer<WithMemory<DistancesIterator, Bound>> {
                              std::size_t                 n_features) {
         ffcl::common::ignore_parameters(samples_range_last);
 
-        for (auto index_it = indices_range_first; index_it != indices_range_last; ++index_it) {
-            const auto optional_candidate_distance = this->bound_.compute_distance_to_centroid_if_within_bounds(
-                samples_range_first + *index_it * n_features,
-                samples_range_first + *index_it * n_features + n_features);
-
-            if (optional_candidate_distance) {
-                update_impl(*index_it, *optional_candidate_distance);
-            }
-        }
-    }
-
-    template <typename OptionalType>
-    void update_impl(const IndexType&             index_candidate,
-                     const DistanceType&          distance_candidate,
-                     std::optional<OptionalType>& candidate_representative) {
-        // consider an update only if the candidate hasnt been visited
-        const bool is_not_visited =
-            visited_indices_const_reference_.find(index_candidate) == visited_indices_const_reference_.end();
-
-        if (is_not_visited) {
-            this->try_update_static_buffers(index_candidate, distance_candidate);
-            candidate_representative = std::nullopt;
-        } else {
-            candidate_representative = 0;
-        }
+        this->scan_indices(indices_range_first, indices_range_last, samples_range_first, n_features);
     }
 
     template <typename OtherIndicesIterator, typename OtherSamplesIterator, typename OptionalType>
@@ -142,29 +119,8 @@ class WithMemory : public StaticBuffer<WithMemory<DistancesIterator, Bound>> {
                              std::optional<OptionalType>& current_is_visited) {
         ffcl::common::ignore_parameters(samples_range_last);
 
-        // To track the first is_visited value encountered.
-        current_is_visited = std::nullopt;
-
-        for (auto index_it = indices_range_first; index_it != indices_range_last; ++index_it) {
-            const auto optional_candidate_distance = this->bound_.compute_distance_to_centroid_if_within_bounds(
-                samples_range_first + *index_it * n_features,
-                samples_range_first + *index_it * n_features + n_features);
-
-            if (optional_candidate_distance) {
-                auto is_visited = std::optional<IndexType>{std::nullopt};
-
-                update_impl(*index_it, *optional_candidate_distance, is_visited);
-
-                // Store the first encountered component membership if no value was saved yet.
-                if (index_it == indices_range_first) {
-                    current_is_visited = is_visited;
-
-                } else if (is_visited != current_is_visited) {
-                    // If the current is_visited differs from the first, mark that they are not all the same
-                    current_is_visited = std::nullopt;
-                }
-            }
-        }
+        this->scan_indices(
+            indices_range_first, indices_range_last, samples_range_first, n_features, current_is_visited);
     }
 
   private:
@@ -174,62 +130,11 @@ class WithMemory : public StaticBuffer<WithMemory<DistancesIterator, Bound>> {
 
 // Declare and define a static_base_traits specialization for WithMemory:
 template <typename DistancesIterator, typename Bound, typename VisitedIndices>
-struct static_base_traits<WithMemory<DistancesIterator, Bound, VisitedIndices>> {
-    using BoundType = Bound;
-
-    using IndexType    = std::size_t;
-    using DistanceType = typename std::iterator_traits<DistancesIterator>::value_type;
-
-    using IndicesType   = std::vector<IndexType>;
-    using DistancesType = std::vector<DistanceType>;
-
-    using IndicesIteratorType   = typename IndicesType::iterator;
-    using DistancesIteratorType = DistancesIterator;
-
-    static constexpr void call_update(WithMemory<DistancesIterator, Bound, VisitedIndices>* unsorted_buffer,
-                                      const IndexType&                                      index_candidate,
-                                      const DistanceType&                                   distance_candidate) {
-        unsorted_buffer->update_impl(index_candidate, distance_candidate);
-    }
-
-    template <typename OtherIndicesIterator, typename OtherSamplesIterator>
-    static constexpr void call_partial_search(WithMemory<DistancesIterator, Bound, VisitedIndices>* unsorted_buffer,
-                                              const OtherIndicesIterator&                           indices_range_first,
-                                              const OtherIndicesIterator&                           indices_range_last,
-                                              const OtherSamplesIterator&                           samples_range_first,
-                                              const OtherSamplesIterator&                           samples_range_last,
-                                              std::size_t                                           n_features) {
-        unsorted_buffer->partial_search_impl(indices_range_first,
-                                             indices_range_last,
-                                             samples_range_first,
-                                             samples_range_last,
-                                             n_features);
-    }
-
-    template <typename OptionalType>
-    static constexpr void call_update(WithMemory<DistancesIterator, Bound, VisitedIndices>* unsorted_buffer,
-                                      const IndexType&                                      index_candidate,
-                                      const DistanceType&                                   distance_candidate,
-                                      std::optional<OptionalType>&                          candidate_representative) {
-        unsorted_buffer->update_impl(index_candidate, distance_candidate, candidate_representative);
-    }
-
-    template <typename OtherIndicesIterator, typename OtherSamplesIterator, typename OptionalType>
-    static constexpr void call_partial_search(WithMemory<DistancesIterator, Bound, VisitedIndices>* unsorted_buffer,
-                                              const OtherIndicesIterator&                           indices_range_first,
-                                              const OtherIndicesIterator&                           indices_range_last,
-                                              const OtherSamplesIterator&                           samples_range_first,
-                                              const OtherSamplesIterator&                           samples_range_last,
-                                              std::size_t                                           n_features,
-                                              std::optional<OptionalType>& current_is_visited) {
-        unsorted_buffer->partial_search_impl(indices_range_first,
-                                             indices_range_last,
-                                             samples_range_first,
-                                             samples_range_last,
-                                             n_features,
-                                             current_is_visited);
-    }
-};
+struct static_base_traits<WithMemory<DistancesIterator, Bound, VisitedIndices>>
+  : static_base_traits_defaults<WithMemory<DistancesIterator, Bound, VisitedIndices>,
+                                Bound,
+                                DistancesIterator,
+                                /*RanksBySquaredDistance=*/true> {};
 
 template <typename Bound>
 WithMemory(Bound&&) -> WithMemory<typename Bound::IteratorType, Bound, std::unordered_set<std::size_t>>;

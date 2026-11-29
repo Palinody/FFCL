@@ -34,6 +34,13 @@ class UnboundedBall : public StaticBoundWithCentroid<UnboundedBall<Value, NFeatu
         const OtherFeaturesIterator& other_features_range_first,
         const OtherFeaturesIterator& other_features_range_last) const;
 
+    template <typename OtherFeaturesIterator>
+    constexpr auto squared_distance_to_centroid_impl(const OtherFeaturesIterator& other_features_range_first,
+                                                     const OtherFeaturesIterator& other_features_range_last) const;
+
+    template <typename SquaredType>
+    constexpr bool is_within_squared_bounds_impl(const SquaredType& squared_distance) const;
+
     constexpr auto centroid_to_furthest_bound_distance_impl() const;
     constexpr auto centroid_to_bound_distance_impl(std::size_t feature_index) const;
 
@@ -94,6 +101,24 @@ constexpr auto UnboundedBall<Value, NFeatures>::compute_distance_to_centroid_if_
 }
 
 template <typename Value, std::size_t NFeatures>
+template <typename OtherFeaturesIterator>
+constexpr auto UnboundedBall<Value, NFeatures>::squared_distance_to_centroid_impl(
+    const OtherFeaturesIterator& other_features_range_first,
+    const OtherFeaturesIterator& other_features_range_last) const {
+    assert(centroid_.size() == std::distance(other_features_range_first, other_features_range_last));
+    return common::math::heuristics::squared_auto_distance(other_features_range_first,
+                                                           other_features_range_last,
+                                                           centroid_.begin(),
+                                                           centroid_.end());
+}
+
+template <typename Value, std::size_t NFeatures>
+template <typename SquaredType>
+constexpr bool UnboundedBall<Value, NFeatures>::is_within_squared_bounds_impl(const SquaredType&) const {
+    return true;
+}
+
+template <typename Value, std::size_t NFeatures>
 constexpr auto UnboundedBall<Value, NFeatures>::centroid_to_furthest_bound_distance_impl() const {
     return common::infinity<ValueType>();
 }
@@ -146,6 +171,13 @@ class UnboundedBallView : public StaticBoundWithCentroid<UnboundedBallView<Featu
         const OtherFeaturesIterator& other_features_range_first,
         const OtherFeaturesIterator& other_features_range_last) const;
 
+    template <typename OtherFeaturesIterator>
+    constexpr auto squared_distance_to_centroid_impl(const OtherFeaturesIterator& other_features_range_first,
+                                                     const OtherFeaturesIterator& other_features_range_last) const;
+
+    template <typename SquaredType>
+    constexpr bool is_within_squared_bounds_impl(const SquaredType& squared_distance) const;
+
     constexpr auto centroid_to_furthest_bound_distance_impl() const;
     constexpr auto centroid_to_bound_distance_impl(std::size_t feature_index) const;
 
@@ -196,6 +228,24 @@ constexpr auto UnboundedBallView<FeaturesIterator>::compute_distance_to_centroid
     const OtherFeaturesIterator& other_features_range_last) const {
     assert(n_features_impl() == std::distance(other_features_range_first, other_features_range_last));
     return std::optional<ValueType>(distance_to_centroid_impl(other_features_range_first, other_features_range_last));
+}
+
+template <typename FeaturesIterator>
+template <typename OtherFeaturesIterator>
+constexpr auto UnboundedBallView<FeaturesIterator>::squared_distance_to_centroid_impl(
+    const OtherFeaturesIterator& other_features_range_first,
+    const OtherFeaturesIterator& other_features_range_last) const {
+    assert(n_features_impl() == std::distance(other_features_range_first, other_features_range_last));
+    return common::math::heuristics::squared_auto_distance(other_features_range_first,
+                                                           other_features_range_last,
+                                                           centroid_features_range_first_,
+                                                           centroid_features_range_last_);
+}
+
+template <typename FeaturesIterator>
+template <typename SquaredType>
+constexpr bool UnboundedBallView<FeaturesIterator>::is_within_squared_bounds_impl(const SquaredType&) const {
+    return true;
 }
 
 template <typename FeaturesIterator>
