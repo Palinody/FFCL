@@ -80,6 +80,15 @@ include_directories(include)
 # =============================================================================
 
 set(HEADER_FILES
+    include/ffcl.hpp
+    include/ffcl/common.hpp
+    include/ffcl/datastruct.hpp
+    include/ffcl/search.hpp
+    include/ffcl/dbscan.hpp
+    include/ffcl/hdbscan.hpp
+    include/ffcl/kmeans.hpp
+    include/ffcl/kmedoids.hpp
+
     include/ffcl/kmeans/KMeans.hpp
     include/ffcl/kmeans/Lloyd.hpp
     include/ffcl/kmeans/Hamerly.hpp
