@@ -102,12 +102,26 @@ template <typename SamplesIterator>
 auto Hamerly<SamplesIterator>::total_deviation() const {
     // The per-sample values are bounds, not distances: the upper bound is moved by the centroid velocity
     // without ever being recomputed, so a loss accumulated from them drifts away from the true one and the
-    // restart driver would compare candidates on different quantities. Sum the exact nearest-centroid
-    // distances instead. The driver asks once per restart, so this is one pass over the samples per fit.
-    return std::reduce(buffers_ptr_->samples_to_nearest_centroid_distances_.begin(),
-                       buffers_ptr_->samples_to_nearest_centroid_distances_.end(),
-                       DataType{},
-                       std::plus<>());
+    // restart driver would compare candidates on different quantities. Sum the exact distance from every
+    // sample to the centroid it is assigned to instead. The driver asks once per restart, so this is one
+    // distance per sample per fit.
+    const auto [samples_range_first, samples_range_last, n_features] = dataset_descriptor_;
+    const auto& assignments = buffers_ptr_->samples_to_nearest_centroid_indices_;
+
+    common::ignore_parameters(samples_range_last);
+
+    auto loss = DataType{};
+    for (std::size_t sample_index = 0; sample_index < assignments.size(); ++sample_index) {
+        const auto sample_first = samples_range_first + static_cast<std::ptrdiff_t>(sample_index * n_features);
+        const auto centroid_first =
+            centroids_.begin() + static_cast<std::ptrdiff_t>(assignments[sample_index] * n_features);
+
+        loss += common::math::heuristics::auto_distance(sample_first,
+                                                        sample_first + static_cast<std::ptrdiff_t>(n_features),
+                                                        centroid_first,
+                                                        centroid_first + static_cast<std::ptrdiff_t>(n_features));
+    }
+    return loss;
 }
 
 template <typename SamplesIterator>
