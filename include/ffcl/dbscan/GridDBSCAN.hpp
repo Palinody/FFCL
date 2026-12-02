@@ -60,11 +60,19 @@ class GridDBSCAN {
   private:
     auto predict(const GridType& grid, const AdjacencyType& adjacency) const -> std::vector<LabelType>;
 
+    // The three phases that measure distances, with the grid's feature count fixed at compile time.
+    // Choosing it once per run keeps the distance function out of the inner loops; a run-time choice
+    // there becomes a call per pair as soon as the compiler stops inlining it.
+    template <std::size_t NFeatures>
+    auto predict_n(const GridType& grid, const AdjacencyType& adjacency) const -> std::vector<LabelType>;
+
     // Squared Euclidean distance between two samples of the grid, in the grid's own feature count.
+    template <std::size_t NFeatures>
     auto squared_distance(const GridType& grid, std::size_t left_index, std::size_t right_index) const -> DataType;
 
     // Phase 1: the samples whose neighbourhood holds more than `min_samples_` samples. Returns whether
     // the per-cell candidate bound was used, which the later phases need.
+    template <std::size_t NFeatures>
     auto mark_core_samples(const GridType&      grid,
                            const AdjacencyType& adjacency,
                            std::vector<char>&   core,
@@ -82,6 +90,7 @@ class GridDBSCAN {
                               std::vector<char>&       cell_has_core_nearby) const;
 
     // Phase 2: the union-find over cells.
+    template <std::size_t NFeatures>
     void connect_core_cells(const GridType&                              grid,
                             const AdjacencyType&                         adjacency,
                             const std::vector<char>&                     core,
@@ -106,6 +115,7 @@ class GridDBSCAN {
                             std::vector<LabelType>&                           predictions) const;
 
     // Phase 3: a non-core sample takes the smallest label among the core samples within the radius.
+    template <std::size_t NFeatures>
     void label_border_samples(const GridType&               grid,
                               const AdjacencyType&          adjacency,
                               const std::vector<char>&      core,
@@ -151,13 +161,32 @@ template <typename LabelType, typename DataType, typename SamplesIterator>
 auto GridDBSCAN<LabelType, DataType, SamplesIterator>::predict(const GridType&      grid,
                                                                const AdjacencyType& adjacency) const
     -> std::vector<LabelType> {
+    // The feature count is fixed for the whole run, so the distance function is chosen once here.
+    switch (grid.dim()) {
+        case 1:
+            return predict_n<1>(grid, adjacency);
+        case 2:
+            return predict_n<2>(grid, adjacency);
+        case 3:
+            return predict_n<3>(grid, adjacency);
+        default:
+            break;
+    }
+    return predict_n<0>(grid, adjacency);
+}
+
+template <typename LabelType, typename DataType, typename SamplesIterator>
+template <std::size_t NFeatures>
+auto GridDBSCAN<LabelType, DataType, SamplesIterator>::predict_n(const GridType&      grid,
+                                                                 const AdjacencyType& adjacency) const
+    -> std::vector<LabelType> {
     const std::size_t n_samples = grid.n_samples();
     const std::size_t n_cells   = grid.size();
 
     auto core          = std::vector<char>(n_samples, 0);
     auto cell_is_dense = std::vector<char>(n_cells, 0);
 
-    const bool use_bounds = mark_core_samples(grid, adjacency, core, cell_is_dense);
+    const bool use_bounds = mark_core_samples<NFeatures>(grid, adjacency, core, cell_is_dense);
 
     auto cell_has_core = std::vector<char>(n_cells, 0);
     mark_core_cells(grid, core, cell_has_core);
@@ -166,7 +195,7 @@ auto GridDBSCAN<LabelType, DataType, SamplesIterator>::predict(const GridType&  
     mark_cells_near_core(grid, adjacency, cell_has_core, use_bounds, cell_has_core_nearby);
 
     auto union_find = datastruct::ConcurrentUnionFind<LabelType>(n_cells);
-    connect_core_cells(grid, adjacency, core, cell_has_core, union_find);
+    connect_core_cells<NFeatures>(grid, adjacency, core, cell_has_core, union_find);
 
     // noise is label 0
     auto predictions     = std::vector<LabelType>(n_samples, static_cast<LabelType>(0));
@@ -177,25 +206,33 @@ auto GridDBSCAN<LabelType, DataType, SamplesIterator>::predict(const GridType&  
     number_components(grid, core, union_find, component_label);
 
     label_core_samples(grid, core, union_find, component_label, core_label, cell_min_label, predictions);
-    label_border_samples(grid, adjacency, core, cell_has_core_nearby, core_label, cell_min_label, predictions);
+    label_border_samples<NFeatures>(
+        grid, adjacency, core, cell_has_core_nearby, core_label, cell_min_label, predictions);
 
     return predictions;
 }
 
 template <typename LabelType, typename DataType, typename SamplesIterator>
+template <std::size_t NFeatures>
 auto GridDBSCAN<LabelType, DataType, SamplesIterator>::squared_distance(const GridType&   grid,
                                                                         const std::size_t left_index,
                                                                         const std::size_t right_index) const
     -> DataType {
-    // The library's distance, unrolled for one to four features. It is the same one the balls, KMeans and
-    // the tree DBSCAN use, so the grid and the tree agree on what a neighbour is for every feature type.
+    // The library's distance. It is the same one the balls, KMeans and the tree DBSCAN use, so the grid
+    // and the tree agree on what a neighbour is for every feature type.
     const auto left  = grid.features_of(left_index);
     const auto right = grid.features_of(right_index);
 
-    return common::math::heuristics::squared_auto_distance(left, left + grid.dim(), right, right + grid.dim());
+    if constexpr (NFeatures == 0) {
+        return common::math::heuristics::squared_auto_distance(left, left + grid.dim(), right, right + grid.dim());
+
+    } else {
+        return common::math::heuristics::squared_auto_distance_n<NFeatures, DataType>(left, right);
+    }
 }
 
 template <typename LabelType, typename DataType, typename SamplesIterator>
+template <std::size_t NFeatures>
 auto GridDBSCAN<LabelType, DataType, SamplesIterator>::mark_core_samples(const GridType&      grid,
                                                                          const AdjacencyType& adjacency,
                                                                          std::vector<char>&   core,
@@ -266,7 +303,7 @@ auto GridDBSCAN<LabelType, DataType, SamplesIterator>::mark_core_samples(const G
                 const auto neighbour_cell = adjacency.neighbour_cells()[neighbour];
                 for (auto other = grid.cell_start()[neighbour_cell]; other < grid.cell_start()[neighbour_cell + 1];
                      ++other) {
-                    if (squared_distance(grid, sample_index, grid.cell_items()[other]) < radius_sq) {
+                    if (squared_distance<NFeatures>(grid, sample_index, grid.cell_items()[other]) < radius_sq) {
                         ++neighbour_count;
                         if (neighbour_count > min_samples) {
                             break;
@@ -325,6 +362,7 @@ void GridDBSCAN<LabelType, DataType, SamplesIterator>::mark_cells_near_core(cons
 }
 
 template <typename LabelType, typename DataType, typename SamplesIterator>
+template <std::size_t NFeatures>
 void GridDBSCAN<LabelType, DataType, SamplesIterator>::connect_core_cells(
     const GridType&                              grid,
     const AdjacencyType&                         adjacency,
@@ -366,7 +404,7 @@ void GridDBSCAN<LabelType, DataType, SamplesIterator>::connect_core_cells(
                     if (!core[neighbour_index]) {
                         continue;
                     }
-                    if (squared_distance(grid, sample_index, neighbour_index) < radius_sq) {
+                    if (squared_distance<NFeatures>(grid, sample_index, neighbour_index) < radius_sq) {
                         union_find.merge(static_cast<LabelType>(cell), static_cast<LabelType>(neighbour_cell));
                         connected = true;
                         break;
@@ -426,6 +464,7 @@ void GridDBSCAN<LabelType, DataType, SamplesIterator>::label_core_samples(
 }
 
 template <typename LabelType, typename DataType, typename SamplesIterator>
+template <std::size_t NFeatures>
 void GridDBSCAN<LabelType, DataType, SamplesIterator>::label_border_samples(
     const GridType&               grid,
     const AdjacencyType&          adjacency,
@@ -462,7 +501,7 @@ void GridDBSCAN<LabelType, DataType, SamplesIterator>::label_border_samples(
                     if (!core[neighbour_index]) {
                         continue;
                     }
-                    if (squared_distance(grid, sample_index, neighbour_index) < radius_sq) {
+                    if (squared_distance<NFeatures>(grid, sample_index, neighbour_index) < radius_sq) {
                         best_label = std::min(best_label, core_label[neighbour_index]);
                     }
                 }
