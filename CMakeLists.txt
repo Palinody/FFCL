@@ -159,6 +159,14 @@ set(HEADER_FILES
     include/ffcl/datastruct/grid/CellStencil.hpp
     include/ffcl/datastruct/grid/CellAdjacency.hpp
 
+    include/ffcl/range_image.hpp
+    include/ffcl/range_segmentation.hpp
+    include/ffcl/datastruct/range_image/RangeImage.hpp
+    include/ffcl/datastruct/range_image/SensorGeometry.hpp
+    include/ffcl/datastruct/range_image/PixelStencil.hpp
+    include/ffcl/datastruct/range_image/PixelNeighbourhood.hpp
+    include/ffcl/range_segmentation/RangeSegmentation.hpp
+
     include/ffcl/common/Utils.hpp
     include/ffcl/common/Parallel.hpp
     include/ffcl/common/IteratorRange.hpp
@@ -239,6 +247,10 @@ if(MODE STREQUAL "gtest")
         test/src/datastruct/grid/SparseGridTest.cpp
         test/src/datastruct/grid/CellStencilTest.cpp
         test/src/datastruct/grid/CellAdjacencyTest.cpp
+        test/src/datastruct/range_image/RangeImageTest.cpp
+        test/src/datastruct/range_image/SensorGeometryTest.cpp
+        test/src/datastruct/range_image/PixelStencilTest.cpp
+        test/src/datastruct/range_image/PixelNeighbourhoodTest.cpp
 
         test/src/datastruct/tree/kdtree/KDTreeTest.cpp
         test/src/datastruct/tree/kdtree/KDTreeAlgorithmsTest.cpp
@@ -261,6 +273,7 @@ if(MODE STREQUAL "gtest")
         test/src/hdbscan/HDBSCANTest.cpp
         test/src/kmeans/KMeansTest.cpp
         test/src/kmedoids/KMedoidsTest.cpp
+        test/src/range_segmentation/RangeSegmentationTest.cpp
     )
 
     foreach(test_source ${FFCL_TEST_SOURCES})
@@ -282,6 +295,7 @@ if(MODE STREQUAL "gtest")
     set_tests_properties(
         UnionFindTest ConcurrentUnionFindTest IntervalTest FeaturesVectorTest SmallVectorTest FeaturesMaskTest
         PairwiseDistanceMatrixTest BoundsDistanceTest SparseGridTest CellStencilTest CellAdjacencyTest
+        RangeImageTest SensorGeometryTest PixelStencilTest PixelNeighbourhoodTest
         PROPERTIES LABELS "datastruct"
     )
     set_tests_properties(
@@ -298,7 +312,7 @@ if(MODE STREQUAL "gtest")
         PROPERTIES LABELS "search"
     )
     set_tests_properties(
-        DBSCANTest HDBSCANTest KMeansTest KMedoidsTest
+        DBSCANTest HDBSCANTest KMeansTest KMedoidsTest RangeSegmentationTest
         PROPERTIES LABELS "clustering"
     )
 endif()

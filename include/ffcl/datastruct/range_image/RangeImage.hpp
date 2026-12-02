@@ -1,0 +1,339 @@
+#pragma once
+
+// A range image: one range measurement per pixel of a sensor, as a non-owning rank-2 view.
+//
+// A range image is not a dataset. In a dataset the rows are interchangeable samples and the columns are
+// features; in a range image both axes are spatial, a pixel's neighbours are the pixels next to it and its
+// value is a distance along the pixel's ray. The two are separate types on purpose, so a depth image cannot
+// be clustered as `n_rows` samples of `n_columns` features by mistake.
+//
+// The view keeps the caller's buffer as it is:
+//
+//  - floating point values are metres, or any unit with `scale`; NaN, infinities and values <= 0 mean
+//    "no measurement";
+//  - quantized unsigned integers (a 16-bit depth image in millimetres, for instance) mean "no measurement"
+//    at 0, and `scale` converts one unit into metres. Signed integers and `bool` are rejected: neither has
+//    a usable "no measurement" value.
+//
+// A per-pixel class mask travels separately (`RangeMaskView`), so filtering pixels by class never modifies
+// or copies the range buffer. The buffer is row-major, contiguous and never copied; the view only keeps the
+// address of its first value.
+
+#include "ffcl/common/Utils.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <iterator>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+#include <type_traits>
+#include <utility>
+
+namespace ffcl::datastruct {
+
+// ---------------------------------------------------------------------------------------------------------------
+// Value types
+// ---------------------------------------------------------------------------------------------------------------
+
+// Floating point ranges: NaN, infinities and values <= 0 are "no measurement".
+template <typename T>
+inline constexpr bool is_floating_range_value_v =
+    std::is_same_v<std::remove_cv_t<T>, float> || std::is_same_v<std::remove_cv_t<T>, double>;
+
+// Quantized ranges: unsigned integers, 0 is "no measurement", one unit is `scale` metres.
+template <typename T>
+inline constexpr bool                         is_quantized_range_value_v =
+    std::is_integral_v<std::remove_cv_t<T>>&& std::is_unsigned_v<std::remove_cv_t<T>> &&
+    !std::is_same_v<std::remove_cv_t<T>, bool>;
+
+template <typename T>
+inline constexpr bool is_range_value_v = is_floating_range_value_v<T> || is_quantized_range_value_v<T>;
+
+// A per-pixel class id: an unsigned integer, 0 meaning "no class".
+template <typename T>
+inline constexpr bool                         is_mask_value_v =
+    std::is_integral_v<std::remove_cv_t<T>>&& std::is_unsigned_v<std::remove_cv_t<T>> &&
+    !std::is_same_v<std::remove_cv_t<T>, bool>;
+
+// ---------------------------------------------------------------------------------------------------------------
+// The range image view
+// ---------------------------------------------------------------------------------------------------------------
+
+template <typename Value, typename Index = std::size_t>
+class RangeImageView {
+  public:
+    static_assert(is_range_value_v<Value>,
+                  "RangeImageView: the value type must be float, double or an unsigned integer other than bool.");
+    static_assert(std::is_integral_v<Index> && std::is_unsigned_v<Index> && !std::is_same_v<Index, bool>,
+                  "RangeImageView: the index type must be an unsigned integer other than bool.");
+
+    using ValueType     = std::remove_cv_t<Value>;
+    using IndexType     = Index;
+    using Iterator      = const ValueType*;
+    using ConstIterator = const ValueType*;
+
+    // Floating point values are metres by default; quantized values have no meaningful default unit, so
+    // their constructors require the scale.
+    template <typename IteratorType,
+              typename std::enable_if_t<common::is_random_access_iterator_v<IteratorType> &&
+                                            is_floating_range_value_v<ValueType>,
+                                        int> = 0>
+    RangeImageView(IteratorType first, Index n_rows, Index n_columns)
+      : RangeImageView(first, n_rows, n_columns, 1.0) {}
+
+    template <typename IteratorType,
+              typename std::enable_if_t<common::is_random_access_iterator_v<IteratorType>, int> = 0>
+    RangeImageView(IteratorType first, Index n_rows, Index n_columns, double scale)
+      : data_{std::addressof(*first)}
+      , n_rows_{n_rows}
+      , n_columns_{n_columns}
+      , scale_{checked_scale(scale)} {
+        check_extents();
+    }
+
+    template <typename IteratorType,
+              typename std::enable_if_t<common::is_random_access_iterator_v<IteratorType> &&
+                                            is_floating_range_value_v<ValueType>,
+                                        int> = 0>
+    RangeImageView(IteratorType first, IteratorType last, Index n_columns)
+      : RangeImageView(first, last, n_columns, 1.0) {}
+
+    template <typename IteratorType,
+              typename std::enable_if_t<common::is_random_access_iterator_v<IteratorType>, int> = 0>
+    RangeImageView(IteratorType first, IteratorType last, Index n_columns, double scale)
+      : data_{std::addressof(*first)}
+      , n_rows_{n_rows_of(first, last, n_columns)}
+      , n_columns_{n_columns}
+      , scale_{checked_scale(scale)} {
+        check_extents();
+    }
+
+    auto data() const -> const ValueType* {
+        return data_;
+    }
+
+    auto n_rows() const -> Index {
+        return n_rows_;
+    }
+
+    auto n_columns() const -> Index {
+        return n_columns_;
+    }
+
+    auto n_pixels() const -> Index {
+        return static_cast<Index>(n_rows_ * n_columns_);
+    }
+
+    auto scale() const -> double {
+        return scale_;
+    }
+
+    auto begin() const -> ConstIterator {
+        return data_;
+    }
+
+    auto end() const -> ConstIterator {
+        return data_ + n_pixels();
+    }
+
+    // The raw value of a pixel (row major), in the buffer's own unit.
+    auto raw(Index pixel) const -> ValueType {
+        return data_[pixel];
+    }
+
+    auto value(Index row, Index column) const -> ValueType {
+        return data_[row * n_columns_ + column];
+    }
+
+    // Whether a pixel holds a measurement.
+    auto is_valid(Index pixel) const -> bool {
+        return is_valid_value(raw(pixel));
+    }
+
+    // The measurement of a pixel in metres (meaningless for an invalid pixel).
+    auto metres(Index pixel) const -> double {
+        return static_cast<double>(raw(pixel)) * scale_;
+    }
+
+    static auto is_valid_value(ValueType value) -> bool {
+        if constexpr (is_floating_range_value_v<ValueType>) {
+            // Tested on the bits: FFCL is built with -Ofast, under which the compiler assumes that NaN and
+            // infinity never occur and folds std::isfinite / std::isnan to constants. A value is valid when its
+            // sign bit is clear, it is not zero, and its exponent is not all ones (infinity or NaN).
+            const auto bits = bit_pattern(value);
+            return bits != 0 && bits < exponent_mask();
+        } else {
+            return value != ValueType{0};
+        }
+    }
+
+  private:
+    template <typename IteratorType>
+    static auto n_rows_of(const IteratorType& first, const IteratorType& last, Index n_columns) -> Index {
+        if (n_columns == 0) {
+            throw std::invalid_argument("RangeImageView: the column count must be positive.");
+        }
+        const auto n_values = static_cast<std::size_t>(last - first);
+        if (n_values == 0 || n_values % static_cast<std::size_t>(n_columns) != 0) {
+            throw std::invalid_argument(
+                "RangeImageView: the buffer must hold a whole number of rows of `n_columns` values.");
+        }
+        return static_cast<Index>(n_values / static_cast<std::size_t>(n_columns));
+    }
+
+    static auto checked_scale(double scale) -> double {
+        if (!(scale > 0.0) || !(scale < std::numeric_limits<double>::max())) {
+            throw std::invalid_argument("RangeImageView: the scale must be a finite positive number of metres.");
+        }
+        return scale;
+    }
+
+    void check_extents() const {
+        if (n_rows_ == 0 || n_columns_ == 0) {
+            throw std::invalid_argument("RangeImageView: the image must have at least one row and one column.");
+        }
+        if (n_rows_ > std::numeric_limits<Index>::max() / n_columns_) {
+            throw std::invalid_argument("RangeImageView: the pixel count does not fit in the index type.");
+        }
+    }
+
+    // The bit pattern of a floating point value, without std::bit_cast (C++20).
+    static auto bit_pattern(ValueType value) -> std::uint64_t {
+        if constexpr (sizeof(ValueType) == sizeof(std::uint32_t)) {
+            auto bits = std::uint32_t{};
+            std::memcpy(&bits, &value, sizeof(bits));
+            return bits;
+        } else {
+            auto bits = std::uint64_t{};
+            std::memcpy(&bits, &value, sizeof(bits));
+            return bits;
+        }
+    }
+
+    // The sign bit of the all-ones exponent: everything below it is a positive finite number.
+    static constexpr auto exponent_mask() -> std::uint64_t {
+        return sizeof(ValueType) == sizeof(std::uint32_t) ? std::uint64_t{0x7f800000}
+                                                          : std::uint64_t{0x7ff0000000000000};
+    }
+
+    const ValueType* data_;
+    Index            n_rows_;
+    Index            n_columns_;
+    double           scale_;
+};
+
+template <typename T>
+struct is_range_image_view : std::false_type {};
+
+template <typename Value, typename Index>
+struct is_range_image_view<RangeImageView<Value, Index>> : std::true_type {};
+
+template <typename T>
+inline constexpr bool is_range_image_view_v = is_range_image_view<std::remove_cv_t<std::remove_reference_t<T>>>::value;
+
+// ---------------------------------------------------------------------------------------------------------------
+// The mask view
+// ---------------------------------------------------------------------------------------------------------------
+
+// A per-pixel class id over plain memory, with the same extents as the range image it filters. It is a range
+// image of unsigned class ids whose 0 means "no class", so the extents, the buffer and the validity rules are
+// the ones of `RangeImageView`.
+template <typename Mask, typename Index = std::size_t>
+class RangeMaskView {
+  public:
+    static_assert(is_mask_value_v<Mask>, "RangeMaskView: the class id must be an unsigned integer other than bool.");
+
+    using MaskType      = std::remove_cv_t<Mask>;
+    using IndexType     = Index;
+    using Iterator      = const MaskType*;
+    using ConstIterator = const MaskType*;
+
+    template <typename IteratorType,
+              typename std::enable_if_t<common::is_random_access_iterator_v<IteratorType>, int> = 0>
+    RangeMaskView(IteratorType first, Index n_rows, Index n_columns)
+      : classes_{first, n_rows, n_columns, 1.0} {}
+
+    template <typename IteratorType,
+              typename std::enable_if_t<common::is_random_access_iterator_v<IteratorType>, int> = 0>
+    RangeMaskView(IteratorType first, IteratorType last, Index n_columns)
+      : classes_{first, last, n_columns, 1.0} {}
+
+    auto data() const -> const MaskType* {
+        return classes_.data();
+    }
+
+    auto n_rows() const -> Index {
+        return classes_.n_rows();
+    }
+
+    auto n_columns() const -> Index {
+        return classes_.n_columns();
+    }
+
+    auto n_pixels() const -> Index {
+        return classes_.n_pixels();
+    }
+
+    auto begin() const -> ConstIterator {
+        return classes_.begin();
+    }
+
+    auto end() const -> ConstIterator {
+        return classes_.end();
+    }
+
+    auto class_of(Index pixel) const -> MaskType {
+        return classes_.raw(pixel);
+    }
+
+    // Class 0 is "no class": the pixel is filtered out.
+    auto is_masked(Index pixel) const -> bool {
+        return classes_.is_valid(pixel);
+    }
+
+  private:
+    RangeImageView<MaskType, Index> classes_;
+};
+
+template <typename T>
+struct is_range_mask_view : std::false_type {};
+
+template <typename Mask, typename Index>
+struct is_range_mask_view<RangeMaskView<Mask, Index>> : std::true_type {};
+
+template <typename T>
+inline constexpr bool is_range_mask_view_v = is_range_mask_view<std::remove_cv_t<std::remove_reference_t<T>>>::value;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Construction helpers
+// ---------------------------------------------------------------------------------------------------------------
+
+// Floating point values are metres unless a scale is given.
+template <typename Index = std::size_t,
+          typename IteratorType,
+          typename std::enable_if_t<is_floating_range_value_v<typename std::iterator_traits<IteratorType>::value_type>,
+                                    int> = 0>
+auto make_range_image_view(IteratorType first, IteratorType last, Index n_columns)
+    -> RangeImageView<typename std::iterator_traits<IteratorType>::value_type, Index> {
+    return RangeImageView<typename std::iterator_traits<IteratorType>::value_type, Index>{first, last, n_columns};
+}
+
+// Quantized values need their scale, so it has no default here.
+template <typename Index = std::size_t, typename IteratorType>
+auto make_range_image_view(IteratorType first, IteratorType last, Index n_columns, double scale)
+    -> RangeImageView<typename std::iterator_traits<IteratorType>::value_type, Index> {
+    return RangeImageView<typename std::iterator_traits<IteratorType>::value_type, Index>{first,
+                                                                                          last,
+                                                                                          n_columns,
+                                                                                          scale};
+}
+
+template <typename Index = std::size_t, typename IteratorType>
+auto make_range_mask_view(IteratorType first, IteratorType last, Index n_columns)
+    -> RangeMaskView<typename std::iterator_traits<IteratorType>::value_type, Index> {
+    return RangeMaskView<typename std::iterator_traits<IteratorType>::value_type, Index>{first, last, n_columns};
+}
+
+}  // namespace ffcl::datastruct
