@@ -42,6 +42,16 @@ struct StaticBoundWithCentroid {
     template <std::size_t NFeatures, typename FeaturesIterator, typename DerivedType = DerivedClass>
     constexpr auto squared_distance_to_centroid_n(const FeaturesIterator& features_range_first) const;
 
+    // The same, with the centroid iterator already in hand. The leaf scans hoist it out of their inner
+    // loop: the buffer writes members of the same object the bound lives in, so the compiler cannot tell
+    // the centroid pointer apart from them and reloads it for every candidate otherwise.
+    template <std::size_t NFeatures,
+              typename FeaturesIterator,
+              typename CentroidIterator,
+              typename DerivedType = DerivedClass>
+    constexpr auto squared_distance_to_centroid_n(const FeaturesIterator& features_range_first,
+                                                  const CentroidIterator& centroid_first) const;
+
     // Whether a squared distance falls inside the bound. A bound that only carries a centroid (the
     // unbounded balls of the k-nearest-neighbours queries) accepts everything.
     template <typename SquaredType, typename DerivedType = DerivedClass>
@@ -113,6 +123,23 @@ constexpr auto StaticBoundWithCentroid<DerivedClass>::squared_distance_to_centro
     } else {
         return common::math::heuristics::squared_auto_distance_n<NFeatures, ValueType>(features_range_first,
                                                                                       centroid_begin());
+    }
+}
+
+template <class DerivedClass>
+template <std::size_t NFeatures, typename FeaturesIterator, typename CentroidIterator, typename DerivedType>
+constexpr auto StaticBoundWithCentroid<DerivedClass>::squared_distance_to_centroid_n(
+    const FeaturesIterator& features_range_first,
+    const CentroidIterator& centroid_first) const {
+    using ValueType = typename std::iterator_traits<FeaturesIterator>::value_type;
+
+    if constexpr (NFeatures == 0) {
+        common::ignore_parameters(centroid_first);
+        return squared_distance_to_centroid_n<NFeatures>(features_range_first);
+
+    } else {
+        return common::math::heuristics::squared_auto_distance_n<NFeatures, ValueType>(features_range_first,
+                                                                                      centroid_first);
     }
 }
 

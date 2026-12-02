@@ -10,6 +10,7 @@
 #include "ffcl/datastruct/vector/SmallVector.hpp"
 
 #include <cstddef>
+#include <limits>
 #include <optional>
 #include <tuple>
 #include <vector>
@@ -322,21 +323,54 @@ class StaticBuffer {
     }
 
     // One leaf scan with the feature count fixed to `NFeatures` (zero: the run-time `n_features`).
+    //
+    // The query point and the admission threshold are hoisted out of the loop. The insertion writes
+    // members of this same object, so the compiler cannot tell them apart from the query point and would
+    // reload both for every candidate; the threshold is refreshed only after a candidate was offered.
     template <std::size_t NFeatures, typename OtherIndicesIterator, typename OtherSamplesIterator>
     void scan_indices_n(const OtherIndicesIterator& indices_range_first,
                         const OtherIndicesIterator& indices_range_last,
                         const OtherSamplesIterator& samples_range_first,
                         std::size_t                 n_features) {
+        const auto centroid_first = bound_.centroid_begin();
+        auto       threshold      = squared_admission_threshold();
+
         for (auto index_it = indices_range_first; index_it != indices_range_last; ++index_it) {
             const auto sample_first =
                 samples_range_first + static_cast<std::ptrdiff_t>(*index_it * n_features);
 
             const auto squared_candidate_distance =
-                bound_.template squared_distance_to_centroid_n<NFeatures>(sample_first);
+                bound_.template squared_distance_to_centroid_n<NFeatures>(sample_first, centroid_first);
 
-            if (bound_.is_within_squared_bounds(squared_candidate_distance)) {
-                static_cast<DerivedBuffer*>(this)->update_impl(*index_it, squared_candidate_distance);
+            // A candidate that cannot enter a full buffer is rejected here, before the buffer is called.
+            if (!(squared_candidate_distance < threshold)) {
+                continue;
             }
+            if (!bound_.is_within_squared_bounds(squared_candidate_distance)) {
+                continue;
+            }
+            static_cast<DerivedBuffer*>(this)->update_impl(*index_it, squared_candidate_distance);
+
+            threshold = squared_admission_threshold();
+        }
+    }
+
+    // The largest squared distance a candidate may have and still enter the buffer, infinite while there
+    // is room. Only a buffer that ranks by the squared distance can be pre-filtered on it: one that ranks
+    // by a distance keeps its own admission test, which the scan cannot replace without a square root per
+    // candidate.
+    auto squared_admission_threshold() const -> DistanceType {
+        // `common::infinity` is zero for integral types, which is the sentinel for an unbounded capacity
+        // elsewhere; here the largest representable value is the one that accepts everything.
+        static constexpr auto kNoThreshold = std::numeric_limits<DistanceType>::max();
+
+        if constexpr (kRanksBySquaredDistance) {
+            if (!size() || remaining_capacity()) {
+                return kNoThreshold;
+            }
+            return furthest_ranking_;
+        } else {
+            return kNoThreshold;
         }
     }
 
