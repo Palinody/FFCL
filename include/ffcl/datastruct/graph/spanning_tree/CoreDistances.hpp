@@ -3,7 +3,9 @@
 #include "ffcl/search/Search.hpp"
 #include "ffcl/search/buffer/Unsorted.hpp"
 
+#include <algorithm>
 #include <memory>
+#include <vector>
 
 #if defined(_OPENMP) && THREADS_ENABLED == true
 #include <omp.h>
@@ -108,6 +110,72 @@ auto make_squared_core_distances(const search::Searcher<Indexer>&   searcher,
         core_distances[sample_index] *= core_distances[sample_index];
     }
     return core_distances;
+}
+
+// The squared core distances together with the neighbours the queries found. Boruvka's first step, where
+// every sample is its own component, is the same nearest-neighbour search, so keeping the neighbours lets
+// that step be taken without searching the tree again.
+template <typename Indexer>
+struct SquaredCoreDistanceNeighborhood {
+    using DataType  = typename Indexer::DataType;
+    using IndexType = typename Indexer::IndexType;
+
+    SquaredCoreDistanceNeighborhood(std::size_t n_samples, std::size_t neighbors_per_sample)
+      : squared_core_distances{n_samples}
+      , neighbors(n_samples * neighbors_per_sample)
+      , n_neighbors{neighbors_per_sample} {}
+
+    CoreDistancesArray<DataType> squared_core_distances;
+    // The `n_neighbors` nearest samples of every sample, the sample itself included.
+    std::vector<IndexType> neighbors;
+    std::size_t            n_neighbors;
+};
+
+// The squared core distances, and the neighbours they were computed from.
+template <typename Indexer>
+auto make_squared_core_distance_neighborhood(const search::Searcher<Indexer>&   searcher,
+                                             const typename Indexer::IndexType& k_nearest_neighbors)
+    -> SquaredCoreDistanceNeighborhood<Indexer> {
+    using DataType  = typename Indexer::DataType;
+    using IndexType = typename Indexer::IndexType;
+
+    // At least two neighbours, so that every sample has one other sample to offer an edge to even when
+    // k = 1, whose core distance is zero.
+    const std::size_t n_neighbors = std::max<std::size_t>(2, k_nearest_neighbors);
+
+    auto neighborhood = SquaredCoreDistanceNeighborhood<Indexer>(searcher.n_samples(), n_neighbors);
+
+    const auto index_range = searcher.indexer().samples_in_tree_order();
+    const auto n_queries   = index_range.size();
+
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#pragma omp parallel for schedule(dynamic, 64)
+#endif
+    for (std::size_t query_position = 0; query_position < n_queries; ++query_position) {
+        const auto sample_index = static_cast<std::size_t>(index_range[query_position]);
+
+        auto buffer = search::buffer::Unsorted(searcher.features_range_first(sample_index),
+                                               searcher.features_range_last(sample_index),
+                                               n_neighbors);
+        auto result = searcher(std::move(buffer));
+
+        // the buffer ranks by squared distance, so the furthest of the kept neighbours is the k-th one.
+        // With k = 1 the only neighbour of the core-distance query is the sample itself, at distance zero.
+        const auto core_distance =
+            k_nearest_neighbors > 1 ? result.furthest_distance() : static_cast<DataType>(0);
+
+        neighborhood.squared_core_distances[sample_index] = static_cast<DataType>(core_distance * core_distance);
+
+        auto indices = result.indices();
+        // a query that found fewer samples than asked for still has to fill its slot, with the sample itself
+        while (indices.size() < n_neighbors) {
+            indices.emplace_back(static_cast<IndexType>(sample_index));
+        }
+        std::copy(indices.begin(),
+                  indices.begin() + static_cast<std::ptrdiff_t>(n_neighbors),
+                  neighborhood.neighbors.begin() + static_cast<std::ptrdiff_t>(sample_index * n_neighbors));
+    }
+    return neighborhood;
 }
 
 }  // namespace ffcl::datastruct::mst

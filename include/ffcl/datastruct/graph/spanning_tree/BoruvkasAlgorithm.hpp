@@ -116,6 +116,14 @@ class BoruvkasAlgorithm {
     void merge_shortest_edges(const ComponentShortestEdgesType& component_shortest_edges,
                               MSTBuilderType&                   mst_builder) const;
 
+    // Boruvka's first step, where every sample is its own component, is the nearest-neighbour search the
+    // core distances have just run. Take it from the neighbours those queries kept, and report whether
+    // every sample's edge could be proven to be its shortest one. On false nothing is merged.
+    auto merge_first_step_from_neighborhood(
+        const search::Searcher<Indexer>&                                     searcher,
+        const datastruct::mst::SquaredCoreDistanceNeighborhood<Indexer>&     neighborhood,
+        MSTBuilderType&                                                      mst_builder) const -> bool;
+
     void step_dual_tree_sequential(const search::Searcher<Indexer>&     searcher,
                                    const SquaredCoreDistancesArrayType& squared_core_distances,
                                    ComponentShortestEdgesType&          component_shortest_edges,
@@ -377,14 +385,84 @@ void BoruvkasAlgorithm<Indexer>::step_dual_tree_parallel(const search::Searcher<
 }
 
 template <typename Indexer>
+auto BoruvkasAlgorithm<Indexer>::merge_first_step_from_neighborhood(
+    const search::Searcher<Indexer>&                                 searcher,
+    const datastruct::mst::SquaredCoreDistanceNeighborhood<Indexer>& neighborhood,
+    MSTBuilderType&                                                  mst_builder) const -> bool {
+    const auto n_samples  = searcher.n_samples();
+    const auto n_features = searcher.n_features();
+    const auto samples    = searcher.indexer().begin();
+
+    if (n_samples < 2) {
+        return true;
+    }
+    auto edges = std::vector<EdgeType>{};
+    edges.reserve(n_samples);
+
+    for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
+        const auto sample_first = samples + static_cast<std::ptrdiff_t>(sample_index * n_features);
+        const auto sample_last  = sample_first + static_cast<std::ptrdiff_t>(n_features);
+
+        const auto squared_core = neighborhood.squared_core_distances[sample_index];
+
+        auto best_index         = static_cast<IndexType>(sample_index);
+        auto best_weight        = common::infinity<ValueType>();
+        auto nearest_squared    = common::infinity<ValueType>();
+
+        for (std::size_t position = 0; position < neighborhood.n_neighbors; ++position) {
+            const auto candidate = neighborhood.neighbors[sample_index * neighborhood.n_neighbors + position];
+
+            if (static_cast<std::size_t>(candidate) == sample_index) {
+                continue;
+            }
+            const auto candidate_first = samples + static_cast<std::ptrdiff_t>(candidate * n_features);
+            const auto squared_distance = common::math::heuristics::squared_euclidean_distance(
+                sample_first, sample_last, candidate_first, candidate_first + static_cast<std::ptrdiff_t>(n_features));
+
+            nearest_squared = std::min(nearest_squared, squared_distance);
+
+            // the same weight the dual-tree base case would have computed for this pair
+            const auto weight = common::math::heuristics::mutual_reachability_distance(
+                squared_distance, squared_core, neighborhood.squared_core_distances[candidate]);
+
+            if (weight < best_weight) {
+                best_weight = weight;
+                best_index  = candidate;
+            }
+        }
+        // No edge can weigh less than the sample's own core distance or its distance to its nearest
+        // neighbour. An edge that reaches that bound is proven to be the sample's shortest one.
+        const auto lower_bound = std::max(nearest_squared, squared_core);
+
+        if (!(best_weight <= lower_bound)) {
+            return false;
+        }
+        edges.emplace_back(ffcl::datastruct::mst::make_edge(
+            static_cast<IndexType>(sample_index), best_index, std::max(ValueType{}, best_weight)));
+    }
+    for (const auto& edge : edges) {
+        mst_builder.merge_components(ffcl::datastruct::mst::make_edge(
+            std::get<0>(edge), std::get<1>(edge), std::sqrt(std::get<2>(edge))));
+    }
+    return true;
+}
+
+template <typename Indexer>
 template <typename ForwardedIndexer>
 auto BoruvkasAlgorithm<Indexer>::make_tree_2(ForwardedIndexer&& indexer) const {
     MSTBuilderType forest(indexer.n_samples());
 
     const auto searcher = search::Searcher(std::forward<ForwardedIndexer>(indexer));
 
-    const auto squared_core_distances =
-        datastruct::mst::make_squared_core_distances(searcher, options_.k_nearest_neighbors_);
+    const auto neighborhood =
+        datastruct::mst::make_squared_core_distance_neighborhood(searcher, options_.k_nearest_neighbors_);
+
+    const auto& squared_core_distances = neighborhood.squared_core_distances;
+
+    // The first step is the most expensive one of the run: every sample is its own component, so every
+    // sample searches the whole tree. The core-distance queries have just done the same search, so the
+    // step is taken from their neighbours whenever every edge can be proven shortest.
+    merge_first_step_from_neighborhood(searcher, neighborhood, forest);
 
     auto component_shortest_edges = ComponentShortestEdgesType(searcher.n_samples());
 
