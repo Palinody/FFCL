@@ -1,6 +1,6 @@
 #pragma once
 
-#include "ffcl/common/IteratorRange.hpp"
+#include "ffcl/common/Views.hpp"
 #include "ffcl/common/Utils.hpp"
 
 #include "ffcl/search/buffer/StaticBuffer.hpp"
@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstddef>  // std::ptrdiff_t
 #include <memory>
+#include <span>
 #include <utility>
 
 #include "rapidjson/writer.h"
@@ -44,7 +45,7 @@ struct KDNodeView {
     using NodePtr   = NodeType*;
     using BoundType = bounds::AABBSegmentsView<SegmentType>;
 
-    using IndicesRangeType = common::IteratorRange<IndicesIterator>;
+    using IndicesRangeType = std::span<IndexType>;
     // kept for the callers that still spell the type out
     using IteratorPairType = IndicesRangeType;
 
@@ -159,12 +160,12 @@ KDNodeView<IndicesIterator, Segment>::KDNodeView(const IndicesRangeType& indices
 
 template <typename IndicesIterator, typename Segment>
 constexpr auto KDNodeView<IndicesIterator, Segment>::begin() const {
-    return indices_range_.first();
+    return indices_range_.begin();
 }
 
 template <typename IndicesIterator, typename Segment>
 constexpr auto KDNodeView<IndicesIterator, Segment>::end() const {
-    return indices_range_.last();
+    return indices_range_.end();
 }
 
 template <typename IndicesIterator, typename Segment>
@@ -298,8 +299,8 @@ void KDNodeView<IndicesIterator, Segment>::serialize(rapidjson::Writer<rapidjson
                                                      std::size_t                     reference_n_features) const {
     static_assert(common::is_iterator<ReferenceSamplesIterator>::value, "ReferenceSamplesIterator is not an iterator");
 
-    const auto indices_range_first = indices_range_.first();
-    const auto indices_range_last  = indices_range_.last();
+    const auto indices_range_first = indices_range_.begin();
+    const auto indices_range_last  = indices_range_.end();
 
     common::ignore_parameters(reference_samples_range_last);
 

@@ -322,7 +322,7 @@ bool DBSCAN<Indexer>::visit_within_radius(const Indexer&       indexer,
     if (node->is_leaf()) {
         const auto n_features = indexer.n_features();
 
-        for (auto index_it = node->indices_range_.first(); index_it != node->indices_range_.last(); ++index_it) {
+        for (auto index_it = node->indices_range_.begin(); index_it != node->indices_range_.end(); ++index_it) {
             const auto sample_first = indexer.begin() + static_cast<std::ptrdiff_t>(*index_it * n_features);
 
             const auto squared_distance = common::math::heuristics::squared_auto_distance(

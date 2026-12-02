@@ -168,7 +168,6 @@ set(HEADER_FILES
     include/ffcl/common/Constraints.hpp
     include/ffcl/common/Views.hpp
     include/ffcl/common/Parallel.hpp
-    include/ffcl/common/IteratorRange.hpp
     include/ffcl/common/Json.hpp
     include/ffcl/common/Timer.hpp
     include/ffcl/common/algorithms/Sorting.hpp
@@ -227,7 +226,6 @@ if(MODE STREQUAL "gtest")
         test/src/common/UtilsTest.cpp
         test/src/common/ConstraintsTest.cpp
         test/src/common/ViewsTest.cpp
-        test/src/common/IteratorRangeTest.cpp
         test/src/common/algorithms/SortingTest.cpp
         test/src/common/algorithms/NthNearestTest.cpp
         test/src/common/algorithms/RadixSortTest.cpp
@@ -291,7 +289,7 @@ if(MODE STREQUAL "gtest")
         PROPERTIES LABELS "utilities"
     )
     set_tests_properties(
-        UtilsTest ConstraintsTest ViewsTest IteratorRangeTest StatisticsTest DistancesTest SilhouetteMethodTest
+        UtilsTest ConstraintsTest ViewsTest StatisticsTest DistancesTest SilhouetteMethodTest
         ArithmeticTest ComparisonTest InfinityTest TransposeTest TranslationTest
         PROPERTIES LABELS "utilities"
     )

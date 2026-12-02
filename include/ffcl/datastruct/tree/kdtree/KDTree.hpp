@@ -1,6 +1,6 @@
 #pragma once
 
-#include "ffcl/common/IteratorRange.hpp"
+#include "ffcl/common/Views.hpp"
 #include "ffcl/common/Json.hpp"
 #include "ffcl/common/Utils.hpp"
 
@@ -172,7 +172,7 @@ class KDTree {
     // The sample indices in tree order: internal nodes own no samples, so the span runs from the
     // leftmost leaf's first index to the rightmost leaf's last one. Empty when the leaves do not cover
     // the samples in one contiguous block, which a caller has to treat as "no tree order available".
-    auto samples_in_tree_order() const -> common::IteratorRange<IndicesIteratorType>;
+    auto samples_in_tree_order() const -> std::span<IndexType>;
 
     constexpr auto operator[](std::size_t sample_index) const;
 
@@ -318,8 +318,9 @@ void KDTree<IndicesIterator, SamplesIterator>::tighten_bounds(NodePtr kdnode) {
         // The node's own segments are rewritten in place, so the box needs no storage of its own.
         for (std::size_t feature_index = 0; feature_index < n_features_; ++feature_index) {
             segments[feature_index] =
-                make_tight_segment<IndicesIteratorType, SamplesIteratorType, SegmentType>(kdnode->indices_range_.first(),
-                                                                                          kdnode->indices_range_.last(),
+                make_tight_segment<IndexType*, SamplesIteratorType, SegmentType>(kdnode->indices_range_.data(),
+                                                                                 kdnode->indices_range_.data() +
+                                                                                     kdnode->indices_range_.size(),
                                                                                           samples_range_first_,
                                                                                           samples_range_last_,
                                                                                           n_features_,
@@ -376,8 +377,7 @@ constexpr auto KDTree<IndicesIterator, SamplesIterator>::cend() const {
 }
 
 template <typename IndicesIterator, typename SamplesIterator>
-auto KDTree<IndicesIterator, SamplesIterator>::samples_in_tree_order() const
-    -> common::IteratorRange<IndicesIteratorType> {
+auto KDTree<IndicesIterator, SamplesIterator>::samples_in_tree_order() const -> std::span<IndexType> {
     if (!root_) {
         return {};
     }
@@ -392,8 +392,8 @@ auto KDTree<IndicesIterator, SamplesIterator>::samples_in_tree_order() const
     if (!leftmost || !rightmost) {
         return {};
     }
-    const auto first = leftmost->indices_range_.first();
-    const auto last  = rightmost->indices_range_.last();
+    const auto first = leftmost->indices_range_.begin();
+    const auto last  = rightmost->indices_range_.end();
 
     // The leaves partition the index range, so a contiguous span is exactly `n_samples_` long. Anything
     // longer means the leaves are not one block and the callers must not rely on the order.
@@ -499,7 +499,7 @@ typename KDTree<IndicesIterator, SamplesIterator>::NodePtr KDTree<IndicesIterato
         {
             const auto* node_segments = append_node_segments(bound);
 
-            kdnode = &nodes_->emplace_back(common::IteratorRange<IndicesIterator>{indices_range_first, indices_range_first},
+            kdnode = &nodes_->emplace_back(std::span<IndexType>{indices_range_first, indices_range_first},
                                            static_cast<std::ptrdiff_t>(feature_cut_index),
                                            feature_cut_value,
                                            NodeBoundType{node_segments, n_features_});
@@ -537,7 +537,7 @@ typename KDTree<IndicesIterator, SamplesIterator>::NodePtr KDTree<IndicesIterato
     } else {
         const auto* node_segments = append_node_segments(bound);
 
-        kdnode = &nodes_->emplace_back(common::IteratorRange<IndicesIterator>{indices_range_first, indices_range_last},
+        kdnode = &nodes_->emplace_back(std::span<IndexType>{indices_range_first, indices_range_last},
                                        std::ptrdiff_t{-1},
                                        DataType{},
                                        NodeBoundType{node_segments, n_features_});

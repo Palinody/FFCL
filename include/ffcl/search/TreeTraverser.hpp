@@ -207,8 +207,8 @@ void TreeTraverser<ReferenceIndexer>::single_tree_traversal(ReferenceNodePtr ref
     // Only leaves own samples: an internal node's pivot lives in a leaf, so its own index range is empty
     // and scanning it would be a call per node for nothing.
     if (reference_node->is_leaf()) {
-        buffer.partial_search(reference_node->indices_range_.first(),
-                              reference_node->indices_range_.last(),
+        buffer.partial_search(reference_node->indices_range_.begin(),
+                              reference_node->indices_range_.end(),
                               reference_indexer_.begin(),
                               reference_indexer_.end(),
                               reference_indexer_.n_features());
