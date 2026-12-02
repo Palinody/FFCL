@@ -131,9 +131,9 @@ class StaticBuffer {
       , max_capacity_{max_capacity} {
         // A capacity-bounded buffer (kNN) knows its final size up front. Up to `kInlineBufferCapacity`
         // results the small vectors hold it in place, so the reserve only matters for a larger k. An
-        // unbounded buffer (radius search) has no size to reserve for: its sentinel capacity is 0, see
-        // `common::infinity` for integer types.
-        if (max_capacity_ != 0) {
+        // unbounded buffer (radius search) has no size to reserve for: its sentinel capacity is the
+        // index type's infinity, which is its largest value.
+        if (max_capacity_ != common::infinity<IndexType>()) {
             indices_.reserve(max_capacity_);
             distances_.reserve(max_capacity_);
         }
