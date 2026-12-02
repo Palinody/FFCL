@@ -69,6 +69,11 @@ class EdgesBuffer {
     template <typename... BufferArgs>
     void base_case(const QueryNodePtr& query_node, const ReferenceNodePtr& reference_node, BufferArgs&&...);
 
+    // The base case with the feature count fixed, so that the distance function is chosen once per leaf
+    // pair rather than once per pair of samples.
+    template <std::size_t NFeatures>
+    void base_case_n(const QueryNodePtr& query_node, const ReferenceNodePtr& reference_node);
+
     auto cost(const QueryNodePtr& query_node, const ReferenceNodePtr& reference_node) -> std::optional<DistanceType>;
 
     auto update_cost(const QueryNodePtr& query_node, const ReferenceNodePtr& reference_node, const DistanceType& cost)
@@ -232,6 +237,27 @@ template <typename... BufferArgs>
 void EdgesBuffer<QueryIndexer, ReferenceIndexer>::base_case(const QueryNodePtr&     query_node,
                                                             const ReferenceNodePtr& reference_node,
                                                             BufferArgs&&...) {
+    // The feature count is fixed for the whole leaf pair, so the distance function is chosen once here
+    // instead of once per pair of samples.
+    switch (reference_indexer_const_ref_.n_features()) {
+        case 1:
+            return base_case_n<1>(query_node, reference_node);
+        case 2:
+            return base_case_n<2>(query_node, reference_node);
+        case 3:
+            return base_case_n<3>(query_node, reference_node);
+        case 4:
+            return base_case_n<4>(query_node, reference_node);
+        default:
+            break;
+    }
+    base_case_n<0>(query_node, reference_node);
+}
+
+template <typename QueryIndexer, typename ReferenceIndexer>
+template <std::size_t NFeatures>
+void EdgesBuffer<QueryIndexer, ReferenceIndexer>::base_case_n(const QueryNodePtr&     query_node,
+                                                              const ReferenceNodePtr& reference_node) {
     // Component membership of the whole reference node: when every reference sample belongs to the same
     // component, a query sample from that component has nothing to find here.
     const auto optional_reference_component = compute_node_component_membership(reference_node);
@@ -266,6 +292,9 @@ void EdgesBuffer<QueryIndexer, ReferenceIndexer>::base_case(const QueryNodePtr& 
                 continue;
             }
         }
+        const auto query_first =
+            query_indexer_const_ref_.begin() + static_cast<std::ptrdiff_t>(query_index) * n_features;
+
         for (auto reference_it = reference_range_first; reference_it != reference_range_last; ++reference_it) {
             const auto reference_index = static_cast<IndexType>(*reference_it);
 
@@ -280,11 +309,14 @@ void EdgesBuffer<QueryIndexer, ReferenceIndexer>::base_case(const QueryNodePtr& 
                 reference_squared_core >= std::get<2>(component_best_edge_vec_[query_component])) {
                 continue;
             }
-            const auto squared_distance = common::math::heuristics::squared_euclidean_distance(
-                query_indexer_const_ref_.begin() + static_cast<std::ptrdiff_t>(query_index) * n_features,
-                query_indexer_const_ref_.begin() + static_cast<std::ptrdiff_t>(query_index + 1) * n_features,
-                reference_indexer_const_ref_.begin() + static_cast<std::ptrdiff_t>(reference_index) * n_features,
-                reference_indexer_const_ref_.begin() + static_cast<std::ptrdiff_t>(reference_index + 1) * n_features);
+            const auto reference_first =
+                reference_indexer_const_ref_.begin() + static_cast<std::ptrdiff_t>(reference_index) * n_features;
+
+            const auto squared_distance = common::math::heuristics::squared_euclidean_distance_n<NFeatures>(
+                query_first,
+                query_first + static_cast<std::ptrdiff_t>(n_features),
+                reference_first,
+                reference_first + static_cast<std::ptrdiff_t>(n_features));
 
             const auto squared_mutual_reachability = common::math::heuristics::mutual_reachability_distance(
                 squared_distance, query_squared_core, reference_squared_core);
