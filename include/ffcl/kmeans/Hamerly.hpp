@@ -357,13 +357,16 @@ Hamerly<SamplesIterator>::Buffers::Buffers(const SamplesIterator&       samples_
                     n_features) {
     const auto n_centroids = centroids.size() / n_features;
 
+    // The second-nearest distances come out of the same pass: a separate search for them was a whole
+    // extra pass over every sample and centroid pair, with a square root per pair.
     kmeans::utils::assign_samples(samples_range_first,
                                   samples_range_last,
                                   n_features,
                                   centroids,
                                   samples_to_nearest_centroid_indices_,
                                   samples_to_nearest_centroid_distances_,
-                                  cluster_deltas_);
+                                  cluster_deltas_,
+                                  &samples_to_second_nearest_centroid_distances_);
 
     cluster_sizes_.resize(n_centroids);
     for (std::size_t centroid_index = 0; centroid_index < n_centroids; ++centroid_index) {
@@ -371,11 +374,6 @@ Hamerly<SamplesIterator>::Buffers::Buffers(const SamplesIterator&       samples_
     }
     cluster_position_sums_        = cluster_deltas_.position_sums();
     centroid_velocities_          = std::vector<DataType>(n_centroids);
-    samples_to_second_nearest_centroid_distances_ =
-        kmeans::utils::samples_to_second_nearest_centroid_distances(samples_range_first,
-                                                                    samples_range_last,
-                                                                    n_features,
-                                                                    centroids);
     centroid_to_nearest_centroid_distances_ =
         kmeans::utils::nearest_neighbor_distances(centroids.begin(), centroids.end(), n_features);
 }
