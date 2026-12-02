@@ -218,7 +218,7 @@ class SmallVector {
   private:
     // `inline_storage_` is declared before the members that describe it, so it is already in place
     // when their default member initialisers run.
-    alignas(ValueType) unsigned char inline_storage_[sizeof(ValueType) * N];
+    alignas(ValueType) unsigned char inline_storage_[sizeof(ValueType) * N]{};
     ValueType*  data_     = inline_data();
     std::size_t size_     = 0;
     std::size_t capacity_ = N;
