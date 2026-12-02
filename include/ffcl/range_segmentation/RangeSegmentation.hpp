@@ -22,9 +22,10 @@
 //    (0, pi / 2)), so the test needs no trigonometry per pair: the ratio sin(alpha + theta) / sin(theta) of
 //    every (row, forward stencil offset) pair is computed once per geometry and options, in double
 //    precision. A pair that leaves the image gets 0, which never links.
-//  - On a uniform spherical grid alpha depends on the row and the offset, not on the column, so the ratio
-//    table has one entry per row and offset instead of one per pixel. It is the only per-sensor memory the
-//    algorithm keeps.
+//  - On a spherical grid alpha depends on the two rows of the pair and on the column offset, not on the
+//    column itself, so the ratio table has one entry per row and offset instead of one per pixel. That holds
+//    for uneven ring elevations too: the table entry for (row, offset) uses the elevations of `row` and
+//    `row + offset.row`. It is the only per-sensor memory the algorithm keeps.
 //  - The test is homogeneous in the ranges, so quantized values are compared in their own unit: the scale of
 //    a 16-bit millimetre image cancels and the buffer is read as it is. The range limits are given in metres
 //    and converted once.

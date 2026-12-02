@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 
@@ -73,6 +74,114 @@ TEST(SensorGeometryTest, CustomElevationTop) {
 
     EXPECT_NEAR(geometry.elevation_of(0), 5.0 * kDegree, 1e-12);
     EXPECT_NEAR(geometry.elevation_of(20), -15.0 * kDegree, 1e-12);
+}
+
+// A VLP-16-like set of elevations, sorted from top to bottom with uneven gaps.
+auto uneven_elevations() -> std::vector<double> {
+    return {15.0 * kDegree,
+            13.0 * kDegree,
+            10.0 * kDegree,
+            7.0 * kDegree,
+            4.0 * kDegree,
+            1.0 * kDegree,
+            -2.0 * kDegree,
+            -5.0 * kDegree,
+            -8.0 * kDegree,
+            -11.0 * kDegree,
+            -13.0 * kDegree,
+            -15.0 * kDegree,
+            -17.0 * kDegree,
+            -19.0 * kDegree,
+            -21.0 * kDegree,
+            -23.0 * kDegree};
+}
+
+TEST(SensorGeometryTest, TheUniformConstructorBuildsTheTable) {
+    const auto geometry = SensorGeometry{20.0 * kDegree, 90.0 * kDegree, 1.0 * kDegree};
+
+    ASSERT_EQ(geometry.elevations().size(), geometry.n_rows());
+    EXPECT_DOUBLE_EQ(geometry.elevations().front(), 10.0 * kDegree);
+    EXPECT_DOUBLE_EQ(geometry.elevations().back(), -10.0 * kDegree);
+}
+
+TEST(SensorGeometryTest, RingTableIsKeptInRowOrder) {
+    const auto elevations = uneven_elevations();
+    const auto geometry   = SensorGeometry{elevations, 360.0 * kDegree, 2.0 * kDegree};
+
+    ASSERT_EQ(geometry.n_rows(), 16u);
+    EXPECT_EQ(geometry.n_columns(), 180u);
+    EXPECT_TRUE(geometry.wraps_columns());
+
+    // both ends of the table
+    EXPECT_DOUBLE_EQ(geometry.elevation_of(0), 15.0 * kDegree);
+    EXPECT_DOUBLE_EQ(geometry.elevation_of(15), -23.0 * kDegree);
+
+    // the span and the mean step follow from the table
+    EXPECT_DOUBLE_EQ(geometry.elevation_top(), 15.0 * kDegree);
+    EXPECT_DOUBLE_EQ(geometry.elevation_bottom(), -23.0 * kDegree);
+    EXPECT_NEAR(geometry.vertical_fov(), 38.0 * kDegree, 1e-12);
+    EXPECT_NEAR(geometry.row_step(), 38.0 * kDegree / 15.0, 1e-12);
+
+    // the ray of a row uses that row's elevation
+    EXPECT_NEAR(geometry.ray(0, 0)[2], std::sin(15.0 * kDegree), 1e-12);
+    EXPECT_NEAR(geometry.ray(15, 0)[2], std::sin(-23.0 * kDegree), 1e-12);
+
+    // a row outside the table has no elevation
+    EXPECT_THROW(geometry.elevation_of(16), std::out_of_range);
+    EXPECT_THROW(geometry.elevation_of(-1), std::out_of_range);
+}
+
+TEST(SensorGeometryTest, AnAscendingRingTableIsAccepted) {
+    const auto elevations =
+        std::vector<double>{-15.0 * kDegree, -5.0 * kDegree, 0.0 * kDegree, 5.0 * kDegree, 15.0 * kDegree};
+    const auto geometry = SensorGeometry{elevations, 90.0 * kDegree, 1.0 * kDegree};
+
+    EXPECT_EQ(geometry.n_rows(), 5u);
+    EXPECT_DOUBLE_EQ(geometry.elevation_of(0), -15.0 * kDegree);
+    EXPECT_DOUBLE_EQ(geometry.elevation_of(4), 15.0 * kDegree);
+    EXPECT_DOUBLE_EQ(geometry.elevation_top(), 15.0 * kDegree);
+    EXPECT_DOUBLE_EQ(geometry.elevation_bottom(), -15.0 * kDegree);
+}
+
+TEST(SensorGeometryTest, RingTableFullTurnWraps) {
+    const auto geometry = SensorGeometry::full_turn(uneven_elevations(), 2.0 * kDegree);
+
+    EXPECT_EQ(geometry.n_rows(), 16u);
+    EXPECT_EQ(geometry.n_columns(), 180u);
+    EXPECT_TRUE(geometry.wraps_columns());
+    // the seam step is the same as any other column step at that row
+    EXPECT_NEAR(angle_between(geometry.ray(5, 179), geometry.ray(5, 0)),
+                angle_between(geometry.ray(5, 0), geometry.ray(5, 1)),
+                1e-12);
+}
+
+TEST(SensorGeometryTest, RejectsAnUnsortedRingTable) {
+    // a reversal
+    EXPECT_THROW((SensorGeometry{std::vector<double>{0.0, 5.0 * kDegree, 2.0 * kDegree}, kPi, 1.0 * kDegree}),
+                 std::invalid_argument);
+    // a duplicate
+    EXPECT_THROW((SensorGeometry{std::vector<double>{0.0, 0.0, 5.0 * kDegree}, kPi, 1.0 * kDegree}),
+                 std::invalid_argument);
+}
+
+TEST(SensorGeometryTest, RejectsARingTableOutOfRange) {
+    EXPECT_THROW((SensorGeometry{std::vector<double>{0.0, 100.0 * kDegree}, kPi, 1.0 * kDegree}),
+                 std::invalid_argument);
+    EXPECT_THROW((SensorGeometry{std::vector<double>{-100.0 * kDegree, 0.0}, kPi, 1.0 * kDegree}),
+                 std::invalid_argument);
+}
+
+TEST(SensorGeometryTest, RejectsATooShortRingTable) {
+    EXPECT_THROW((SensorGeometry{std::vector<double>{0.0}, kPi, 1.0 * kDegree}), std::invalid_argument);
+    EXPECT_THROW((SensorGeometry{std::vector<double>{}, kPi, 1.0 * kDegree}), std::invalid_argument);
+}
+
+TEST(SensorGeometryTest, RejectsARowCountThatDiffersFromTheTable) {
+    const auto elevations = std::vector<double>{0.0, 5.0 * kDegree, 10.0 * kDegree};
+
+    EXPECT_NO_THROW((SensorGeometry{elevations, std::size_t{3}, kPi, 1.0 * kDegree}));
+    EXPECT_THROW((SensorGeometry{elevations, std::size_t{4}, kPi, 1.0 * kDegree}), std::invalid_argument);
+    EXPECT_THROW((SensorGeometry{elevations, std::size_t{2}, kPi, 1.0 * kDegree}), std::invalid_argument);
 }
 
 TEST(SensorGeometryTest, RejectsBadGeometry) {

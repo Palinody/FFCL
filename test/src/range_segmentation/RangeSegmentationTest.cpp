@@ -161,6 +161,26 @@ auto random_ranges(std::size_t n_rows, std::size_t n_columns, std::mt19937& rng)
     return ranges;
 }
 
+// A VLP-16-like set of elevations, sorted from top to bottom with uneven gaps.
+auto uneven_elevations() -> std::vector<double> {
+    return {15.0 * kDegree,
+            13.0 * kDegree,
+            10.0 * kDegree,
+            7.0 * kDegree,
+            4.0 * kDegree,
+            1.0 * kDegree,
+            -2.0 * kDegree,
+            -5.0 * kDegree,
+            -8.0 * kDegree,
+            -11.0 * kDegree,
+            -13.0 * kDegree,
+            -15.0 * kDegree,
+            -17.0 * kDegree,
+            -19.0 * kDegree,
+            -21.0 * kDegree,
+            -23.0 * kDegree};
+}
+
 // A plane through the sensor's vertical axis, tilted by `incidence` around it, so azimuthal neighbours see the
 // surface at that angle.
 auto tilted_plane(const SensorGeometry& geometry, double incidence, double offset) -> std::vector<float> {
@@ -297,6 +317,56 @@ TEST(RangeSegmentationTest, RangeLimitsFilterPixels) {
     // everything outside the limits is unlabelled
     segmentation.set_options(RangeSegmentation<float>::Options{}.range_limits(6.0, 10.0));
     EXPECT_EQ(count_clusters(segmentation.predict(image)), 0u);
+}
+
+TEST(RangeSegmentationTest, UnevenRingsSegmentASyntheticScan) {
+    // 16 unevenly spaced rings: two surfaces at different ranges are still two clusters
+    const auto geometry = SensorGeometry{uneven_elevations(), 360.0 * kDegree, 2.0 * kDegree};
+    auto       ranges   = std::vector<float>(geometry.n_pixels());
+    for (std::size_t row = 0; row < geometry.n_rows(); ++row) {
+        for (std::size_t column = 0; column < geometry.n_columns(); ++column) {
+            ranges[row * geometry.n_columns() + column] = column < geometry.n_columns() / 2 ? 2.0f : 4.0f;
+        }
+    }
+
+    const auto view   = ffcl::datastruct::make_range_image_view(ranges.begin(), ranges.end(), geometry.n_columns());
+    const auto labels = RangeSegmentation<float>{geometry}.predict(view);
+
+    EXPECT_EQ(count_clusters(labels), 2u);
+    EXPECT_EQ(labels.front(), 1u);
+    EXPECT_EQ(labels.back(), 2u);
+}
+
+TEST(RangeSegmentationTest, UnevenRingsMatchTheReference) {
+    std::mt19937 rng{23};
+    const auto   geometry  = SensorGeometry{uneven_elevations(), 360.0 * kDegree, 2.0 * kDegree};
+    const auto   n_rows    = geometry.n_rows();
+    const auto   n_columns = geometry.n_columns();
+
+    for (int trial = 0; trial < 10; ++trial) {
+        const auto   ranges = random_ranges(n_rows, n_columns, rng);
+        const double theta  = (4.0 + 2.0 * trial) * kDegree;
+        const auto stencil  = trial % 2 ? PixelStencil::eight_connected(1 + trial % 2) : PixelStencil::four_connected();
+
+        auto segmentation =
+            RangeSegmentation<float>{geometry,
+                                     RangeSegmentation<float>::Options{}.angle_threshold(theta).stencil(stencil)};
+        const auto image = ffcl::datastruct::make_range_image_view(ranges.begin(), ranges.end(), n_columns);
+
+        auto input = ReferenceInput{std::vector<double>(ranges.size()),
+                                    std::vector<char>(ranges.size()),
+                                    {},
+                                    n_rows,
+                                    n_columns,
+                                    true};
+        for (std::size_t pixel = 0; pixel < ranges.size(); ++pixel) {
+            input.used[pixel]   = image.is_valid(static_cast<std::uint32_t>(pixel));
+            input.ranges[pixel] = static_cast<double>(ranges[pixel]);
+        }
+        EXPECT_EQ(segmentation.predict(image),
+                  reference_labels(input, geometry, theta, stencil, 1, std::numeric_limits<std::size_t>::max()))
+            << "trial " << trial;
+    }
 }
 
 TEST(RangeSegmentationTest, ASingleRingIsSegmented) {
