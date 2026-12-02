@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstddef>  // std::size_t
+#include <cstring>  // std::memset
 #include <initializer_list>
 #include <iterator>
 #include <new>  // ::operator new
@@ -170,6 +171,7 @@ class SmallVector {
             std::fill(data_ + size_, data_ + count, ValueType{});
         }
         size_ = count;
+        initialize_tail(count);
     }
 
     void push_back(const ValueType& value) {
@@ -200,6 +202,7 @@ class SmallVector {
 
         std::copy(first, last, data_);
         size_ = count;
+        initialize_tail(count);
     }
 
     auto operator==(const SmallVector& other) const -> bool {
@@ -235,6 +238,20 @@ class SmallVector {
         return data_ == inline_data();
     }
 
+    // The dense distance dispatch reads a fixed number of features once the runtime feature count selects
+    // its case, so a read can land on a slot the size does not cover. Zeroing the slots past the size
+    // makes every read of the inline block defined. Only arithmetic values are passed to a distance, and
+    // zeroing a segment's bytes would not be a valid segment, so the rest is left alone.
+    void initialize_tail(std::size_t from) {
+        if constexpr (std::is_arithmetic_v<ValueType>) {
+            if (is_inline()) {
+                std::memset(static_cast<void*>(data_ + from), 0, (N - from) * sizeof(ValueType));
+            }
+        } else {
+            (void)from;
+        }
+    }
+
     void grow(std::size_t new_capacity) {
         // `emplace_back` calls this with `capacity_ * 2` when the vector is full, so the new block always
         // has room for the value about to be added. Stating that here also gives the copy below a size
@@ -261,6 +278,7 @@ class SmallVector {
         if (other.is_inline()) {
             std::copy(other.begin(), other.end(), data_);
             size_ = other.size_;
+            initialize_tail(size_);
         } else {
             data_     = other.data_;
             size_     = other.size_;
