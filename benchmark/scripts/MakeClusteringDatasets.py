@@ -53,18 +53,20 @@ RESCALE_MNIST = True
 random_state = 7
 
 def make_two_feature_dataset(generator, noise, seed):
-    """Generate a two-feature set and pad it to `n_features` with Gaussian columns.
+    """Generate a two-feature set and fit it to `n_features` columns.
 
     `make_circles` and `make_moons` always return two columns, whatever the requested feature count,
-    so the 3-D and 4-D runs would otherwise mix 2-D data into them. The extra columns are drawn at the
-    generator's own noise level, and the two generated columns are left untouched, which keeps the
-    2-D files byte-identical.
+    so the other runs would otherwise mix 2-D data into them. Above two features the extra columns are
+    drawn at the generator's own noise level; below two, the second column is dropped. Either way the
+    generated columns that are kept are untouched, which keeps the 2-D files byte-identical.
     """
     inputs, labels = generator()
 
     if n_features > 2:
         rng = np.random.RandomState(seed)
         inputs = np.hstack((inputs, rng.normal(scale=noise, size=(len(inputs), n_features - 2))))
+    elif n_features < 2:
+        inputs = inputs[:, :n_features]
 
     return inputs, labels
 

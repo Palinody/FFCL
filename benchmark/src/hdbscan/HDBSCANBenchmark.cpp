@@ -25,7 +25,7 @@ void benchmark_hdbscan(std::ostream& results, std::size_t k_nearest_neighbors, s
         base.dataset   = name;
         base.n         = dataset.n_samples;
         base.leaf      = leaf_size;
-        base.threads   = 1;
+        base.threads   = current_threads();
         base.note      = "k_nearest_neighbors=" + std::to_string(k_nearest_neighbors) +
                     " min_cluster_size=" + std::to_string(min_cluster_size);
 

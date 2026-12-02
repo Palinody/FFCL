@@ -35,6 +35,15 @@ constexpr std::size_t kNMedoids         = 8;
 constexpr float       kDbscanRadius     = 0.5f;
 constexpr std::size_t kDbscanMinSamples = 5;
 
+// FFCL_K_NEIGHBORS overrides the mutual-reachability k of the MST and HDBSCAN rows, so that one build can
+// be measured at several k without a rebuild.
+auto k_neighbors() -> std::size_t {
+    if (const auto* value = std::getenv("FFCL_K_NEIGHBORS")) {
+        return std::stoul(value);
+    }
+    return kNearestNeighbors;
+}
+
 // FFCL's core test is strictly `size() > min_samples` and its radius buffer includes the query
 // sample, so min_samples = 5 means 6 points including itself. FFCL_DBSCAN_MIN_SAMPLES overrides the
 // default, which is what the reference suite uses to match its own min_pts convention.
@@ -76,11 +85,11 @@ int main(int argument_count, char** argument_values) {
         }
         if (wanted("mst")) {
             std::cout << "boruvka (single tree / dual tree)...\n" << std::flush;
-            ffcl::benchmark::benchmark_minimum_spanning_tree(results, kNearestNeighbors);
+            ffcl::benchmark::benchmark_minimum_spanning_tree(results, k_neighbors());
         }
         if (wanted("hdbscan")) {
             std::cout << "hdbscan...\n" << std::flush;
-            ffcl::benchmark::benchmark_hdbscan(results, kNearestNeighbors, kMinClusterSize);
+            ffcl::benchmark::benchmark_hdbscan(results, k_neighbors(), kMinClusterSize);
         }
         if (wanted("dbscan")) {
             std::cout << "dbscan...\n" << std::flush;

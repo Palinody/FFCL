@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <iomanip>
@@ -21,9 +22,49 @@
 #include <string>
 #include <vector>
 
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#include <omp.h>
+#endif
+
 namespace ffcl::benchmark {
 
 inline constexpr std::size_t kTries = 3;
+
+// FFCL_TRIES overrides the number of tries per measurement. A row that costs seconds per run (k-medoids
+// at 10 000 samples) is measured fewer times so that a full matrix stays affordable.
+inline auto tries_from_environment() -> std::size_t {
+    if (const auto* value = std::getenv("FFCL_TRIES")) {
+        return std::max<std::size_t>(1, std::stoul(value));
+    }
+    return kTries;
+}
+
+// The thread count a row really runs on, recorded in the measurement so that a merged matrix can tell a
+// one-thread row from a six-thread one.
+inline auto current_threads() -> std::size_t {
+#if defined(_OPENMP) && THREADS_ENABLED == true
+    return static_cast<std::size_t>(omp_get_max_threads());
+#else
+    return 1;
+#endif
+}
+
+// FFCL_FIXED_INIT=1 replaces a random starting point with a fixed one, so that a row can be compared
+// between two builds. KMeans and KMedoids seed their generator from the hardware and otherwise move by
+// 15 to 30% between identical runs.
+inline auto fixed_init_from_environment() -> bool {
+    const auto* value = std::getenv("FFCL_FIXED_INIT");
+    return value && std::string(value) == "1";
+}
+
+// The starting positions a fixed-init row uses: `count` distinct sample indices spread over the dataset.
+inline auto fixed_init_indices(std::size_t count, std::size_t n_samples) -> std::vector<std::size_t> {
+    auto indices = std::vector<std::size_t>(count);
+    for (std::size_t index = 0; index < count; ++index) {
+        indices[index] = (index * 1237 + 11) % n_samples;
+    }
+    return indices;
+}
 
 struct Measurement {
     std::string library;
@@ -33,7 +74,7 @@ struct Measurement {
     std::size_t n       = 0;
     std::size_t leaf    = 0;
     std::size_t threads = 1;
-    std::size_t tries   = kTries;
+    std::size_t tries   = tries_from_environment();
     double      mean    = 0.0;
     double      median  = 0.0;
     // Anything the reader needs to judge comparability: metric, parameters, notes.

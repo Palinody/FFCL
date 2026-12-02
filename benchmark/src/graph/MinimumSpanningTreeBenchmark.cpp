@@ -26,7 +26,7 @@ void benchmark_minimum_spanning_tree(std::ostream& results, std::size_t k_neares
             measurement.dataset   = name;
             measurement.n         = dataset.n_samples;
             measurement.leaf      = leaf_size;
-            measurement.threads   = 1;
+            measurement.threads   = current_threads();
             measurement.note      = "k_nearest_neighbors=" + std::to_string(k_nearest_neighbors);
 
             measure_and_emit(results, measurement, [&] {

@@ -29,12 +29,8 @@ void benchmark_kdtree(std::ostream& results, std::size_t k_n_queries, std::size_
         base.dataset   = name;
         base.n         = dataset.n_samples;
         base.leaf      = leaf_size;
-#if defined(_OPENMP) && THREADS_ENABLED == true
         // the queries below really run on every thread, so the row records the thread count it used
-        base.threads = static_cast<std::size_t>(omp_get_max_threads());
-#else
-        base.threads = 1;
-#endif
+        base.threads = current_threads();
         base.note = "queries=" + std::to_string(n_queries) + " k=" + std::to_string(k_nearest_neighbors);
 
         // --- index build -----------------------------------------------------

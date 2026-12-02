@@ -22,7 +22,7 @@ void benchmark_dbscan(std::ostream& results, float radius, std::size_t min_sampl
         measurement.dataset   = name;
         measurement.n         = dataset.n_samples;
         measurement.leaf      = leaf_size;
-        measurement.threads   = 1;
+        measurement.threads   = current_threads();
         measurement.note = "radius=" + std::to_string(radius) + " min_samples=" + std::to_string(min_samples);
 
         measure_and_emit(results, measurement, [&] {
