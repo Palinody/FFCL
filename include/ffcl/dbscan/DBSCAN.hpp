@@ -145,12 +145,15 @@ class DBSCAN {
     // The phases below only need a visiting order and a stopping rule, never the neighbourhood itself, so
     // they walk the tree directly instead of collecting candidates into a buffer: no allocation, no
     // per-candidate bookkeeping, and a visitor can abandon a query as soon as it has its answer.
+    // `squared_radius` is a double on purpose: the radius buffer of the single-threaded path compares the
+    // squared distance against a double too, so both paths classify a sample exactly on the boundary the
+    // same way.
     template <typename QueryIterator, typename Visitor>
     static bool visit_within_radius(const Indexer&       indexer,
                                     const NodePtr&       node,
                                     const QueryIterator& query_first,
                                     const QueryIterator& query_last,
-                                    const DataType&      squared_radius,
+                                    const double&        squared_radius,
                                     Visitor&&            visitor);
 
     template <typename NeighborsIndices, typename VisitedIndices, typename Predictions>
@@ -309,10 +312,11 @@ bool DBSCAN<Indexer>::visit_within_radius(const Indexer&       indexer,
                                           const NodePtr&       node,
                                           const QueryIterator& query_first,
                                           const QueryIterator& query_last,
-                                          const DataType&      squared_radius,
+                                          const double&        squared_radius,
                                           Visitor&&            visitor) {
     // every sample of the node is at least this far away: nothing of it is strictly within the radius
-    if (!(datastruct::bounds::squared_min_distance(query_first, query_last, node->bound_) < squared_radius)) {
+    if (!(static_cast<double>(datastruct::bounds::squared_min_distance(query_first, query_last, node->bound_)) <
+          squared_radius)) {
         return false;
     }
     if (node->is_leaf()) {
@@ -324,7 +328,8 @@ bool DBSCAN<Indexer>::visit_within_radius(const Indexer&       indexer,
             const auto squared_distance = common::math::heuristics::squared_auto_distance(
                 query_first, query_last, sample_first, sample_first + n_features);
 
-            if (squared_distance < squared_radius && visitor(static_cast<std::size_t>(*index_it))) {
+            if (static_cast<double>(squared_distance) < squared_radius &&
+                visitor(static_cast<std::size_t>(*index_it))) {
                 return true;
             }
         }
@@ -344,7 +349,9 @@ bool DBSCAN<Indexer>::visit_within_radius(const Indexer&       indexer,
 template <typename Indexer>
 auto DBSCAN<Indexer>::predict_tree_phases(const search::Searcher<Indexer>& searcher) const -> std::vector<LabelType> {
     const std::size_t n_samples      = searcher.n_samples();
-    const DataType    squared_radius = options_.radius_ * options_.radius_;
+    // the same expression the radius buffer builds, so both paths compare against the same value
+    const double squared_radius =
+        static_cast<double>(options_.radius_) * static_cast<double>(options_.radius_);
     const std::size_t core_threshold = options_.min_samples_ + 1;
 
     const auto&       indexer = searcher.indexer();
