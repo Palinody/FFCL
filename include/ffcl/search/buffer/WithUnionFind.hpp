@@ -60,6 +60,13 @@ class WithUnionFind : public StaticBuffer<WithUnionFind<DistancesIterator, Bound
         representatives_ptr_ = representatives;
     }
 
+    // Start the buffer with a candidate the caller already knows, in the buffer's own ranking space. The
+    // single-tree Boruvka step seeds every query with its component's current lightest edge, so that the
+    // traversal prunes against it from the first node instead of rediscovering it.
+    void seed(const IndexType& index_candidate, const DistanceType& ranking_candidate) {
+        this->try_update_static_buffers(index_candidate, ranking_candidate);
+    }
+
     auto candidate_representative(const IndexType& index_candidate) const -> IndexType {
         return representatives_ptr_ ? representatives_ptr_[static_cast<std::size_t>(index_candidate)]
                                     : union_find_const_ref_.find(index_candidate);

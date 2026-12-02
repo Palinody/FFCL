@@ -171,9 +171,17 @@ void BoruvkasAlgorithm<Indexer>::step_sequential(const search::Searcher<Indexer>
     const auto index_range = searcher.indexer().samples_in_tree_order();
     const auto n_queries   = index_range.size();
 
+    // The union-find is fixed for the whole step, so every sample's component is resolved once here rather
+    // than once per candidate the buffers look at.
+    auto representatives = std::vector<IndexType>(searcher.n_samples());
+
+    for (std::size_t index = 0; index < representatives.size(); ++index) {
+        representatives[index] = mst_builder.get_union_find_const_ref().find_without_compression(
+            static_cast<IndexType>(index));
+    }
     for (std::size_t query_position = 0; query_position < n_queries; ++query_position) {
         const auto query_index              = static_cast<IndexType>(index_range[query_position]);
-        const auto component_representative = mst_builder.find(query_index);
+        const auto component_representative = representatives[query_index];
 
         // initialize a nearest neighbor buffer to compare the query_index with sample indices that don't belong to
         // the same component using the UnionFind data structure
@@ -183,12 +191,26 @@ void BoruvkasAlgorithm<Indexer>::step_sequential(const search::Searcher<Indexer>
                                                              component_representative,
                                                              static_cast<IndexType>(1));
 
+        nn_buffer_query.set_representatives(representatives.data());
+
         if (core_distances) {
             // Rank the candidates by mutual reachability, not by Euclidean distance: the Euclidean nearest
             // neighbour of a sample is not necessarily its mutual-reachability-nearest one, so ranking by
             // the raw distance would merge components through edges that are not their cheapest. The plane
             // test stays valid because mutual reachability is never smaller than the Euclidean distance.
             nn_buffer_query.set_core_distances(core_distances->data(), query_index);
+        }
+        // Seed the query with the component's lightest edge found so far. Only a strictly lighter edge can
+        // change the component, so everything at or above that weight is pruned away. A sample whose own
+        // core distance already reaches the seed cannot produce a lighter edge at all (mutual reachability
+        // is never below either core distance) and is skipped outright.
+        if (components_closest_edge.has_edge(component_representative)) {
+            const auto& component_edge = components_closest_edge.edge(component_representative);
+
+            if (core_distances && (*core_distances)[query_index] >= std::get<2>(component_edge)) {
+                continue;
+            }
+            nn_buffer_query.seed(std::get<1>(component_edge), std::get<2>(component_edge));
         }
         const auto nn_buffer_result = searcher(std::move(nn_buffer_query));
 
