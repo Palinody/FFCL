@@ -190,9 +190,18 @@ std::size_t select_largest_variance_axis(const IndicesIterator&          indices
 // leftmost key equal to the median, it is the last element of the left range, and every key on the right
 // is greater or equal), so the tree they build is the same; only the time to build it differs.
 //
-// Measured on this machine (g++ 11.4, -Ofast, 10 000 indices, 2 features, 2 000 repetitions of one median
-// selection): the fat-pivot quickselect is faster than `std::nth_element` here, so it is the default. On
-// g++ 15 the order was the other way round, so flipping this constant is the whole change.
+// Measured on this machine with g++ 16, `-Ofast -march=native`, pinned to one core:
+//
+//  - one median selection over 10 000 indices with 2 features, 2 000 repetitions, shuffled input between
+//    repetitions: fat-pivot 115 to 119 us, `std::nth_element` 82 to 85 us, so introselect is 1.37 to 1.41
+//    times faster;
+//  - the full tree build with the median split rule, 10 000 samples, leaf sqrt(n)/3, depth 4*log2(n),
+//    median of 15 builds, best of 5 rounds, geometric mean over the seven 2-D datasets: fat-pivot 1.5%
+//    slower (fat/nth 1.015), and 1.0% slower over the seven 3-D datasets (fat/nth 1.010).
+//
+// Under g++ 11.4 the selection benchmark gives 94 to 95 us against 81 to 82 us, and the full 2-D build is a
+// wash (fat/nth 1.002). `std::nth_element` therefore wins on both toolchains and is the default; flipping
+// this constant is the whole change if a later one reverses it.
 enum class MedianSelector { fat_pivot, nth_element };
 
 inline constexpr MedianSelector kMedianSelector = MedianSelector::nth_element;

@@ -18,13 +18,19 @@
 // pivot, where the keys equal to the pivot are gathered into one contiguous run beside it and the pivot
 // position is followed through the swaps (Bentley & McIlroy, "Engineering a Sort Function", 1993).
 //
-// Why not `std::nth_element`: the standard library's introselect is two-way, so on duplicate-heavy data it
-// leaves all the equal keys on one side of the pivot and the recursion keeps walking through them. The
-// three-way partition here moves them out of the recursion in one pass.
+// The three-way partition gathers the keys equal to the pivot into one run, which keeps them out of the
+// recursion. `std::nth_element` is two-way, so on duplicate-heavy data it leaves the equal keys spread over
+// both children and the recursion walks through them again. That is the reason the fat pivot is kept
+// reachable; it is not the reason it is selected, because introselect is faster in time on the data the
+// library actually sees (see the measurement below).
 //
 // Which one is faster depends on the toolchain, so both stay reachable and `kdtree::algorithms::
-// kMedianSelector` is the single place that picks. Measured on this machine (g++ 11.4, -Ofast, 10 000
-// indices, 2 features, 2 000 repetitions of one median selection): see the commit message.
+// kMedianSelector` is the single place that picks. Measured on this machine with g++ 16 (-Ofast,
+// -march=native, 10 000 indices, 2 features, 2 000 repetitions of one median selection, shuffled input
+// between repetitions): one fat-pivot selection takes 115 to 119 us, one `std::nth_element` 82 to 85 us, so
+// introselect is 1.37 to 1.41 times faster here. Under g++ 11.4 the same benchmark gives 94 to 95 us
+// against 81 to 82 us, and on the full tree build the two are within 1.5% of each other (see
+// `kMedianSelector`).
 
 namespace ffcl::common::algorithms {
 
