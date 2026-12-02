@@ -165,6 +165,8 @@ set(HEADER_FILES
     include/ffcl/datastruct/grid/CellAdjacency.hpp
 
     include/ffcl/common/Utils.hpp
+    include/ffcl/common/Constraints.hpp
+    include/ffcl/common/Views.hpp
     include/ffcl/common/Parallel.hpp
     include/ffcl/common/IteratorRange.hpp
     include/ffcl/common/Json.hpp
@@ -172,6 +174,9 @@ set(HEADER_FILES
     include/ffcl/common/algorithms/Sorting.hpp
     include/ffcl/common/algorithms/NthNearest.hpp
     include/ffcl/common/algorithms/RestartDriver.hpp
+    include/ffcl/common/math/Arithmetic.hpp
+    include/ffcl/common/math/Comparison.hpp
+    include/ffcl/common/math/Infinity.hpp
     include/ffcl/common/math/statistics/Statistics.hpp
     include/ffcl/common/math/heuristics/Distances.hpp
     include/ffcl/common/math/heuristics/SilhouetteMethod.hpp
@@ -221,6 +226,7 @@ if(MODE STREQUAL "gtest")
     set(FFCL_TEST_SOURCES
         test/src/common/UtilsTest.cpp
         test/src/common/ConstraintsTest.cpp
+        test/src/common/ViewsTest.cpp
         test/src/common/IteratorRangeTest.cpp
         test/src/common/algorithms/SortingTest.cpp
         test/src/common/algorithms/NthNearestTest.cpp
@@ -285,7 +291,7 @@ if(MODE STREQUAL "gtest")
         PROPERTIES LABELS "utilities"
     )
     set_tests_properties(
-        UtilsTest ConstraintsTest IteratorRangeTest StatisticsTest DistancesTest SilhouetteMethodTest
+        UtilsTest ConstraintsTest ViewsTest IteratorRangeTest StatisticsTest DistancesTest SilhouetteMethodTest
         ArithmeticTest ComparisonTest InfinityTest TransposeTest TranslationTest
         PROPERTIES LABELS "utilities"
     )
