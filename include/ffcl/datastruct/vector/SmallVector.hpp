@@ -236,12 +236,20 @@ class SmallVector {
     }
 
     void grow(std::size_t new_capacity) {
+        // `emplace_back` calls this with `capacity_ * 2` when the vector is full, so the new block always
+        // has room for the value about to be added. Stating that here also gives the copy below a size
+        // the compiler can see is within the new block: without it, g++ 15 warns about the copy source
+        // and destination bounds and the build treats warnings as errors.
+        new_capacity = std::max(new_capacity, size_ + 1);
+
         auto* new_data = static_cast<ValueType*>(::operator new(sizeof(ValueType) * new_capacity));
 
         // The old elements are trivially destructible, so copying them over and dropping the old block
-        // is all there is to do.
-        std::copy(data_, data_ + size_, new_data);
-
+        // is all there is to do. An empty vector copies nothing, which keeps the source range empty and
+        // the destination in bounds even when the two are the same block.
+        if (size_ != 0) {
+            std::copy_n(data_, size_, new_data);
+        }
         if (!is_inline()) {
             ::operator delete(data_);
         }
