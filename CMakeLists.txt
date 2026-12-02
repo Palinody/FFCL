@@ -220,6 +220,7 @@ if(MODE STREQUAL "gtest")
     # test/src mirrors include/ffcl so a header and its test are always in the same relative place.
     set(FFCL_TEST_SOURCES
         test/src/common/UtilsTest.cpp
+        test/src/common/ConstraintsTest.cpp
         test/src/common/IteratorRangeTest.cpp
         test/src/common/algorithms/SortingTest.cpp
         test/src/common/algorithms/NthNearestTest.cpp
@@ -284,7 +285,7 @@ if(MODE STREQUAL "gtest")
         PROPERTIES LABELS "utilities"
     )
     set_tests_properties(
-        UtilsTest IteratorRangeTest StatisticsTest DistancesTest SilhouetteMethodTest
+        UtilsTest ConstraintsTest IteratorRangeTest StatisticsTest DistancesTest SilhouetteMethodTest
         ArithmeticTest ComparisonTest InfinityTest TransposeTest TranslationTest
         PROPERTIES LABELS "utilities"
     )
