@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ffcl/common/Constraints.hpp"
 #include "ffcl/common/Utils.hpp"
 
 #include <algorithm>
@@ -13,14 +14,11 @@
 
 namespace ffcl::common::math::heuristics {
 
-template <typename FeaturesIterator>
+template <floating_features_iterator FeaturesIterator>
 auto squared_euclidean_distance_from_origin(const FeaturesIterator& features_range_first,
                                             const FeaturesIterator& features_range_last)
     -> decltype(std::declval<typename std::iterator_traits<FeaturesIterator>::value_type>() *
                 std::declval<typename std::iterator_traits<FeaturesIterator>::value_type>()) {
-    static_assert(std::is_floating_point_v<typename std::iterator_traits<FeaturesIterator>::value_type>,
-                  "Input must be float.");
-
     using ResultType = decltype(std::declval<typename std::iterator_traits<FeaturesIterator>::value_type>() *
                                 std::declval<typename std::iterator_traits<FeaturesIterator>::value_type>());
 
@@ -31,30 +29,19 @@ auto squared_euclidean_distance_from_origin(const FeaturesIterator& features_ran
                                  [](const auto& feature_value) { return feature_value * feature_value; });
 }
 
-template <typename Iterator>
-constexpr bool is_random_access_iterator_v =
-    std::is_base_of_v<std::random_access_iterator_tag, typename std::iterator_traits<Iterator>::iterator_category>;
-
 // The unrolled squared Euclidean sum, templated on the number of features. Zero means "decided at run
 // time", as everywhere else in the library, and then the range length is used.
 //
 // The summation order is the one the switch below has always used, so results stay bit-identical: a
 // left fold of `std::fma` for one to three features, and two independent pairs added together for four,
 // which lets the two dependency chains overlap.
-template <std::size_t NFeatures, typename LeftFeaturesIterator, typename RightFeaturesIterator>
+template <std::size_t NFeatures, floating_features_iterator LeftFeaturesIterator, floating_features_iterator RightFeaturesIterator>
 auto squared_euclidean_distance_n(const LeftFeaturesIterator&  left_features_range_first,
                                   const LeftFeaturesIterator&  left_features_range_last,
                                   const RightFeaturesIterator& right_features_range_first,
                                   const RightFeaturesIterator& right_features_range_last)
     -> decltype(std::declval<typename std::iterator_traits<LeftFeaturesIterator>::value_type>() *
                 std::declval<typename std::iterator_traits<LeftFeaturesIterator>::value_type>()) {
-    static_assert(std::is_floating_point_v<typename std::iterator_traits<LeftFeaturesIterator>::value_type>,
-                  "Input1 must be float.");
-    static_assert(std::is_floating_point_v<typename std::iterator_traits<RightFeaturesIterator>::value_type>,
-                  "Input2 must be float.");
-    static_assert(is_random_access_iterator_v<LeftFeaturesIterator>, "Input1 must be a random access iterator.");
-    static_assert(is_random_access_iterator_v<RightFeaturesIterator>, "Input2 must be a random access iterator.");
-
     using ResultType = decltype(std::declval<typename std::iterator_traits<LeftFeaturesIterator>::value_type>() *
                                 std::declval<typename std::iterator_traits<LeftFeaturesIterator>::value_type>());
 
@@ -134,7 +121,7 @@ auto squared_euclidean_distance_n(const LeftFeaturesIterator&  left_features_ran
 // The dispatch is a comparison chain, not a `switch`: with the five dense cases a switch compiles to a jump
 // table, and the indirect jump in the per-candidate loop measured 8% slower on 3-D kNN than the two
 // predictable comparisons this chain needs. The cases are ordered by how often the searches hit them.
-template <typename LeftFeaturesIterator, typename RightFeaturesIterator>
+template <floating_features_iterator LeftFeaturesIterator, floating_features_iterator RightFeaturesIterator>
 auto squared_euclidean_distance(const LeftFeaturesIterator&  left_features_range_first,
                                 const LeftFeaturesIterator&  left_features_range_last,
                                 const RightFeaturesIterator& right_features_range_first,
@@ -163,13 +150,13 @@ auto squared_euclidean_distance(const LeftFeaturesIterator&  left_features_range
         left_features_range_first, left_features_range_last, right_features_range_first, right_features_range_last);
 }
 
-template <typename FeaturesIterator>
+template <floating_features_iterator FeaturesIterator>
 auto euclidean_distance_from_origin(const FeaturesIterator& features_range_first,
                                     const FeaturesIterator& features_range_last) {
     return std::sqrt(squared_euclidean_distance_from_origin(features_range_first, features_range_last));
 }
 
-template <typename LeftFeaturesIterator, typename RightFeaturesIterator>
+template <floating_features_iterator LeftFeaturesIterator, floating_features_iterator RightFeaturesIterator>
 auto euclidean_distance(const LeftFeaturesIterator&  left_features_range_first,
                         const LeftFeaturesIterator&  left_features_range_last,
                         const RightFeaturesIterator& right_features_range_first,
@@ -182,13 +169,10 @@ auto euclidean_distance(const LeftFeaturesIterator&  left_features_range_first,
 
 // The result type is the feature type itself, not a reference to a temporary: the previous
 // `decltype(std::declval<T>())` spelling deduced `T&&` and returned a dangling reference.
-template <typename FeaturesIterator>
+template <signed_features_iterator FeaturesIterator>
 auto manhattan_distance_from_origin(const FeaturesIterator& features_range_first,
                                     const FeaturesIterator& features_range_last)
     -> typename std::iterator_traits<FeaturesIterator>::value_type {
-    static_assert(std::is_signed<typename std::iterator_traits<FeaturesIterator>::value_type>::value,
-                  "Input must be signed.");
-
     using ResultType = typename std::iterator_traits<FeaturesIterator>::value_type;
 
     return std::transform_reduce(features_range_first,
@@ -198,18 +182,13 @@ auto manhattan_distance_from_origin(const FeaturesIterator& features_range_first
                                  [](const auto& feature_value) { return std::abs(feature_value); });
 }
 
-template <typename LeftFeaturesIterator, typename RightFeaturesIterator>
+template <signed_features_iterator LeftFeaturesIterator, signed_features_iterator RightFeaturesIterator>
 auto manhattan_distance(const LeftFeaturesIterator&  left_features_range_first,
                         const LeftFeaturesIterator&  left_features_range_last,
                         const RightFeaturesIterator& right_features_range_first,
                         const RightFeaturesIterator& right_features_range_last)
     -> decltype(std::declval<typename std::iterator_traits<LeftFeaturesIterator>::value_type>() +
                 std::declval<typename std::iterator_traits<LeftFeaturesIterator>::value_type>()) {
-    static_assert(std::is_signed<typename std::iterator_traits<LeftFeaturesIterator>::value_type>::value,
-                  "Input1 must be signed.");
-    static_assert(std::is_signed<typename std::iterator_traits<RightFeaturesIterator>::value_type>::value,
-                  "Input2 must be signed.");
-
     using ResultType = decltype(std::declval<typename std::iterator_traits<LeftFeaturesIterator>::value_type>() +
                                 std::declval<typename std::iterator_traits<LeftFeaturesIterator>::value_type>());
 
@@ -225,13 +204,10 @@ auto manhattan_distance(const LeftFeaturesIterator&  left_features_range_first,
 
 // The unsigned Manhattan distance from the origin. It asserted a *signed* input, so it did not compile
 // for the unsigned data it is meant for.
-template <typename FeaturesIterator>
+template <unsigned_features_iterator FeaturesIterator>
 auto unsigned_manhattan_distance_from_origin(const FeaturesIterator& features_range_first,
                                              const FeaturesIterator& features_range_last)
     -> typename std::iterator_traits<FeaturesIterator>::value_type {
-    static_assert(std::is_unsigned<typename std::iterator_traits<FeaturesIterator>::value_type>::value,
-                  "Input must be unsigned.");
-
     using ResultType = typename std::iterator_traits<FeaturesIterator>::value_type;
 
     return std::transform_reduce(features_range_first,
@@ -241,18 +217,13 @@ auto unsigned_manhattan_distance_from_origin(const FeaturesIterator& features_ra
                                  [](const auto& feature_value) { return feature_value; });
 }
 
-template <typename LeftFeaturesIterator, typename RightFeaturesIterator>
+template <unsigned_features_iterator LeftFeaturesIterator, unsigned_features_iterator RightFeaturesIterator>
 auto unsigned_manhattan_distance(const LeftFeaturesIterator&  left_features_range_first,
                                  const LeftFeaturesIterator&  left_features_range_last,
                                  const RightFeaturesIterator& right_features_range_first,
                                  const RightFeaturesIterator& right_features_range_last)
     -> decltype(std::declval<typename std::iterator_traits<LeftFeaturesIterator>::value_type>() -
                 std::declval<typename std::iterator_traits<RightFeaturesIterator>::value_type>()) {
-    static_assert(std::is_unsigned_v<typename std::iterator_traits<LeftFeaturesIterator>::value_type>,
-                  "Input1 must be unsigned integer.");
-    static_assert(std::is_unsigned_v<typename std::iterator_traits<RightFeaturesIterator>::value_type>,
-                  "Input2 must be unsigned integer.");
-
     using ResultType = decltype(std::declval<typename std::iterator_traits<LeftFeaturesIterator>::value_type>() -
                                 std::declval<typename std::iterator_traits<RightFeaturesIterator>::value_type>());
 
@@ -266,18 +237,13 @@ auto unsigned_manhattan_distance(const LeftFeaturesIterator&  left_features_rang
                                  [](const auto& lhs, const auto& rhs) { return lhs > rhs ? lhs - rhs : rhs - lhs; });
 }
 
-template <typename LeftFeaturesIterator, typename RightFeaturesIterator>
+template <floating_features_iterator LeftFeaturesIterator, floating_features_iterator RightFeaturesIterator>
 auto cosine_similarity(const LeftFeaturesIterator&  left_features_range_first,
                        const LeftFeaturesIterator&  left_features_range_last,
                        const RightFeaturesIterator& right_features_range_first,
                        const RightFeaturesIterator& right_features_range_last)
     -> decltype(std::declval<typename std::iterator_traits<LeftFeaturesIterator>::value_type>() *
                 std::declval<typename std::iterator_traits<RightFeaturesIterator>::value_type>()) {
-    static_assert(std::is_floating_point_v<typename std::iterator_traits<LeftFeaturesIterator>::value_type>,
-                  "Input1 must be float.");
-    static_assert(std::is_floating_point_v<typename std::iterator_traits<RightFeaturesIterator>::value_type>,
-                  "Input2 must be float.");
-
     using ResultType = decltype(std::declval<typename std::iterator_traits<LeftFeaturesIterator>::value_type>() *
                                 std::declval<typename std::iterator_traits<RightFeaturesIterator>::value_type>());
 
@@ -300,18 +266,13 @@ auto cosine_similarity(const LeftFeaturesIterator&  left_features_range_first,
 }
 
 // Iterative with two matrix rows https://en.wikipedia.org/wiki/Levenshtein_distance
-template <typename LeftFeaturesIterator, typename RightFeaturesIterator>
+template <integral_features_iterator LeftFeaturesIterator, integral_features_iterator RightFeaturesIterator>
 auto levenshtein_distance(const LeftFeaturesIterator&  left_features_range_first,
                           const LeftFeaturesIterator&  left_features_range_last,
                           const RightFeaturesIterator& right_features_range_first,
                           const RightFeaturesIterator& right_features_range_last)
     -> decltype(std::declval<typename std::iterator_traits<LeftFeaturesIterator>::value_type>() +
                 std::declval<typename std::iterator_traits<RightFeaturesIterator>::value_type>()) {
-    static_assert(std::is_integral_v<typename std::iterator_traits<LeftFeaturesIterator>::value_type>,
-                  "Input1 must be integral.");
-    static_assert(std::is_integral_v<typename std::iterator_traits<RightFeaturesIterator>::value_type>,
-                  "Input2 must be integral.");
-
     using IntegralCostType = decltype(std::declval<typename std::iterator_traits<LeftFeaturesIterator>::value_type>() +
                                       std::declval<typename std::iterator_traits<RightFeaturesIterator>::value_type>());
 
@@ -346,15 +307,14 @@ auto levenshtein_distance(const LeftFeaturesIterator&  left_features_range_first
 // The squared form of `auto_distance`: what the search buffers rank candidates by. Squaring is
 // monotone, so a candidate can be rejected on this value before any square root is taken. For integral
 // features `auto_distance` is the Manhattan distance and this is its square.
-template <typename LeftFeaturesIterator, typename RightFeaturesIterator>
+template <features_iterator LeftFeaturesIterator, features_iterator RightFeaturesIterator>
+    requires std::same_as<typename std::iterator_traits<LeftFeaturesIterator>::value_type,
+                          typename std::iterator_traits<RightFeaturesIterator>::value_type>
 auto squared_auto_distance(const LeftFeaturesIterator&  left_features_range_first,
                            const LeftFeaturesIterator&  left_features_range_last,
                            const RightFeaturesIterator& right_features_range_first,
                            const RightFeaturesIterator& right_features_range_last) {
     using FeatureType = typename std::iterator_traits<LeftFeaturesIterator>::value_type;
-
-    static_assert(std::is_same_v<FeatureType, typename std::iterator_traits<RightFeaturesIterator>::value_type>,
-                  "Both feature ranges must hold the same type.");
 
     if constexpr (std::is_floating_point_v<FeatureType>) {
         return squared_euclidean_distance(left_features_range_first,
@@ -383,7 +343,7 @@ auto squared_auto_distance(const LeftFeaturesIterator&  left_features_range_firs
 //
 // The same formula works on squared distances and on lower bounds, because the largest of three values is
 // monotone in each of them, so every call site can use it without converting first.
-template <typename DistanceType>
+template <feature_value DistanceType>
 auto mutual_reachability_distance(const DistanceType& distance,
                                   const DistanceType& left_core_distance,
                                   const DistanceType& right_core_distance) -> DistanceType {
@@ -394,14 +354,15 @@ auto mutual_reachability_distance(const DistanceType& distance,
 // the feature count once per scan rather than once per candidate. The metric follows the feature type,
 // exactly as `squared_auto_distance` does: Euclidean for floating point features, the squared Manhattan
 // distance for integral ones.
-template <std::size_t NFeatures, typename ResultType, typename LeftFeaturesIterator, typename RightFeaturesIterator>
+template <std::size_t NFeatures,
+          typename ResultType,
+          features_iterator LeftFeaturesIterator,
+          features_iterator RightFeaturesIterator>
+    requires(NFeatures > 0) && std::same_as<typename std::iterator_traits<LeftFeaturesIterator>::value_type,
+                                            typename std::iterator_traits<RightFeaturesIterator>::value_type>
 auto squared_auto_distance_n(const LeftFeaturesIterator&  left_features_range_first,
                              const RightFeaturesIterator& right_features_range_first) -> ResultType {
     using FeatureType = typename std::iterator_traits<LeftFeaturesIterator>::value_type;
-
-    static_assert(NFeatures > 0, "a static dimension must be at least 1");
-    static_assert(std::is_same_v<FeatureType, typename std::iterator_traits<RightFeaturesIterator>::value_type>,
-                  "Both feature ranges must hold the same type.");
 
     if constexpr (std::is_floating_point_v<FeatureType>) {
         return static_cast<ResultType>(squared_euclidean_distance_n<NFeatures>(left_features_range_first,
@@ -427,7 +388,7 @@ auto squared_auto_distance_n(const LeftFeaturesIterator&  left_features_range_fi
 
 // Inverse of `squared_auto_distance`: the distance a caller reports, which is the Euclidean one for
 // floating-point features.
-template <typename DistanceType>
+template <feature_value DistanceType>
 auto distance_from_squared(const DistanceType& squared_distance) {
     if constexpr (std::is_floating_point_v<DistanceType>) {
         return std::sqrt(squared_distance);
@@ -437,7 +398,7 @@ auto distance_from_squared(const DistanceType& squared_distance) {
     }
 }
 
-template <typename FeaturesIterator>
+template <features_iterator FeaturesIterator>
 auto auto_distance_from_origin(const FeaturesIterator& features_range_first,
                                const FeaturesIterator& features_range_last) {
     using FeatureType = typename std::iterator_traits<FeaturesIterator>::value_type;
@@ -459,17 +420,14 @@ auto auto_distance_from_origin(const FeaturesIterator& features_range_first,
     }
 }
 
-template <typename LeftFeaturesIterator, typename RightFeaturesIterator>
+template <features_iterator LeftFeaturesIterator, features_iterator RightFeaturesIterator>
+    requires std::same_as<typename std::iterator_traits<LeftFeaturesIterator>::value_type,
+                          typename std::iterator_traits<RightFeaturesIterator>::value_type>
 auto auto_distance(const LeftFeaturesIterator&  left_features_range_first,
                    const LeftFeaturesIterator&  left_features_range_last,
                    const RightFeaturesIterator& right_features_range_first,
                    const RightFeaturesIterator& right_features_range_last) {
     using FeatureType1 = typename std::iterator_traits<LeftFeaturesIterator>::value_type;
-    using FeatureType2 = typename std::iterator_traits<RightFeaturesIterator>::value_type;
-
-    // The feature types must be the same for the auto_distance function since its only be used for practicality
-    // purposes for now. Each function is compatible with different types.
-    static_assert(std::is_same_v<FeatureType1, FeatureType2>);
 
     if constexpr (std::is_floating_point_v<FeatureType1>) {
         return euclidean_distance(left_features_range_first,

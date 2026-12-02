@@ -84,8 +84,10 @@ concept features_iterator = std::random_access_iterator<It> && feature_value<std
 template <typename It>
 concept floating_features_iterator = features_iterator<It> && floating_feature_value<std::iter_value_t<It>>;
 
+// The Manhattan distance subtracts the two features, so it needs a signed type: floating point or signed
+// integral. The unsigned form compares before it subtracts instead.
 template <typename It>
-concept signed_features_iterator = features_iterator<It> && std::signed_integral<std::iter_value_t<It>>;
+concept signed_features_iterator = features_iterator<It> && std::is_signed_v<std::iter_value_t<It>>;
 
 template <typename It>
 concept unsigned_features_iterator = features_iterator<It> && std::unsigned_integral<std::iter_value_t<It>>;

@@ -13,9 +13,8 @@
 
 namespace ffcl::common::math::random {
 
-template <typename Weight = float>
+template <feature_value Weight = float>
 class VosesAliasMethod {
-    static_assert(std::is_trivial_v<Weight>, "Weight must be trivial.");
 
   public:
     using FloatType = std::conditional_t<std::is_floating_point<Weight>::value, Weight, float>;
@@ -38,7 +37,7 @@ class VosesAliasMethod {
     uniform_distribution<FloatType> rand_;
 };
 
-template <typename Weight>
+template <feature_value Weight>
 VosesAliasMethod<Weight>::VosesAliasMethod(const std::vector<Weight>& weights)
   : n_weights_{static_cast<std::size_t>(weights.size())}
   , alias_{std::make_unique<std::size_t[]>(n_weights_)}
@@ -52,7 +51,7 @@ VosesAliasMethod<Weight>::VosesAliasMethod(const std::vector<Weight>& weights)
     init(weights);
 }
 
-template <typename Weight>
+template <feature_value Weight>
 void VosesAliasMethod<Weight>::init(const std::vector<Weight>& weights) {
     // normalized probabilities that do not sum to one
     auto fake_probabilities = std::make_unique<FloatType[]>(n_weights_);
@@ -102,13 +101,13 @@ void VosesAliasMethod<Weight>::init(const std::vector<Weight>& weights) {
     }
 }
 
-template <typename Weight>
+template <feature_value Weight>
 std::size_t VosesAliasMethod<Weight>::sample() {
     const auto random_index = static_cast<std::size_t>(n_weights_ * rand_());
     return rand_() < probabilities_[random_index] ? random_index : alias_[random_index];
 }
 
-template <typename Weight>
+template <feature_value Weight>
 std::size_t VosesAliasMethod<Weight>::operator()() {
     return sample();
 }

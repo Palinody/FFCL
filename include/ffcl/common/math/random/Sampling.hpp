@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ffcl/common/Constraints.hpp"
 #include "ffcl/common/Utils.hpp"
 #include "ffcl/common/math/random/Distributions.hpp"
 
@@ -10,7 +11,7 @@
 namespace ffcl::common::math::random {
 
 // https://en.wikipedia.org/wiki/Fisher%E2%80%93Yates_shuffle
-template <typename Iterator>
+template <std::random_access_iterator Iterator>
 auto select_n_elements(const Iterator& first, const Iterator& last, std::size_t n_elements) {
     auto selected_elements = std::vector(first, last);
 
@@ -27,7 +28,7 @@ auto select_n_elements(const Iterator& first, const Iterator& last, std::size_t 
     return selected_elements;
 }
 
-template <typename Data>
+template <std::integral Data>
 std::vector<Data> make_n_elements_from_interval(std::size_t n_choices, const std::pair<Data, Data>& interval) {
     const std::size_t interval_length = interval.second - interval.first;
 
@@ -44,7 +45,7 @@ std::vector<Data> make_n_elements_from_interval(std::size_t n_choices, const std
     return select_n_elements(elements.begin(), elements.end(), n_choices);
 }
 
-template <typename SamplesIterator>
+template <samples_iterator SamplesIterator>
 auto select_random_sample(const SamplesIterator& samples_range_first,
                           const SamplesIterator& samples_range_last,
                           std::size_t            n_features)
@@ -61,7 +62,7 @@ auto select_random_sample(const SamplesIterator& samples_range_first,
                                  samples_range_first + random_index * n_features + n_features);
 }
 
-template <typename SamplesIterator>
+template <samples_iterator SamplesIterator>
 auto select_n_random_samples(const SamplesIterator& samples_range_first,
                              const SamplesIterator& samples_range_last,
                              std::size_t            n_features,
@@ -85,7 +86,7 @@ auto select_n_random_samples(const SamplesIterator& samples_range_first,
     return random_samples;
 }
 
-template <typename IndicesIterator, typename SamplesIterator>
+template <indices_iterator IndicesIterator, samples_iterator SamplesIterator>
 auto select_n_random_samples_from_indices(const IndicesIterator& index_first,
                                           const IndicesIterator& index_last,
                                           const SamplesIterator& samples_range_first,
@@ -113,7 +114,7 @@ auto select_n_random_samples_from_indices(const IndicesIterator& index_first,
     return random_samples;
 }
 
-template <typename SamplesIterator>
+template <floating_samples_iterator SamplesIterator>
 auto init_spatial_uniform(const SamplesIterator& samples_range_first,
                           const SamplesIterator& samples_range_last,
                           std::size_t            n_features,
@@ -152,7 +153,7 @@ auto init_spatial_uniform(const SamplesIterator& samples_range_first,
     return centroids;
 }
 
-template <typename SamplesIterator>
+template <samples_iterator SamplesIterator>
 auto init_uniform(const SamplesIterator& samples_range_first,
                   const SamplesIterator& samples_range_last,
                   std::size_t            n_features,

@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 #include <chrono>
+#include <concepts>
 #include <thread>
 
 #if defined(_OPENMP) && THREADS_ENABLED == true
@@ -15,7 +16,14 @@ using Milliseconds = std::chrono::milliseconds;
 using Microseconds = std::chrono::microseconds;
 using Nanoseconds  = std::chrono::nanoseconds;
 
-template <typename DurationType = std::chrono::seconds>
+// A `std::chrono::duration` the elapsed time is reported in.
+template <typename T>
+concept duration_type = requires {
+    typename T::rep;
+    typename T::period;
+};
+
+template <duration_type DurationType = std::chrono::seconds>
 class Timer {
     using ClockType = std::chrono::system_clock;
 
@@ -28,7 +36,7 @@ class Timer {
 
     inline auto elapsed() const;
 
-    template <typename SleepDurationType>
+    template <duration_type SleepDurationType>
     inline void sleep(std::chrono::seconds::rep duration) const;
 
     inline void print_elapsed_seconds(std::uint8_t n_decimals = get_num_decimals()) const;
@@ -39,32 +47,32 @@ class Timer {
     std::chrono::seconds::rep timestamp_;
 };
 
-template <typename DurationType>
+template <duration_type DurationType>
 Timer<DurationType>::Timer()
   : timestamp_{get_now()} {}
 
-template <typename DurationType>
+template <duration_type DurationType>
 auto Timer<DurationType>::get_now() const {
     return std::chrono::duration_cast<DurationType>(ClockType::now().time_since_epoch()).count();
 }
 
-template <typename DurationType>
+template <duration_type DurationType>
 void Timer<DurationType>::reset() {
     timestamp_ = get_now();
 }
 
-template <typename DurationType>
+template <duration_type DurationType>
 auto Timer<DurationType>::elapsed() const {
     return get_now() - timestamp_;
 }
 
-template <typename DurationType>
-template <typename SleepDurationType>
+template <duration_type DurationType>
+template <duration_type SleepDurationType>
 void Timer<DurationType>::sleep(std::chrono::seconds::rep duration) const {
     std::this_thread::sleep_for(static_cast<SleepDurationType>(duration));
 }
 
-template <typename DurationType>
+template <duration_type DurationType>
 void Timer<DurationType>::print_elapsed_seconds(std::uint8_t n_decimals) const {
     const auto elapsed = this->elapsed();
 
@@ -86,7 +94,7 @@ void Timer<DurationType>::print_elapsed_seconds(std::uint8_t n_decimals) const {
     }
 }
 
-template <typename DurationType>
+template <duration_type DurationType>
 constexpr std::uint8_t Timer<DurationType>::get_num_decimals() {
     if constexpr (std::is_same_v<DurationType, std::chrono::seconds>) {
         return 0;

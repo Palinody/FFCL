@@ -7,11 +7,13 @@
 // how a candidate is built, what one step returns, and what "unchanged" means: KMeans compares the
 // centroids within its tolerance, KMedoids compares the medoids exactly. All three are passed in.
 
+#include "ffcl/common/Constraints.hpp"
 #include "ffcl/common/Utils.hpp"
 
 #include "ffcl/common/math/statistics/Statistics.hpp"
 
 #include <algorithm>
+#include <concepts>
 #include <cstddef>
 #include <iostream>
 #include <memory>
@@ -37,7 +39,19 @@ struct RestartOptions {
 // A single restart is run directly rather than through a parallel loop: the loop would build a thread
 // team for one iteration, and the restart would then run inside it, so every parallel region of the
 // algorithm would become a nested team rebuilt at each iteration.
-template <typename Candidate, typename State, typename Factory, typename StepFn, typename LossFn, typename SameFn>
+template <typename Candidate,
+          typename State,
+          typename Factory,
+          typename StepFn,
+          typename LossFn,
+          typename SameFn>
+    requires std::invocable<const Factory&, std::size_t> &&
+             std::convertible_to<std::invoke_result_t<const Factory&, std::size_t>, std::unique_ptr<Candidate>> &&
+             std::invocable<const StepFn&, Candidate&> &&
+             std::convertible_to<std::invoke_result_t<const StepFn&, Candidate&>, State> &&
+             std::invocable<const LossFn&, Candidate&> &&
+             std::invocable<const SameFn&, const State&, const State&> &&
+             std::convertible_to<std::invoke_result_t<const SameFn&, const State&, const State&>, bool>
 auto run_restarts(const std::size_t     n_candidates,
                   const RestartOptions& options,
                   const Factory&        make_candidate,
