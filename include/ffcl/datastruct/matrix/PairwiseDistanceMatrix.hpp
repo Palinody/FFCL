@@ -1,13 +1,14 @@
 #pragma once
 
+#include "ffcl/common/Utils.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 
 #include <algorithm>
+#include <cstddef>  // std::size_t
 #include <memory>
 #include <stdexcept>
 #include <vector>
 
-#include <cstddef>  // std::size_t
 #include <iomanip>  // std::setw, std::fixed
 #include <iostream>
 
@@ -17,6 +18,15 @@
 
 namespace ffcl::datastruct {
 
+// A full, symmetric n x n distance matrix.
+//
+// It is square rather than triangular because the k-medoids swap loop reads one candidate's distances to
+// every sample. In a triangular matrix that is a row for the samples before the candidate and a column
+// for the ones after it, and a column read touches a new page almost every entry. Square, the whole row is
+// contiguous. Memory is the same as the two triangles the callers used to keep: one square matrix instead
+// of one copy of each half.
+//
+// The entries are filled block by block, so the transposed write stays inside a cache-resident tile.
 template <typename SamplesIterator>
 class PairwiseDistanceMatrix {
   public:
@@ -28,6 +38,9 @@ class PairwiseDistanceMatrix {
 
     using DatasetDescriptorType = std::tuple<SamplesIterator, SamplesIterator, std::size_t>;
 
+    // Side of the square tile the matrix is filled in.
+    static constexpr std::size_t kBlockSize = 64;
+
     PairwiseDistanceMatrix(const SamplesIterator& samples_range_first,
                            const SamplesIterator& samples_range_last,
                            std::size_t            n_features);
@@ -35,6 +48,10 @@ class PairwiseDistanceMatrix {
     PairwiseDistanceMatrix(const DatasetDescriptorType& dataset_descriptor);
 
     auto operator()(std::size_t row_index, std::size_t column_index) const;
+
+    // First entry of a row. The row is contiguous, so a caller that walks one candidate against every
+    // sample reads a straight line of memory.
+    auto row(std::size_t row_index) const -> const ValueType*;
 
     std::size_t n_rows() const {
         return n_samples_;
@@ -72,16 +89,12 @@ PairwiseDistanceMatrix<SamplesIterator>::PairwiseDistanceMatrix(const DatasetDes
 
 template <typename SamplesIterator>
 auto PairwiseDistanceMatrix<SamplesIterator>::operator()(std::size_t row_index, std::size_t column_index) const {
-    if (row_index == column_index) {
-        return static_cast<ValueType>(0);
-    }
-    // swap the indices if an upper triangle (diameter excluded) quiery is made
-    if (row_index < column_index) {
-        std::swap(row_index, column_index);
-    }
-    const std::size_t flat_index = row_index * (row_index - 1) / 2;
+    return data_[row_index * n_samples_ + column_index];
+}
 
-    return data_[flat_index + column_index];
+template <typename SamplesIterator>
+auto PairwiseDistanceMatrix<SamplesIterator>::row(std::size_t row_index) const -> const ValueType* {
+    return data_.data() + row_index * n_samples_;
 }
 
 template <typename SamplesIterator>
@@ -90,25 +103,40 @@ auto PairwiseDistanceMatrix<SamplesIterator>::compute_pairwise_distances(const S
                                                                          std::size_t            n_features) {
     const std::size_t n_samples = common::get_n_samples(samples_range_first, samples_range_last, n_features);
 
-    auto low_triangle_distance_matrix = std::vector<ValueType>(n_samples * (n_samples - 1) / 2);
+    // The diagonal stays zero, which is what the value initialisation writes.
+    auto distance_matrix = std::vector<ValueType>(n_samples * n_samples, ValueType{});
 
-    // One loop for both builds: the parallel clause is compiled in only when the library has threads, and
-    // every row writes its own slice of the flat triangle, so no accumulation order changes.
+    const std::size_t n_blocks = (n_samples + kBlockSize - 1) / kBlockSize;
+
+    // Every entry is computed once and written to both halves. A block writes the tiles below and on the
+    // diagonal only, so no two threads ever write the same entry.
 #if defined(_OPENMP) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(dynamic, 1)
 #endif
-    for (std::size_t row_index = 1; row_index < n_samples; ++row_index) {
-        const std::size_t flat_index = row_index * (row_index - 1) / 2;
+    for (std::size_t row_block = 0; row_block < n_blocks; ++row_block) {
+        const std::size_t row_begin = row_block * kBlockSize;
+        const std::size_t row_end   = std::min(n_samples, row_begin + kBlockSize);
 
-        for (std::size_t column_index = 0; column_index < row_index; ++column_index) {
-            low_triangle_distance_matrix[flat_index + column_index] =
-                common::math::heuristics::auto_distance(samples_range_first + row_index * n_features,
-                                                        samples_range_first + row_index * n_features + n_features,
-                                                        samples_range_first + column_index * n_features,
-                                                        samples_range_first + column_index * n_features + n_features);
+        for (std::size_t column_block = 0; column_block <= row_block; ++column_block) {
+            const std::size_t column_begin = column_block * kBlockSize;
+            const std::size_t column_end   = std::min(n_samples, column_begin + kBlockSize);
+
+            for (std::size_t row_index = row_begin; row_index < row_end; ++row_index) {
+                for (std::size_t column_index = column_begin; column_index < column_end && column_index < row_index;
+                     ++column_index) {
+                    const auto distance = common::math::heuristics::auto_distance(
+                        samples_range_first + row_index * n_features,
+                        samples_range_first + row_index * n_features + n_features,
+                        samples_range_first + column_index * n_features,
+                        samples_range_first + column_index * n_features + n_features);
+
+                    distance_matrix[row_index * n_samples + column_index] = distance;
+                    distance_matrix[column_index * n_samples + row_index] = distance;
+                }
+            }
         }
     }
-    return low_triangle_distance_matrix;
+    return distance_matrix;
 }
 
 template <typename SamplesIterator>

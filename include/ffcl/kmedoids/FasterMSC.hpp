@@ -43,7 +43,10 @@ class FasterMSC {
 
     using FirstVariantType   = datastruct::PairwiseDistanceMatrixDynamic<SamplesIterator>;
     using SecondVariantType  = datastruct::PairwiseDistanceMatrix<SamplesIterator>;
-    using StorageVariantType = std::variant<FirstVariantType, SecondVariantType>;
+    // The precomputed matrix is the caller's, not a copy: at 10 000 samples it is 400 MB and copying it
+    // per restart dominated the run.
+    using SecondVariantReferenceType = std::reference_wrapper<const SecondVariantType>;
+    using StorageVariantType         = std::variant<FirstVariantType, SecondVariantReferenceType>;
 
     FasterMSC(const DatasetDescriptorType& dataset_descriptor, const std::vector<std::size_t>& medoids);
 
@@ -57,6 +60,13 @@ class FasterMSC {
               const std::vector<std::size_t>& medoids,
               const DataType&                 loss);
 
+    // A temporary matrix would be gone before the first swap pass, so it is refused at compile time.
+    FasterMSC(SecondVariantType&& pairwise_distance_matrix, const std::vector<std::size_t>& medoids) = delete;
+
+    FasterMSC(SecondVariantType&&        pairwise_distance_matrix,
+              const std::vector<std::size_t>& medoids,
+              const DataType&                 loss) = delete;
+
     FasterMSC(const FasterMSC&) = delete;
 
     auto total_deviation() const;
@@ -67,6 +77,9 @@ class FasterMSC {
     // The distance between two samples, from the precomputed matrix when there is one and from the
     // samples otherwise. Every use site goes through here.
     auto distance(std::size_t left_index, std::size_t right_index) const -> DataType;
+
+    // One row of the precomputed matrix, or null when the distances are computed on the fly.
+    auto matrix_row(std::size_t row_index) const -> const DataType*;
 
     // Whether `sample_index` is one of the current medoids. A sample is a medoid exactly when its nearest
     // medoid is itself; comparing the sample index with the *position* of its nearest medoid in the
@@ -123,7 +136,15 @@ auto FasterMSC<SamplesIterator>::distance(const std::size_t left_index, const st
     if (std::holds_alternative<FirstVariantType>(storage_variant_)) {
         return std::get<FirstVariantType>(storage_variant_)(left_index, right_index);
     }
-    return std::get<SecondVariantType>(storage_variant_)(left_index, right_index);
+    return std::get<SecondVariantReferenceType>(storage_variant_).get()(left_index, right_index);
+}
+
+template <typename SamplesIterator>
+auto FasterMSC<SamplesIterator>::matrix_row(const std::size_t row_index) const -> const DataType* {
+    if (std::holds_alternative<FirstVariantType>(storage_variant_)) {
+        return nullptr;
+    }
+    return std::get<SecondVariantReferenceType>(storage_variant_).get().row(row_index);
 }
 
 template <typename SamplesIterator>
@@ -166,8 +187,8 @@ template <typename SamplesIterator>
 FasterMSC<SamplesIterator>::FasterMSC(const SecondVariantType&        pairwise_distance_matrix,
                                       const std::vector<std::size_t>& medoids,
                                       const DataType&                 loss)
-  : storage_variant_{pairwise_distance_matrix}
-  , n_samples_{std::get<SecondVariantType>(storage_variant_).n_rows()}
+  : storage_variant_{std::cref(pairwise_distance_matrix)}
+  , n_samples_{pairwise_distance_matrix.n_rows()}
   , medoids_{medoids}
   , buffers_ptr_{std::make_unique<Buffers>(n_samples_,
                                            medoids_,
@@ -238,9 +259,14 @@ FasterMSC<SamplesIterator>::find_best_swap(std::size_t medoid_candidate_index) c
     const auto& samples_to_second_nearest_medoid_distances = buffers_ptr_->samples_to_second_nearest_medoid_distances_;
     const auto& samples_to_third_nearest_medoid_distances  = buffers_ptr_->samples_to_third_nearest_medoid_distances_;
 
+    // The candidate's row of the precomputed matrix, read as one contiguous line. Without a matrix the
+    // distance is computed per pair.
+    const auto* candidate_row = matrix_row(medoid_candidate_index);
+
     for (std::size_t other_sample_index = 0; other_sample_index < n_samples_; ++other_sample_index) {
         // candidate_to_other_distance
-        const auto distance_oc = distance(medoid_candidate_index, other_sample_index);
+        const auto distance_oc = candidate_row ? candidate_row[other_sample_index]
+                                               : distance(medoid_candidate_index, other_sample_index);
 
         // other_sample_to_nearest_medoid_index
         const auto& index_1 = samples_to_nearest_medoid_indices[other_sample_index];
@@ -336,6 +362,8 @@ typename std::iterator_traits<SamplesIterator>::value_type FasterMSC<SamplesIter
     auto& samples_to_second_nearest_medoid_distances = buffers_ptr_->samples_to_second_nearest_medoid_distances_;
     auto& samples_to_third_nearest_medoid_distances  = buffers_ptr_->samples_to_third_nearest_medoid_distances_;
 
+    const auto* candidate_row = matrix_row(medoid_candidate_index);
+
     // The medoid at `best_swap_index` has just been replaced by `medoid_candidate_index`. Every sample
     // whose nearest, second or third nearest medoid was the replaced one has to be rescanned.
     const auto rescan = [&](std::size_t other_sample_index, const std::vector<std::size_t>& excluded_positions) {
@@ -375,7 +403,8 @@ typename std::iterator_traits<SamplesIterator>::value_type FasterMSC<SamplesIter
             continue;
         }
         // candidate_to_other_distance
-        const auto distance_oc = distance(medoid_candidate_index, other_sample_index);
+        const auto distance_oc = candidate_row ? candidate_row[other_sample_index]
+                                               : distance(medoid_candidate_index, other_sample_index);
 
         // nearest medoid is gone
         if (index_1 == best_swap_index) {
