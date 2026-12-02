@@ -48,32 +48,39 @@ inline auto eager_swap_batch_size(std::size_t n_samples) -> std::size_t {
 // `skip(candidate)` decides whether a candidate is evaluated at all, `evaluate(candidate)` computes the
 // swap result against the current buffers, `accept(result)` decides whether it is applied and
 // `apply(candidate, result)` performs the swap and refreshes the buffers.
+//
+// `limit` is the position the previous pass applied its last swap at. Every candidate after it was
+// already evaluated against the state that pass ended in and rejected, and evaluation is deterministic,
+// so this pass can stop there. A swap applied here cancels the limit, because everything after it has to
+// be looked at again. The position of this pass's last applied swap is returned, for the next pass.
 template <typename ResultType, typename Skip, typename Evaluate, typename Accept, typename Apply>
-void eager_swap_loop(std::size_t   n_samples,
-                     std::size_t   batch_size,
-                     const Skip&   skip,
+auto eager_swap_loop(std::size_t     n_samples,
+                     std::size_t     batch_size,
+                     const Skip&     skip,
                      const Evaluate& evaluate,
                      const Accept&   accept,
-                     const Apply&    apply) {
+                     const Apply&    apply,
+                     std::size_t     limit) -> std::size_t {
     auto candidates = std::vector<std::size_t>{};
     auto results    = std::vector<ResultType>{};
 
     candidates.reserve(batch_size);
     results.resize(batch_size);
 
-    std::size_t next_index = 0;
+    std::size_t next_index   = 0;
+    std::size_t last_applied = n_samples;
     // A batch is wasted work when an early candidate is accepted, which is the common case while the
     // medoids are still moving. The batch therefore starts at one - the sequential loop - and doubles
     // after every fully rejected batch, up to `batch_size`. The result does not depend on the batch
     // size, only the amount of work done in parallel.
     std::size_t current_batch_size = 1;
 
-    while (next_index < n_samples) {
+    while (next_index < limit) {
         candidates.clear();
 
         // the skip test is evaluated against the buffers as they are now, which is what the sequential
         // loop would see for these candidates
-        while (next_index < n_samples && candidates.size() < current_batch_size) {
+        while (next_index < limit && candidates.size() < current_batch_size) {
             if (!skip(next_index)) {
                 candidates.emplace_back(next_index);
             }
@@ -116,9 +123,12 @@ void eager_swap_loop(std::size_t   n_samples,
         apply(candidates[accepted_index], results[accepted_index]);
 
         // everything after the applied candidate has to be re-evaluated against the new buffers
-        next_index         = candidates[accepted_index] + 1;
+        last_applied       = candidates[accepted_index];
+        next_index         = last_applied + 1;
+        limit              = n_samples;
         current_batch_size = 1;
     }
+    return last_applied;
 }
 
 }  // namespace ffcl::kmedoids

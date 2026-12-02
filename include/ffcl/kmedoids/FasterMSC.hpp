@@ -126,6 +126,8 @@ class FasterMSC {
     StorageVariantType       storage_variant_;
     std::size_t              n_samples_;
     std::vector<std::size_t> medoids_;
+    // Position of the last swap the previous pass applied. The next pass stops there.
+    std::size_t              last_swap_position_ = std::numeric_limits<std::size_t>::max();
     std::unique_ptr<Buffers> buffers_ptr_;
     DataType                 loss_;
 };
@@ -211,7 +213,7 @@ auto FasterMSC<SamplesIterator>::step() {
     if (medoids_.size() == 2) {
         using SwapResultType = std::pair<DataType, std::size_t>;
 
-        kmedoids::eager_swap_loop<SwapResultType>(
+        last_swap_position_ = kmedoids::eager_swap_loop<SwapResultType>(
             n_samples_,
             batch_size,
             skip,
@@ -220,12 +222,13 @@ auto FasterMSC<SamplesIterator>::step() {
             [this](const SwapResultType& swap_result) { return std::get<0>(swap_result) < loss_; },
             [this](std::size_t medoid_candidate_index, const SwapResultType& swap_result) {
                 loss_ = swap_buffers_k2(medoid_candidate_index, std::get<1>(swap_result));
-            });
+            },
+            std::min(last_swap_position_, n_samples_));
         return medoids_;
     }
     using SwapResultType = std::pair<DataType, std::size_t>;
 
-    kmedoids::eager_swap_loop<SwapResultType>(
+    last_swap_position_ = kmedoids::eager_swap_loop<SwapResultType>(
         n_samples_,
         batch_size,
         skip,
@@ -239,7 +242,8 @@ auto FasterMSC<SamplesIterator>::step() {
             // update FasterMSC buffers
             loss_ = swap_buffers(medoid_candidate_index, best_swap_index);
             buffers_ptr_->update_losses_with_closest_medoid_removal(medoids_.size());
-        });
+        },
+        std::min(last_swap_position_, n_samples_));
     return medoids_;
 }
 

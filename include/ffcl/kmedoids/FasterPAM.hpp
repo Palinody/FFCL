@@ -110,6 +110,8 @@ class FasterPAM {
     StorageVariantType       storage_variant_;
     std::size_t              n_samples_;
     std::vector<std::size_t> medoids_;
+    // Position of the last swap the previous pass applied. The next pass stops there.
+    std::size_t              last_swap_position_ = std::numeric_limits<std::size_t>::max();
     std::unique_ptr<Buffers> buffers_ptr_;
     DataType                 loss_;
 };
@@ -190,7 +192,7 @@ template <typename SamplesIterator>
 auto FasterPAM<SamplesIterator>::step() {
     using SwapResultType = std::pair<DataType, std::size_t>;
 
-    kmedoids::eager_swap_loop<SwapResultType>(
+    last_swap_position_ = kmedoids::eager_swap_loop<SwapResultType>(
         n_samples_,
         kmedoids::eager_swap_batch_size(n_samples_),
         // execute only if the current candidate is not already selected as a medoid
@@ -205,7 +207,8 @@ auto FasterPAM<SamplesIterator>::step() {
             // update FasterPAM buffers
             loss_ = swap_buffers(medoid_candidate_index, best_swap_index);
             buffers_ptr_->update_losses_with_closest_medoid_removal(medoids_.size());
-        });
+        },
+        std::min(last_swap_position_, n_samples_));
     return medoids_;
 }
 
