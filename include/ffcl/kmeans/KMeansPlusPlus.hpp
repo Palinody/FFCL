@@ -4,7 +4,6 @@
 #include "ffcl/common/math/heuristics/Distances.hpp"
 #include "ffcl/common/math/random/Distributions.hpp"
 #include "ffcl/common/math/random/Sampling.hpp"
-#include "ffcl/common/math/random/VosesAliasMethod.hpp"
 #include "ffcl/kmeans/KMeansUtils.hpp"
 
 #include <algorithm>
@@ -19,6 +18,37 @@
 #include <vector>
 
 namespace ffcl::kmeansplusplus {
+
+// Draw one index with probability proportional to `weights`.
+//
+// One uniform number is walked against the running sum of the weights: a single pass and no allocation.
+// The alias table this replaces rebuilt three arrays over all samples for every centroid, and the table
+// was built on one thread while the rest of the fit ran on several.
+template <typename DataType>
+auto draw_weighted_index(const std::vector<DataType>& weights) -> std::size_t {
+    static_assert(std::is_floating_point_v<DataType>, "Weights must be floating point.");
+
+    const auto total = std::accumulate(weights.begin(), weights.end(), DataType{});
+
+    // every weight is zero: nothing to be proportional to, so draw uniformly
+    if (!(total > DataType{})) {
+        return common::math::random::uniform_distribution<std::size_t>(0, weights.size() - 1)();
+    }
+    const auto target = common::math::random::uniform_distribution<DataType>(DataType{}, total)();
+
+    auto running_sum = DataType{};
+
+    for (std::size_t index = 0; index < weights.size(); ++index) {
+        // a zero weight never moves the running sum, so it is never drawn
+        running_sum += weights[index];
+
+        if (running_sum > target) {
+            return index;
+        }
+    }
+    // only reachable through rounding at the very top of the range
+    return weights.size() - 1;
+}
 
 /**
  * @brief Initializes the first centroid randomly and then weights subsequent centroids based on the distance to all
@@ -65,10 +95,8 @@ auto make_centroids(const SamplesIterator& samples_range_first,
                        squared_distances.begin(),
                        [](const auto& distance) { return distance * distance; });
 
-        // use these distances as weighted probabilities
-        auto alias_method = common::math::random::VosesAliasMethod(squared_distances);
-
-        const auto random_index = alias_method();
+        // draw the next centroid with probability proportional to the squared distance
+        const auto random_index = draw_weighted_index(squared_distances);
 
         centroids.insert(centroids.end(),
                          samples_range_first + random_index * n_features,
@@ -112,10 +140,8 @@ auto make_centroids_from_previous_centroid(const SamplesIterator& samples_range_
                                                                                                 samples_range_last,
                                                                                                 n_features,
                                                                                                 previous_centroid);
-        // use these distances as weighted probabilities
-        auto alias_method = common::math::random::VosesAliasMethod(previous_centroid_distances);
-
-        const auto random_index = alias_method();
+        // draw the next centroid with probability proportional to the distance
+        const auto random_index = draw_weighted_index(previous_centroid_distances);
 
         std::copy(samples_range_first + random_index * n_features,
                   samples_range_first + random_index * n_features + n_features,
