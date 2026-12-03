@@ -6,8 +6,10 @@
 #   benchmark_references/build the reference adapters
 build/
 build-*/
+build16*/
 */build/
 */build-*/
+*/build16*/
 cmake-build-*/
 Testing/
 
@@ -22,7 +24,7 @@ benchmark_references/bin
 # to them are part of the project.
 benchmark_references/*
 !benchmark_references/CMakeLists.txt
-!benchmark_references/README.md
+!benchmark_references/*.md
 !benchmark_references/src/
 !benchmark_references/scripts/
 
