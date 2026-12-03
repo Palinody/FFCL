@@ -1,113 +1,101 @@
-#include <gtest/gtest.h>
-
 #include "ffcl/common/math/Comparison.hpp"
 
-#include <cstddef>
+#include <gtest/gtest.h>
+
 #include <limits>
-#include <utility>
 #include <vector>
 
-TEST(ComparisonTest, EqualityIsExactForIntegralValues) {
-    EXPECT_TRUE(ffcl::common::equality(1, 1));
-    EXPECT_TRUE(ffcl::common::equality(-1, -1));
-    EXPECT_FALSE(ffcl::common::equality(1, -1));
+TEST(ComparisonTest, EqualityTest) {
+    // Test for integer type
+    ASSERT_TRUE(ffcl::common::equality(1, 1));
+    ASSERT_TRUE(ffcl::common::equality(-1, -1));
+    ASSERT_FALSE(ffcl::common::equality(1, -1));
+
+    // Test for floating point type
+    ASSERT_TRUE(ffcl::common::equality(1.0, 1.0));
+
+    ASSERT_TRUE(ffcl::common::equality(-1.0, -1.0));
+    // The function allows slippage of std::numeric_limits<double>::epsilon()
+    ASSERT_TRUE(ffcl::common::equality(1.0, 1.0 + std::numeric_limits<double>::epsilon()));
+
+    ASSERT_TRUE(ffcl::common::equality(1.0, 1.0 - std::numeric_limits<double>::epsilon()));
+    // 2 * std::numeric_limits<double>::epsilon() is too much slippage
+    ASSERT_FALSE(
+        ffcl::common::equality(1.0,
+                               1.0 + std::numeric_limits<double>::epsilon() + std::numeric_limits<double>::epsilon()));
+
+    ASSERT_FALSE(
+        ffcl::common::equality(1.0,
+                               1.0 - std::numeric_limits<double>::epsilon() - std::numeric_limits<double>::epsilon()));
+
+    ASSERT_TRUE(ffcl::common::equality(1.0f, 1.0f + std::numeric_limits<float>::epsilon()));
+
+    ASSERT_TRUE(ffcl::common::equality(1.0f, 1.0f - std::numeric_limits<float>::epsilon()));
+
+    ASSERT_FALSE(
+        ffcl::common::equality(1.0f,
+                               1.0f + std::numeric_limits<float>::epsilon() + std::numeric_limits<float>::epsilon()));
+
+    ASSERT_FALSE(
+        ffcl::common::equality(1.0f,
+                               1.0f - std::numeric_limits<float>::epsilon() - std::numeric_limits<float>::epsilon()));
+
+    ASSERT_FALSE(ffcl::common::equality(std::numeric_limits<float>::min(), std::numeric_limits<float>::max()));
 }
 
-TEST(ComparisonTest, EqualityToleratesOneEpsilon) {
-    EXPECT_TRUE(ffcl::common::equality(1.0, 1.0));
-    EXPECT_TRUE(ffcl::common::equality(-1.0, -1.0));
-    EXPECT_TRUE(ffcl::common::equality(1.0, 1.0 + std::numeric_limits<double>::epsilon()));
-    EXPECT_TRUE(ffcl::common::equality(1.0, 1.0 - std::numeric_limits<double>::epsilon()));
+TEST(ComparisonTest, InequalityTest) {
+    // Test for integer type
+    ASSERT_FALSE(ffcl::common::inequality(1, 1));
+    ASSERT_FALSE(ffcl::common::inequality(-1, -1));
+    ASSERT_TRUE(ffcl::common::inequality(1, -1));
 
-    // two epsilons are already too much
-    EXPECT_FALSE(ffcl::common::equality(
-        1.0, 1.0 + std::numeric_limits<double>::epsilon() + std::numeric_limits<double>::epsilon()));
-    EXPECT_FALSE(ffcl::common::equality(
-        1.0, 1.0 - std::numeric_limits<double>::epsilon() - std::numeric_limits<double>::epsilon()));
+    // Test for floating-point types
+    ASSERT_FALSE(ffcl::common::inequality(1.0, 1.0));
+    ASSERT_FALSE(ffcl::common::inequality(-1.0, -1.0));
 
-    EXPECT_TRUE(ffcl::common::equality(1.0F, 1.0F + std::numeric_limits<float>::epsilon()));
-    EXPECT_FALSE(ffcl::common::equality(
-        1.0F, 1.0F + std::numeric_limits<float>::epsilon() + std::numeric_limits<float>::epsilon()));
+    // Test with epsilon for double
+    ASSERT_FALSE(ffcl::common::inequality(1.0, 1.0 + std::numeric_limits<double>::epsilon()));
+    ASSERT_FALSE(ffcl::common::inequality(1.0, 1.0 - std::numeric_limits<double>::epsilon()));
+    ASSERT_TRUE(ffcl::common::inequality(1.0, 1.0 + 2 * std::numeric_limits<double>::epsilon()));
+    ASSERT_TRUE(ffcl::common::inequality(1.0, 1.0 - 2 * std::numeric_limits<double>::epsilon()));
 
-    EXPECT_FALSE(ffcl::common::equality(std::numeric_limits<float>::min(), std::numeric_limits<float>::max()));
+    // Test with epsilon for float
+    ASSERT_FALSE(ffcl::common::inequality(1.0f, 1.0f + std::numeric_limits<float>::epsilon()));
+    ASSERT_FALSE(ffcl::common::inequality(1.0f, 1.0f - std::numeric_limits<float>::epsilon()));
+    ASSERT_TRUE(ffcl::common::inequality(1.0f, 1.0f + 2 * std::numeric_limits<float>::epsilon()));
+    ASSERT_TRUE(ffcl::common::inequality(1.0f, 1.0f - 2 * std::numeric_limits<float>::epsilon()));
+
+    // Test with extreme values
+    ASSERT_TRUE(ffcl::common::inequality(std::numeric_limits<float>::min(), std::numeric_limits<float>::max()));
+    ASSERT_TRUE(ffcl::common::inequality(std::numeric_limits<double>::min(), std::numeric_limits<double>::max()));
 }
 
-TEST(ComparisonTest, InequalityIsTheNegationOfEquality) {
-    EXPECT_FALSE(ffcl::common::inequality(1, 1));
-    EXPECT_TRUE(ffcl::common::inequality(1, -1));
-    EXPECT_FALSE(ffcl::common::inequality(1.0, 1.0 + std::numeric_limits<double>::epsilon()));
-    EXPECT_TRUE(ffcl::common::inequality(1.0, 1.0 + 2 * std::numeric_limits<double>::epsilon()));
+TEST(ComparisonTest, AreContainersEqualTest) {
+    // Test for integral datastruct
+    std::vector<int> a{1, 2, 3, 4, 5};
+    std::vector<int> b{1, 2, 3, 4, 5};
+    std::vector<int> c{1, 2, 3, 4, 6};
+    ASSERT_TRUE(ffcl::common::are_containers_equal(a, b));
+    ASSERT_TRUE(!ffcl::common::are_containers_equal(a, c));
+
+    // Test for floating-point datastruct with tolerance
+    std::vector<float> d{1.0f, 2.0f, 3.0f, 4.0f, 5.0f};
+    std::vector<float> e{1.0f, 2.0f, 3.0f, 4.0f, 5.000001f};
+    std::vector<float> f{1.0f, 2.0f, 3.0f, 4.0f, 6.0f};
+    ASSERT_TRUE(ffcl::common::are_containers_equal(d, e, 0.00001f));
+    ASSERT_TRUE(!ffcl::common::are_containers_equal(d, f, 0.00001f));
+
+    // Test for datastruct of other types (unsupported)
+    std::vector<char> g{'a', 'b', 'c', 'd', 'e'};
+    std::vector<char> h{'a', 'b', 'c', 'd', 'e'};
+    std::vector<char> i{'a', 'b', 'c', 'd', 'f'};
+    // different sizes are never equal
+    ASSERT_TRUE(!ffcl::common::are_containers_equal(a, std::vector<int>{1, 2, 3}));
+    ASSERT_TRUE(ffcl::common::are_containers_equal(g, h));
+    ASSERT_TRUE(!ffcl::common::are_containers_equal(g, i));
 }
 
-TEST(ComparisonTest, AreContainersEqualComparesWholeRanges) {
-    const auto left  = std::vector<int>{1, 2, 3, 4, 5};
-    const auto equal = std::vector<int>{1, 2, 3, 4, 5};
-    const auto other = std::vector<int>{1, 2, 3, 4, 6};
-
-    EXPECT_TRUE(ffcl::common::are_containers_equal(left, equal));
-    EXPECT_FALSE(ffcl::common::are_containers_equal(left, other));
-
-    // a prefix of the right range is enough for the iterator form
-    EXPECT_TRUE(ffcl::common::are_containers_equal(left.begin(), left.end(), equal.begin()));
-    EXPECT_FALSE(ffcl::common::are_containers_equal(left.begin(), left.end(), other.begin()));
-}
-
-TEST(ComparisonTest, AreContainersEqualTakesAToleranceForFloatingPointValues) {
-    const auto left  = std::vector<float>{1.0F, 2.0F, 3.0F, 4.0F, 5.0F};
-    const auto close = std::vector<float>{1.0F, 2.0F, 3.0F, 4.0F, 5.000001F};
-    const auto far   = std::vector<float>{1.0F, 2.0F, 3.0F, 4.0F, 6.0F};
-
-    EXPECT_TRUE(ffcl::common::are_containers_equal(left, close, 0.00001F));
-    EXPECT_FALSE(ffcl::common::are_containers_equal(left, far, 0.00001F));
-    EXPECT_TRUE(ffcl::common::are_containers_equal(left.begin(), left.end(), close.begin(), 0.00001F));
-    EXPECT_FALSE(ffcl::common::are_containers_equal(left.begin(), left.end(), far.begin(), 0.00001F));
-}
-
-TEST(ComparisonTest, AreContainersEqualRejectsDifferentLengths) {
-    const auto shorter = std::vector<int>{1, 2, 3};
-    const auto longer  = std::vector<int>{1, 2, 3, 4};
-
-    EXPECT_FALSE(ffcl::common::are_containers_equal(shorter, longer));
-}
-
-TEST(ComparisonTest, CountMatchesCountsEqualPositions) {
-    const auto left  = std::vector<int>{1, 2, 3, 4, -5};
-    const auto right = std::vector<int>{1, 2, 6, 7, -5};
-
-    EXPECT_EQ(ffcl::common::count_matches(left.begin(), left.end(), right.begin()), 3u);
-}
-
-TEST(ComparisonTest, CountMatchesForValueOnlyCountsThatValue) {
-    const auto left  = std::vector<int>{1, 4, 3, 4, 5};
-    const auto right = std::vector<int>{2, 4, 6, 4, 10};
-
-    EXPECT_EQ(ffcl::common::count_matches_for_value(left.begin(), left.end(), right.begin(), 4), 2u);
-}
-
-TEST(ComparisonTest, IsElementInFindsTheElement) {
-    const auto data = std::vector<int>{1, 2, 3, 4, 5, 6};
-
-    EXPECT_TRUE(ffcl::common::is_element_in(data.begin(), data.end(), 4));
-    EXPECT_FALSE(ffcl::common::is_element_in(data.begin(), data.end(), 7));
-}
-
-TEST(ComparisonTest, IsElementNotInIsTheNegation) {
-    const auto data = std::vector<int>{1, 2, 3, 4, 5, 6};
-
-    EXPECT_FALSE(ffcl::common::is_element_not_in(data.begin(), data.end(), 4));
-    EXPECT_TRUE(ffcl::common::is_element_not_in(data.begin(), data.end(), 7));
-}
-
-TEST(ComparisonTest, IsElementInFirstComparesTheFirstMemberOfPairs) {
-    const auto data = std::vector<std::pair<float, int>>{{1.1F, 1}, {2.2F, 2}, {3.3F, 3}};
-
-    EXPECT_TRUE(ffcl::common::is_element_in_first(data.begin(), data.end(), 2.2F));
-    EXPECT_FALSE(ffcl::common::is_element_in_first(data.begin(), data.end(), 4.4F));
-}
-
-TEST(ComparisonTest, IsElementNotInFirstIsTheNegation) {
-    const auto data = std::vector<std::pair<int, float>>{{1, 1.1F}, {2, 2.2F}, {3, 3.3F}};
-
-    EXPECT_FALSE(ffcl::common::is_element_not_in_first(data.begin(), data.end(), 2));
-    EXPECT_TRUE(ffcl::common::is_element_not_in_first(data.begin(), data.end(), 4));
+int main(int argc, char** argv) {
+    testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
 }

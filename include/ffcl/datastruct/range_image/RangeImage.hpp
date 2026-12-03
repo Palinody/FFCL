@@ -19,8 +19,6 @@
 // or copies the range buffer. The buffer is row-major, contiguous and never copied; the view only keeps the
 // address of its first value.
 
-#include "ffcl/common/Utils.hpp"
-
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -76,15 +74,12 @@ class RangeImageView {
 
     // Floating point values are metres by default; quantized values have no meaningful default unit, so
     // their constructors require the scale.
-    template <typename IteratorType,
-              typename std::enable_if_t<common::is_random_access_iterator_v<IteratorType> &&
-                                            is_floating_range_value_v<ValueType>,
-                                        int> = 0>
+    template <std::random_access_iterator IteratorType>
+        requires is_floating_range_value_v<ValueType>
     RangeImageView(IteratorType first, Index n_rows, Index n_columns)
       : RangeImageView(first, n_rows, n_columns, 1.0) {}
 
-    template <typename IteratorType,
-              typename std::enable_if_t<common::is_random_access_iterator_v<IteratorType>, int> = 0>
+    template <std::random_access_iterator IteratorType>
     RangeImageView(IteratorType first, Index n_rows, Index n_columns, double scale)
       : data_{std::addressof(*first)}
       , n_rows_{n_rows}
@@ -93,15 +88,12 @@ class RangeImageView {
         check_extents();
     }
 
-    template <typename IteratorType,
-              typename std::enable_if_t<common::is_random_access_iterator_v<IteratorType> &&
-                                            is_floating_range_value_v<ValueType>,
-                                        int> = 0>
+    template <std::random_access_iterator IteratorType>
+        requires is_floating_range_value_v<ValueType>
     RangeImageView(IteratorType first, IteratorType last, Index n_columns)
       : RangeImageView(first, last, n_columns, 1.0) {}
 
-    template <typename IteratorType,
-              typename std::enable_if_t<common::is_random_access_iterator_v<IteratorType>, int> = 0>
+    template <std::random_access_iterator IteratorType>
     RangeImageView(IteratorType first, IteratorType last, Index n_columns, double scale)
       : data_{std::addressof(*first)}
       , n_rows_{n_rows_of(first, last, n_columns)}
@@ -250,13 +242,11 @@ class RangeMaskView {
     using Iterator      = const MaskType*;
     using ConstIterator = const MaskType*;
 
-    template <typename IteratorType,
-              typename std::enable_if_t<common::is_random_access_iterator_v<IteratorType>, int> = 0>
+    template <std::random_access_iterator IteratorType>
     RangeMaskView(IteratorType first, Index n_rows, Index n_columns)
       : classes_{first, n_rows, n_columns, 1.0} {}
 
-    template <typename IteratorType,
-              typename std::enable_if_t<common::is_random_access_iterator_v<IteratorType>, int> = 0>
+    template <std::random_access_iterator IteratorType>
     RangeMaskView(IteratorType first, IteratorType last, Index n_columns)
       : classes_{first, last, n_columns, 1.0} {}
 

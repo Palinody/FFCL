@@ -8,7 +8,6 @@
 #include "ffcl/common/Json.hpp"
 #include "ffcl/common/Parallel.hpp"
 #include "ffcl/common/Timer.hpp"
-#include "ffcl/common/Utils.hpp"
 #include "ffcl/common/Views.hpp"
 #include "ffcl/common/algorithms/NthNearest.hpp"
 #include "ffcl/common/algorithms/RestartDriver.hpp"

@@ -1,16 +1,15 @@
 #pragma once
 
-#include "ffcl/common/Constraints.hpp"
-#include "ffcl/common/Utils.hpp"
+#include "ffcl/common/Views.hpp"
+#include "ffcl/common/math/Comparison.hpp"
 
 #include <algorithm>
 #include <array>
-#include <cstddef>  // std::ptrdiff_t
-#include <cstddef>  // std::size_t
-#include <concepts>
+#include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <memory>
+#include <span>
 #include <type_traits>
 #include <vector>
 
@@ -40,14 +39,7 @@ namespace ffcl::common::algorithms {
 //
 // The scatter is in element order, so equal keys keep the order they came in. The buffers are passed in
 // and reused, which is what the callers in the hot paths need.
-template <typename Element,
-          typename Value,
-          typename KeyProjection,
-          typename ValueProjection>
-    requires std::invocable<const KeyProjection&, const Element&> &&
-             std::convertible_to<std::invoke_result_t<const KeyProjection&, const Element&>, std::size_t> &&
-             std::invocable<const ValueProjection&, const Element&> &&
-             std::convertible_to<std::invoke_result_t<const ValueProjection&, const Element&>, Value>
+template <typename Element, typename Value, typename KeyProjection, typename ValueProjection>
 auto counting_sort_by_key(std::size_t                 n_keys,
                           const std::vector<Element>& elements,
                           const KeyProjection&        key_of,
@@ -74,8 +66,9 @@ auto counting_sort_by_key(std::size_t                 n_keys,
 // Stable radix sort of `order` by `keys`, eight bits at a time, least significant first. `buffer` is
 // scratch of the same size as `order` and is left holding the last pass's input, so the caller must
 // not rely on its contents.
-template <std::unsigned_integral Key, sample_index Index>
+template <typename Key, typename Index>
 void stable_radix_sort_by_key(const std::vector<Key>& keys, std::vector<Index>& order, std::vector<Index>& buffer) {
+    static_assert(std::is_unsigned_v<Key>, "The sort key must be an unsigned integer.");
 
     Key max_key = 0;
     for (const auto& key : keys) {
@@ -107,51 +100,43 @@ void stable_radix_sort_by_key(const std::vector<Key>& keys, std::vector<Index>& 
     }
 }
 
-template <indices_iterator IndicesIterator, samples_iterator SamplesIterator>
-std::size_t median_index_of_three(const IndicesIterator& indices_range_first,
-                                  const IndicesIterator& indices_range_last,
-                                  const SamplesIterator& samples_range_first,
-                                  const SamplesIterator& samples_range_last,
-                                  std::size_t            n_features,
-                                  std::size_t            feature_index) {
-    ignore_parameters(samples_range_last);
+// The three candidates are the first, middle and last positions of `indices`. Returns the position of
+// their median (0 when there are fewer than three).
+template <indices_span Indices, samples_view Samples>
+std::size_t median_index_of_three(const Indices& indices, const Samples& samples, std::size_t feature_index) {
+    const std::size_t indices_range_size = indices.size();
 
-    const std::size_t indices_range_size = std::distance(indices_range_first, indices_range_last);
-    // return 'median_index=0' if the range is empty or contains 1 or 2 elements (left rounding median index)
+    // the median of fewer than three is the first one (left rounding)
     if (indices_range_size < 3) {
         return 0;
     }
+    const auto value_at = [&](std::size_t position) { return element(samples, static_cast<std::size_t>(indices[position]), feature_index); };
+
     std::size_t left_index  = 0;
     std::size_t right_index = indices_range_size - 1;
     // the median index uses left rounding for ranges of sizes that are even
     std::size_t median_index = right_index / 2;
 
-    if (samples_range_first[indices_range_first[median_index] * n_features + feature_index] <
-        samples_range_first[indices_range_first[left_index] * n_features + feature_index]) {
+    if (value_at(median_index) < value_at(left_index)) {
         std::swap(median_index, left_index);
     }
-    if (samples_range_first[indices_range_first[right_index] * n_features + feature_index] <
-        samples_range_first[indices_range_first[left_index] * n_features + feature_index]) {
+    if (value_at(right_index) < value_at(left_index)) {
         std::swap(right_index, left_index);
     }
-    if (samples_range_first[indices_range_first[median_index] * n_features + feature_index] <
-        samples_range_first[indices_range_first[right_index] * n_features + feature_index]) {
+    if (value_at(median_index) < value_at(right_index)) {
         std::swap(median_index, right_index);
     }
     return right_index;
 }
 
-template <mutable_indices_iterator IndicesIterator, samples_iterator SamplesIterator>
-std::size_t partition_fat_pivot(const IndicesIterator& indices_range_first,
-                                const IndicesIterator& indices_range_last,
-                                const SamplesIterator& samples_range_first,
-                                const SamplesIterator& samples_range_last,
-                                std::size_t            n_features,
-                                std::size_t            pivot_index,
-                                std::size_t            feature_index) {
-    ignore_parameters(samples_range_last);
-
-    const std::size_t n_samples = std::distance(indices_range_first, indices_range_last);
+// Hoare partition of `indices` around the key at `pivot_index`, gathering the keys equal to the pivot beside
+// it. Returns the pivot's final position.
+template <mutable_indices_span Indices, samples_view Samples>
+std::size_t partition_fat_pivot(const Indices& indices,
+                                const Samples& samples,
+                                std::size_t    pivot_index,
+                                std::size_t    feature_index) {
+    const std::size_t n_samples = indices.size();
 
     assert(n_samples);
 
@@ -159,129 +144,82 @@ std::size_t partition_fat_pivot(const IndicesIterator& indices_range_first,
     if (n_samples == 1) {
         return pivot_index;
     }
-    // Initialize the left and right indices to be out of bounds, so that they never go out of bounds when incremented
-    // or decremented in the loops
+    const auto value_at = [&](std::ptrdiff_t position) {
+        return element(samples, static_cast<std::size_t>(indices[static_cast<std::size_t>(position)]), feature_index);
+    };
+    const auto swap_positions = [&](std::ptrdiff_t lhs, std::ptrdiff_t rhs) {
+        std::swap(indices[static_cast<std::size_t>(lhs)], indices[static_cast<std::size_t>(rhs)]);
+    };
+    // The left and right positions start out of bounds, so the increments and decrements below never leave the
+    // range.
     std::ptrdiff_t left_index  = -1;
-    std::ptrdiff_t right_index = n_samples;
+    std::ptrdiff_t right_index = static_cast<std::ptrdiff_t>(n_samples);
 
-    const auto pivot_value = samples_range_first[indices_range_first[pivot_index] * n_features + feature_index];
+    const auto pivot_value = value_at(static_cast<std::ptrdiff_t>(pivot_index));
 
     while (true) {
         do {
             ++left_index;
-        } while (samples_range_first[indices_range_first[left_index] * n_features + feature_index] < pivot_value);
+        } while (value_at(left_index) < pivot_value);
 
         do {
             --right_index;
-        } while (pivot_value < samples_range_first[indices_range_first[right_index] * n_features + feature_index]);
+        } while (pivot_value < value_at(right_index));
 
         // the partitioning is done if the left and right indices cross
         if (left_index >= right_index) {
             break;
         }
-        /*
-        std::iter_swap(indices_range_first + left_index, indices_range_first + right_index);
-        // if the pivot has been swapped (because it was equal to one of the swapped ranges),
-        // assign the pivot_index to the (left/right)_index its been swapped with
-        if (pivot_index == static_cast<std::size_t>(left_index)) {
-            pivot_index = right_index;
-            // shift the right index by one so that it doesnt cross-over past the left of the now swapped pivot
-            ++right_index;
-
-        } else if (pivot_index == static_cast<std::size_t>(right_index)) {
-            pivot_index = left_index;
-            // shift the left index by one so that it doesnt cross-over past the right of the now swapped pivot
-            --left_index;
-        }
-        */
-        // /*
-
-        // at this point:
-        // (left_value <= pivot_value && pivot_value >= right_value)
-        // &&
-        // left_index (!= || ==) pivot_index && pivot_index (!= || ==) right_index
-
-        // pivot_value > right_value
-        if (inequality(pivot_value,
-                       samples_range_first[indices_range_first[right_index] * n_features + feature_index])) {
-            // swap left_value and right_value
-            std::iter_swap(indices_range_first + left_index, indices_range_first + right_index);
-            // if the pivot was swapped because left index was equal to pivot index, update it to the index it was
-            // swapped with (right index in this case)
+        // here left_value >= pivot_value >= right_value
+        if (inequality(pivot_value, value_at(right_index))) {
+            // pivot_value > right_value: swap the left and right values
+            swap_positions(left_index, right_index);
+            // the pivot moved if it was on the left: follow it, and step the right index back so it does not
+            // cross the pivot
             if (pivot_index == static_cast<std::size_t>(left_index)) {
-                // the pivot index has now the value of the index it was swapped with (right index here)
-                pivot_index = right_index;
-                // then shift the right index back by one to avoid crossing over the pivot
+                pivot_index = static_cast<std::size_t>(right_index);
                 ++right_index;
             }
-        }
-        // else if pivot_value == right_value
-        else {
-            // if left_value == pivot_value
-            if (equality(samples_range_first[indices_range_first[left_index] * n_features + feature_index],
-                         pivot_value)) {
-                // dont swap if the left_index == pivot_index
+        } else {
+            // pivot_value == right_value: put the left value next to the pivot, unless it already is the pivot
+            if (equality(value_at(left_index), pivot_value)) {
                 if (static_cast<std::size_t>(left_index) != pivot_index) {
-                    // swap the ranges so that the range of the left index is put at the right of the pivot
-                    std::iter_swap(indices_range_first + left_index, indices_range_first + pivot_index);
-                    // the pivot index has now the value of the index it was swapped with (left index here)
-                    pivot_index = left_index;
+                    swap_positions(left_index, static_cast<std::ptrdiff_t>(pivot_index));
+                    pivot_index = static_cast<std::size_t>(left_index);
                 }
+            } else {
+                swap_positions(left_index, static_cast<std::ptrdiff_t>(pivot_index));
+                pivot_index = static_cast<std::size_t>(left_index);
             }
-            // if the value at the left index is not equal to the value at the pivot index
-            else {
-                // swap the ranges so that the range of the left index is put at the right of the pivot
-                std::iter_swap(indices_range_first + left_index, indices_range_first + pivot_index);
-                // the pivot index has now the value of the index it was swapped with (left index here)
-                pivot_index = left_index;
-            }
-            // shift the left index back by one to avoid crossing over the pivot
-            // this operation is needed in all the conditional branches at the current level because the left range is
-            // either swapped with the pivot range or left_index is equal to pivot_index
+            // step the left index back so it does not cross the pivot
             --left_index;
         }
-        // */
     }
     return pivot_index;
 }
 
-// Partially orders the range so that the element at `kth_smallest` is the one that belongs there in
-// sorted order, and returns the range of the pivot element: one past the last key equal to it on the
-// left and the first key greater than it on the right.
-template <mutable_indices_iterator IndicesIterator, samples_iterator SamplesIterator>
-auto quickselect_fat_pivot(const IndicesIterator& indices_range_first,
-                           const IndicesIterator& indices_range_last,
-                           const SamplesIterator& samples_range_first,
-                           const SamplesIterator& samples_range_last,
-                           std::size_t            n_features,
-                           std::size_t            kth_smallest,
-                           std::size_t            feature_index) {
+// Partially orders `indices` so that the key at position `kth_smallest` is the one that belongs there in
+// sorted order. Returns the one-element sub-span of that pivot.
+template <mutable_indices_span Indices, samples_view Samples>
+auto quickselect_fat_pivot(const Indices& indices,
+                           const Samples& samples,
+                           std::size_t    kth_smallest,
+                           std::size_t    feature_index) -> std::span<typename Indices::element_type> {
     std::size_t left_index  = 0;
-    std::size_t right_index = std::distance(indices_range_first, indices_range_last) - 1;
+    std::size_t right_index = indices.size() - 1;
 
     while (true) {
         if (left_index == right_index) {
-            return make_pair(indices_range_first + left_index, indices_range_first + right_index + 1);
+            return indices.subspan(left_index, 1);
         }
-        std::size_t pivot_index = median_index_of_three(indices_range_first + left_index,
-                                                        indices_range_first + right_index + 1,
-                                                        samples_range_first,
-                                                        samples_range_last,
-                                                        n_features,
-                                                        feature_index);
+        const auto window = indices.subspan(left_index, right_index + 1 - left_index);
 
-        // partition the range around the pivot, which has moved to its sorted index. The pivot index is relative to the
-        // left_index, so to get its absolute index, we need to shift it by the same amount
-        pivot_index = left_index + partition_fat_pivot(indices_range_first + left_index,
-                                                       indices_range_first + right_index + 1,
-                                                       samples_range_first,
-                                                       samples_range_last,
-                                                       n_features,
-                                                       pivot_index,
-                                                       feature_index);
+        std::size_t pivot_index = median_index_of_three(window, samples, feature_index);
+        // the pivot index is relative to `left_index`
+        pivot_index = left_index + partition_fat_pivot(window, samples, pivot_index, feature_index);
 
         if (kth_smallest == pivot_index) {
-            return std::make_pair(indices_range_first + pivot_index, indices_range_first + pivot_index + 1);
+            return indices.subspan(pivot_index, 1);
 
         } else if (kth_smallest < pivot_index) {
             right_index = pivot_index - 1;
@@ -292,62 +230,28 @@ auto quickselect_fat_pivot(const IndicesIterator& indices_range_first,
     }
 }
 
-template <mutable_indices_iterator IndicesIterator, samples_iterator SamplesIterator>
-std::size_t quicksort(const IndicesIterator& indices_range_first,
-                      const IndicesIterator& indices_range_last,
-                      const SamplesIterator& samples_range_first,
-                      const SamplesIterator& samples_range_last,
-                      std::size_t            n_features,
-                      std::size_t            initial_pivot_index,
-                      std::size_t            feature_index) {
-    const std::size_t n_samples = std::distance(indices_range_first, indices_range_last);
+// Sorts `indices` by the key of feature `feature_index`. Returns the position the initial pivot ended at.
+template <mutable_indices_span Indices, samples_view Samples>
+std::size_t quicksort(const Indices& indices,
+                      const Samples& samples,
+                      std::size_t    initial_pivot_index,
+                      std::size_t    feature_index) {
+    const std::size_t n_samples = indices.size();
 
     // the pivot index is already correct if the number of samples is 0 or 1
     if (n_samples < 2) {
         return initial_pivot_index;
     }
-    // partial sort ranges around new pivot index
-    const std::size_t new_pivot_index = partition_fat_pivot(indices_range_first,
-                                                            indices_range_last,
-                                                            samples_range_first,
-                                                            samples_range_last,
-                                                            n_features,
-                                                            initial_pivot_index,
-                                                            feature_index);
+    const std::size_t new_pivot_index = partition_fat_pivot(indices, samples, initial_pivot_index, feature_index);
 
-    // compute the median of the subranges
+    const auto left_subrange  = indices.first(new_pivot_index);
+    const auto right_subrange = indices.subspan(new_pivot_index + 1);
 
-    const std::size_t pivot_index_of_left_subrange = median_index_of_three(indices_range_first,
-                                                                           indices_range_first + new_pivot_index,
-                                                                           samples_range_first,
-                                                                           samples_range_last,
-                                                                           n_features,
-                                                                           feature_index);
+    const std::size_t pivot_index_of_left_subrange  = median_index_of_three(left_subrange, samples, feature_index);
+    const std::size_t pivot_index_of_right_subrange = median_index_of_three(right_subrange, samples, feature_index);
 
-    const std::size_t pivot_index_of_right_subrange = median_index_of_three(indices_range_first + new_pivot_index + 1,
-                                                                            indices_range_last,
-                                                                            samples_range_first,
-                                                                            samples_range_last,
-                                                                            n_features,
-                                                                            feature_index);
-
-    // the pivot range is included in the left subrange
-
-    quicksort(indices_range_first,
-              indices_range_first + new_pivot_index,
-              samples_range_first,
-              samples_range_last,
-              n_features,
-              pivot_index_of_left_subrange,
-              feature_index);
-
-    quicksort(indices_range_first + new_pivot_index + 1,
-              indices_range_last,
-              samples_range_first,
-              samples_range_last,
-              n_features,
-              pivot_index_of_right_subrange,
-              feature_index);
+    quicksort(left_subrange, samples, pivot_index_of_left_subrange, feature_index);
+    quicksort(right_subrange, samples, pivot_index_of_right_subrange, feature_index);
 
     return new_pivot_index;
 }

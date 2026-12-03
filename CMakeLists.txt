@@ -36,13 +36,18 @@ if(NOT CMAKE_BUILD_TYPE)
     message("No CMAKE_BUILD_TYPE specified: defaulting to Release")
 endif()
 
+# The library needs C++23. `std::mdspan` arrived in the standard library with GCC 16 (GCC 15 has no <mdspan>
+# header at all), and the interfaces are written against it. `std::submdspan` and `std::inplace_vector` are
+# C++26, so a row is a `std::span` and the library keeps its own small vector.
+set(FFCL_CXX_STANDARD "23" CACHE STRING "C++ standard the library is built with (23 or 26)")
+
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     message("Building in Debug mode")
-    add_compile_options(-std=c++23 -g -pg -O0)
+    add_compile_options(-std=c++${FFCL_CXX_STANDARD} -g -pg -O0)
 elseif(CMAKE_BUILD_TYPE STREQUAL "Release")
     message("Building in Release mode")
     add_compile_options(
-        -std=c++23
+        -std=c++${FFCL_CXX_STANDARD}
         -Ofast
         -march=native
         -Wall
@@ -137,6 +142,14 @@ set(HEADER_FILES
     include/ffcl/datastruct/bounds/Box.hpp
     include/ffcl/datastruct/bounds/Ball.hpp
 
+    include/ffcl/range_image.hpp
+    include/ffcl/range_segmentation.hpp
+    include/ffcl/datastruct/range_image/RangeImage.hpp
+    include/ffcl/datastruct/range_image/SensorGeometry.hpp
+    include/ffcl/datastruct/range_image/PixelStencil.hpp
+    include/ffcl/datastruct/range_image/PixelNeighbourhood.hpp
+    include/ffcl/range_segmentation/RangeSegmentation.hpp
+
     include/ffcl/datastruct/matrix/PairwiseDistanceMatrix.hpp
     include/ffcl/datastruct/matrix/PairwiseDistanceMatrixDynamic.hpp
     include/ffcl/datastruct/UnionFind.hpp
@@ -228,6 +241,10 @@ if(MODE STREQUAL "gtest")
     test/src/datastruct/grid/SparseGridTest.cpp
     test/src/datastruct/grid/CellStencilTest.cpp
     test/src/datastruct/grid/CellAdjacencyTest.cpp
+    test/src/datastruct/range_image/RangeImageTest.cpp
+    test/src/datastruct/range_image/SensorGeometryTest.cpp
+    test/src/datastruct/range_image/PixelStencilTest.cpp
+    test/src/datastruct/range_image/PixelNeighbourhoodTest.cpp
 
     test/src/datastruct/tree/kdtree/KDTreeTest.cpp
     test/src/datastruct/tree/kdtree/KDTreeAlgorithmsTest.cpp
@@ -250,6 +267,7 @@ if(MODE STREQUAL "gtest")
     test/src/hdbscan/HDBSCANTest.cpp
     test/src/kmeans/KMeansTest.cpp
     test/src/kmedoids/KMedoidsTest.cpp
+    test/src/range_segmentation/RangeSegmentationTest.cpp
 )
 
     foreach(test_source ${FFCL_TEST_SOURCES})
@@ -271,7 +289,7 @@ if(MODE STREQUAL "gtest")
     )
     set_tests_properties(
         UnionFindTest ConcurrentUnionFindTest BoxTest PairwiseDistanceMatrixTest BoundsDistanceTest SparseGridTest
-        CellStencilTest CellAdjacencyTest
+        CellStencilTest CellAdjacencyTest RangeImageTest SensorGeometryTest PixelStencilTest PixelNeighbourhoodTest
         PROPERTIES LABELS "datastruct"
     )
     set_tests_properties(
@@ -288,7 +306,7 @@ if(MODE STREQUAL "gtest")
         PROPERTIES LABELS "search"
     )
     set_tests_properties(
-        DBSCANTest HDBSCANTest KMeansTest KMedoidsTest
+        DBSCANTest HDBSCANTest KMeansTest KMedoidsTest RangeSegmentationTest
         PROPERTIES LABELS "clustering"
     )
 endif()

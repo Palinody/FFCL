@@ -6,20 +6,17 @@
 // columns, and it is passed as a `std::mdspan` over the caller's buffer. Either dimension can be fixed at
 // compile time through the mdspan's extents:
 //
-//     SamplesView<const float>                     both dimensions known at run time
-//     SamplesView<const float, dynamic_extent, 3>  the feature count is a compile-time 3
-//     SamplesView<const float, 10000, 3>           both are compile-time constants
+//     SamplesView<const float>                    both dimensions known at run time
+//     SamplesView<const float, dynamic_extent, 3> the feature count is a compile-time 3
+//     SamplesView<const float, 10000, 3>          both are compile-time constants
 //
 // A compile-time feature count reaches every distance computation: a row of such a view is a
-// `std::span<const float, 3>`, and the kernels unroll on the span's static extent. With a run-time count
-// the library dispatches once per call (`dispatch_n_features`) instead of once per distance.
+// `std::span<const float, 3>`, and the kernels unroll on the span's static extent. With a run-time count the
+// library falls back to choosing the kernel per call (or per leaf, where it can hoist the choice).
 //
 // Index arrays (the permutation a tree reorders, the samples of a cell) are `std::span`s of an unsigned
 // integral type, a single sample's features are a `std::span` of its feature type, and everything is
 // checked at compile time by the concepts below, so an unsupported type or shape fails at the call site.
-//
-// `std::submdspan` only exists in C++26, so a row is taken as a `std::span` rather than as a rank-1
-// submdspan.
 
 #include "ffcl/common/Constraints.hpp"
 
@@ -38,7 +35,7 @@ namespace ffcl {
 inline constexpr std::size_t dynamic_extent = std::dynamic_extent;
 
 // ---------------------------------------------------------------------------------------------------------------
-// Concepts
+// Views
 // ---------------------------------------------------------------------------------------------------------------
 
 namespace detail {
@@ -57,9 +54,10 @@ struct is_span<std::span<T, Extent>> : std::true_type {};
 
 }  // namespace detail
 
-// A dataset: a rank-2 `std::mdspan` with rows contiguous in memory (`std::layout_right`) over plain memory
-// (`std::default_accessor`), whose element type is a feature value and whose feature extent, when static,
-// is at least one. The row layout is what lets a sample be handed to the distance kernels as one span.
+// A dataset: a rank-2 `std::mdspan` with rows contiguous in memory (`std::layout_right`) over plain
+// memory (`std::default_accessor`), whose element type is a feature value and whose feature extent, when
+// static, is at least one. The row layout is what lets a sample be handed to the distance kernels as one
+// `std::span`.
 template <typename M>
 concept samples_view =
     detail::is_mdspan<std::remove_cvref_t<M>>::value && (std::remove_cvref_t<M>::rank() == 2) &&
@@ -75,13 +73,12 @@ concept tree_samples_view = samples_view<M> && tree_feature_value<typename std::
 
 // A dataset of floating point features, what the clustering algorithms take.
 template <typename M>
-concept floating_samples_view =
-    samples_view<M> && floating_feature_value<typename std::remove_cvref_t<M>::element_type>;
+concept floating_samples_view = samples_view<M> && floating_feature_value<typename std::remove_cvref_t<M>::element_type>;
 
 // An index array: a `std::span` of sample indices.
 template <typename S>
-concept indices_span =
-    detail::is_span<std::remove_cvref_t<S>>::value && sample_index<typename std::remove_cvref_t<S>::element_type>;
+concept indices_span = detail::is_span<std::remove_cvref_t<S>>::value &&
+                       sample_index<typename std::remove_cvref_t<S>::element_type>;
 
 // An index array the callee reorders in place (a tree build, a sort).
 template <typename S>
@@ -93,13 +90,10 @@ concept size_indices_span = indices_span<S> && size_index<typename std::remove_c
 
 // One sample's features: a `std::span` of feature values.
 template <typename S>
-concept features_span =
-    detail::is_span<std::remove_cvref_t<S>>::value && feature_value<typename std::remove_cvref_t<S>::element_type>;
+concept features_span = detail::is_span<std::remove_cvref_t<S>>::value &&
+                        feature_value<typename std::remove_cvref_t<S>::element_type>;
 
-// ---------------------------------------------------------------------------------------------------------------
-// The view types, spelled out
-// ---------------------------------------------------------------------------------------------------------------
-
+// The view types, spelled out.
 template <feature_value T, std::size_t NSamples = dynamic_extent, std::size_t NFeatures = dynamic_extent>
 using SamplesView = std::mdspan<T, std::extents<std::size_t, NSamples, NFeatures>, std::layout_right>;
 
@@ -152,9 +146,9 @@ constexpr auto row(const M& samples, std::size_t sample_index) -> row_span_t<M> 
 // guarantees, with the feature count a constant when it is static.
 //
 // The library reads elements through this rather than through `mdspan::operator[]`: with mixed extents (a
-// run-time sample count and a compile-time feature count) GCC 16 does not inline libstdc++'s index
-// computation behind `operator[]` in the hot loops of the tree build, which made that configuration's tree
-// build 20 to 60% slower than with run-time extents.
+// run-time sample count and a compile-time feature count) GCC 16 does not inline libstdc++'s index computation
+// behind `operator[]` in the hot loops of the tree build (`std::__mdspan::__linear_index_right` stays an
+// out-of-line call), which made that configuration's tree build 20 to 60% slower than with run-time extents.
 template <samples_view M>
 constexpr auto element(const M& samples, std::size_t sample_index, std::size_t feature_index)
     -> typename std::remove_cvref_t<M>::reference {
@@ -189,8 +183,7 @@ constexpr auto with_static_n_features(const M& samples) {
 template <typename T, std::size_t NFeatures>
 using features_array_t = std::conditional_t<NFeatures == dynamic_extent, std::vector<T>, std::array<T, NFeatures>>;
 
-// A value-initialised `features_array_t` for `n_features` features (`n_features` is ignored for a static
-// count).
+// A value-initialised `features_array_t` for `n_features` features (`n_features` is ignored for a static count).
 template <typename T, std::size_t NFeatures>
 constexpr auto make_features_array(std::size_t n_features) -> features_array_t<T, NFeatures> {
     if constexpr (NFeatures == dynamic_extent) {
@@ -232,22 +225,13 @@ constexpr auto make_samples_view(Range&& values) {
     return SamplesView<T, NSamples, NFeatures>(std::ranges::data(values));
 }
 
-// An index span over a contiguous buffer of sample indices, both counts known at run time.
-template <std::ranges::contiguous_range Range>
-    requires sample_index<std::remove_reference_t<std::ranges::range_reference_t<Range>>>
-constexpr auto make_indices_span(Range&& indices) {
-    using T = std::remove_reference_t<std::ranges::range_reference_t<Range>>;
-
-    return IndicesSpan<T>(std::ranges::data(indices), std::ranges::size(indices));
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // Run-time feature count to compile-time feature count
 // ---------------------------------------------------------------------------------------------------------------
 
-// Calls `function.template operator()<N>()` with `N` the compile-time feature count to use: the view's own
-// static extent when it has one, otherwise the run-time count when it is one of the unrolled kernels (2, 3,
-// 4, 1, in the order the searches hit them), otherwise `dynamic_extent`.
+// Calls `function.template operator()<N>()` with `N` the compile-time feature count to use: the view's
+// own static extent when it has one, otherwise the run-time count when it is one of the unrolled kernels
+// (2, 3, 4, 1, in the order the searches hit them), otherwise `dynamic_extent`.
 //
 // This is the one place a run-time feature count is turned into a compile-time one. The hot loops (a leaf
 // scan, a base case of the dual-tree traversal, a grid's distance loops) call it once and then run with a

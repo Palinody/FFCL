@@ -1,80 +1,76 @@
 #pragma once
 
-#include "ffcl/common/Constraints.hpp"
-#include "ffcl/common/Utils.hpp"
+#include "ffcl/common/Views.hpp"
 
-#include <algorithm>
-#include <memory>
+#include <cstddef>
+#include "ffcl/common/Mdspan.hpp"
 #include <tuple>
 #include <vector>
 
 #if defined(_OPENMP) && THREADS_ENABLED == true
 #include <omp.h>
-#elif !defined(_OPENMP) && THREADS_ENABLED == true
-#include <thread>
 #endif
 
 namespace ffcl::common::math::linear_algebra {
 
-template <samples_iterator SamplesIterator>
-auto transpose_sequential(const SamplesIterator& samples_range_first,
-                          const SamplesIterator& samples_range_last,
-                          std::size_t            n_features) {
-    using DataType = typename std::iterator_traits<SamplesIterator>::value_type;
+// The transpose of a samples view without copying anything: the same buffer seen column-major
+// (`std::layout_left`), with the two extents (and their static values) swapped. Element (feature, sample) of the
+// result is element (sample, feature) of the input.
+template <samples_view Samples>
+constexpr auto transposed_view(const Samples& samples) {
+    using Extents = std::extents<std::size_t, static_n_features_v<Samples>, static_n_samples_v<Samples>>;
+    using View    = std::mdspan<typename Samples::element_type, Extents, std::layout_left>;
 
-    const std::size_t n_samples = get_n_samples(samples_range_first, samples_range_last, n_features);
-
-    std::vector<DataType> transposed(n_samples * n_features);
-
-    for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
-        for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
-            transposed[feature_index * n_samples + sample_index] =
-                samples_range_first[sample_index * n_features + feature_index];
-        }
-    }
-    // transposed data, number of samples (transposed), number of features (transposed)
-    return std::make_tuple(transposed, n_features, n_samples);
+    return View(samples.data_handle(), Extents(n_features(samples), n_samples(samples)));
 }
 
-template <samples_iterator SamplesIterator>
-auto transpose_parallel_openmp(const SamplesIterator& samples_range_first,
-                               const SamplesIterator& samples_range_last,
-                               std::size_t            n_features) {
-    using DataType = typename std::iterator_traits<SamplesIterator>::value_type;
+// The transpose copied into a new row-major buffer: (values, number of rows, number of columns).
+template <samples_view Samples>
+auto transpose_sequential(const Samples& samples) {
+    const auto n_rows    = n_samples(samples);
+    const auto n_columns = n_features(samples);
 
-    const std::size_t n_samples = get_n_samples(samples_range_first, samples_range_last, n_features);
+    auto transposed = std::vector<feature_type_t<Samples>>(n_rows * n_columns);
 
-    std::vector<DataType> transposed(n_samples * n_features);
-    std::size_t           output_n_samples  = n_features;
-    std::size_t           output_n_features = n_samples;
+    for (std::size_t sample_index = 0; sample_index < n_rows; ++sample_index) {
+        for (std::size_t feature_index = 0; feature_index < n_columns; ++feature_index) {
+            transposed[feature_index * n_rows + sample_index] = element(samples, sample_index, feature_index);
+        }
+    }
+    return std::make_tuple(std::move(transposed), n_columns, n_rows);
+}
 
-    static constexpr std::size_t block_size = 64;
+// The same, by 64 x 64 blocks spread over the threads.
+template <samples_view Samples>
+auto transpose_parallel_openmp(const Samples& samples) {
+    const auto n_rows    = n_samples(samples);
+    const auto n_columns = n_features(samples);
+
+    auto transposed = std::vector<feature_type_t<Samples>>(n_rows * n_columns);
+
+    static constexpr std::size_t kBlockSize = 64;
 
 #if defined(_OPENMP) && THREADS_ENABLED == true
 #pragma omp parallel for collapse(2)
 #endif
-    for (std::size_t sample_index = 0; sample_index < n_samples; sample_index += block_size) {
-        for (std::size_t feature_index = 0; feature_index < n_features; feature_index += block_size) {
-            // transpose the block
-            for (std::size_t i = sample_index; i < sample_index + block_size && i < n_samples; ++i) {
-                for (std::size_t j = feature_index; j < feature_index + block_size && j < n_features; ++j) {
-                    transposed[j * n_samples + i] = samples_range_first[i * n_features + j];
+    for (std::size_t sample_index = 0; sample_index < n_rows; sample_index += kBlockSize) {
+        for (std::size_t feature_index = 0; feature_index < n_columns; feature_index += kBlockSize) {
+            for (std::size_t i = sample_index; i < sample_index + kBlockSize && i < n_rows; ++i) {
+                for (std::size_t j = feature_index; j < feature_index + kBlockSize && j < n_columns; ++j) {
+                    transposed[j * n_rows + i] = element(samples, i, j);
                 }
             }
         }
     }
-    // transposed data, number of samples (transposed), number of features (transposed)
-    return std::make_tuple(transposed, output_n_samples, output_n_features);
+    return std::make_tuple(std::move(transposed), n_columns, n_rows);
 }
 
-template <samples_iterator SamplesIterator>
-auto transpose(const SamplesIterator& samples_range_first,
-               const SamplesIterator& samples_range_last,
-               std::size_t            n_features) {
+template <samples_view Samples>
+auto transpose(const Samples& samples) {
 #if defined(_OPENMP) && THREADS_ENABLED == true
-    return transpose_parallel_openmp(samples_range_first, samples_range_last, n_features);
+    return transpose_parallel_openmp(samples);
 #else
-    return transpose_sequential(samples_range_first, samples_range_last, n_features);
+    return transpose_sequential(samples);
 #endif
 }
 

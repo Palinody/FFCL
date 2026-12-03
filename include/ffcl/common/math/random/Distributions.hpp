@@ -6,8 +6,6 @@
 #include <thread>
 #endif
 
-#include "ffcl/common/Constraints.hpp"
-
 #include <memory>
 #include <random>
 
@@ -40,7 +38,7 @@ static inline std::mt19937& thread_local_mersenne_engine(std::size_t seed) {
  *
  * @tparam DataType The type of numbers to generate.
  */
-template <feature_value DataType>
+template <typename DataType>
 class uniform_distribution {
   public:
     uniform_distribution(DataType lower_bound, DataType upper_bound)
@@ -71,7 +69,7 @@ class uniform_distribution {
  * sd: variance of the distr.
  * @tparam DataType
  */
-template <feature_value DataType>
+template <typename DataType>
 class normal_distribution {
   public:
     normal_distribution(DataType mean, DataType sd)
