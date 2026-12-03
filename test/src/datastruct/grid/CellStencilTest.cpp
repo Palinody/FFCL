@@ -68,7 +68,7 @@ TEST(CellStencilTest, HoldsEveryReachableOffsetClosestFirst) {
         const auto n_samples = data.size() / n_features;
 
         auto grid = GridType{};
-        ASSERT_TRUE(grid.build(data.begin(), n_samples, n_features, /*radius=*/0.8F));
+        ASSERT_TRUE(grid.build(ffcl::SamplesView<float>(data.data(), n_samples, n_features), /*radius=*/0.8F));
 
         const auto stencil = make_stencil(grid);
 
@@ -139,7 +139,7 @@ TEST(CellStencilTest, RowOffsetsKeepTheRowItself) {
         const auto n_samples = data.size() / n_features;
 
         auto grid = GridType{};
-        ASSERT_TRUE(grid.build(data.begin(), n_samples, n_features, /*radius=*/0.8F));
+        ASSERT_TRUE(grid.build(ffcl::SamplesView<float>(data.data(), n_samples, n_features), /*radius=*/0.8F));
 
         const auto stencil = make_stencil(grid);
 
@@ -175,7 +175,7 @@ TEST(CellStencilTest, RowOffsetsAreTheCellOffsetsWithoutTheLastAxis) {
     const auto n_samples  = data.size() / n_features;
 
     auto grid = GridType{};
-    ASSERT_TRUE(grid.build(data.begin(), n_samples, n_features, /*radius=*/0.8F));
+    ASSERT_TRUE(grid.build(ffcl::SamplesView<float>(data.data(), n_samples, n_features), /*radius=*/0.8F));
 
     const auto stencil = make_stencil(grid);
 
@@ -206,7 +206,7 @@ TEST(CellStencilTest, ReachableMatchesTheGapLimit) {
     const auto n_samples = data.size() / 3;
 
     auto grid = GridType{};
-    ASSERT_TRUE(grid.build(data.begin(), n_samples, 3, /*radius=*/0.8F));
+    ASSERT_TRUE(grid.build(ffcl::SamplesView<float>(data.data(), n_samples, 3), /*radius=*/0.8F));
 
     const auto stencil = make_stencil(grid);
 

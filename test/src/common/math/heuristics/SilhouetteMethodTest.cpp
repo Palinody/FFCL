@@ -1,6 +1,10 @@
 #include <gtest/gtest.h>
 
+#include "ffcl/common/Views.hpp"
 #include "ffcl/common/math/heuristics/SilhouetteMethod.hpp"
+
+#include <span>
+#include <vector>
 
 namespace {
 
@@ -17,15 +21,12 @@ const std::vector<dType> kWellSeparated = {
 const std::vector<std::size_t> kWellSeparatedLabels = {0, 0, 0, 1, 1, 1};
 
 TEST(SilhouetteMethodTest, WellSeparatedClustersScoreNearOne) {
-    const auto scores = ffcl::common::math::heuristics::silhouette(kWellSeparated.begin(),
-                                                                  kWellSeparated.end(),
-                                                                  2,
-                                                                  kWellSeparatedLabels.begin(),
-                                                                  kWellSeparatedLabels.end());
+    const auto scores = ffcl::common::math::heuristics::silhouette(ffcl::make_samples_view(kWellSeparated, 2),
+                                                                  kWellSeparatedLabels);
 
     ASSERT_EQ(scores.size(), kWellSeparatedLabels.size());
 
-    const auto mean = ffcl::common::math::heuristics::get_average_silhouette(scores.begin(), scores.end());
+    const auto mean = ffcl::common::math::heuristics::get_average_silhouette(scores);
 
     EXPECT_GT(mean, 0.9f);
     EXPECT_LE(mean, 1.0f);
@@ -40,22 +41,28 @@ TEST(SilhouetteMethodTest, WellSeparatedClustersScoreNearOne) {
 TEST(SilhouetteMethodTest, InterleavedLabelsScoreLower) {
     const auto interleaved_labels = std::vector<std::size_t>{0, 1, 0, 1, 0, 1};
 
-    const auto well_separated_scores = ffcl::common::math::heuristics::silhouette(kWellSeparated.begin(),
-                                                                                 kWellSeparated.end(),
-                                                                                 2,
-                                                                                 kWellSeparatedLabels.begin(),
-                                                                                 kWellSeparatedLabels.end());
+    const auto well_separated_scores = ffcl::common::math::heuristics::silhouette(
+        ffcl::make_samples_view(kWellSeparated, 2), kWellSeparatedLabels);
 
     const auto interleaved_scores = ffcl::common::math::heuristics::silhouette(
-        kWellSeparated.begin(), kWellSeparated.end(), 2, interleaved_labels.begin(), interleaved_labels.end());
+        ffcl::make_samples_view(kWellSeparated, 2), interleaved_labels);
 
     const auto well_separated_mean =
-        ffcl::common::math::heuristics::get_average_silhouette(well_separated_scores.begin(),
-                                                               well_separated_scores.end());
+        ffcl::common::math::heuristics::get_average_silhouette(well_separated_scores);
     const auto interleaved_mean =
-        ffcl::common::math::heuristics::get_average_silhouette(interleaved_scores.begin(), interleaved_scores.end());
+        ffcl::common::math::heuristics::get_average_silhouette(interleaved_scores);
 
     EXPECT_LT(interleaved_mean, well_separated_mean);
+}
+
+// The scores do not depend on the extents of the samples view, and the labels can be any integral range.
+TEST(SilhouetteMethodTest, SameScoresForEveryExtentAndLabelRange) {
+    const auto dynamic_scores = ffcl::common::math::heuristics::silhouette(ffcl::make_samples_view(kWellSeparated, 2),
+                                                                          kWellSeparatedLabels);
+    const auto static_scores = ffcl::common::math::heuristics::silhouette(
+        ffcl::make_samples_view<6, 2>(kWellSeparated), std::span<const std::size_t>(kWellSeparatedLabels));
+
+    EXPECT_EQ(dynamic_scores, static_scores);
 }
 
 }  // namespace

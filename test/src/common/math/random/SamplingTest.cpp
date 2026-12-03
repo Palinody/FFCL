@@ -11,7 +11,7 @@ namespace sampling = ffcl::common::math::random;
 TEST(SamplingTest, SelectNElementsReturnsRequestedCount) {
     auto indices = std::vector<std::size_t>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
 
-    const auto selection = sampling::select_n_elements(indices.begin(), indices.end(), std::size_t{4});
+    const auto selection = sampling::select_n_elements(indices, std::size_t{4});
 
     EXPECT_EQ(selection.size(), 4u);
 }
@@ -19,7 +19,7 @@ TEST(SamplingTest, SelectNElementsReturnsRequestedCount) {
 TEST(SamplingTest, SelectNElementsReturnsDistinctIndices) {
     auto indices = std::vector<std::size_t>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
 
-    const auto selection = sampling::select_n_elements(indices.begin(), indices.end(), std::size_t{5});
+    const auto selection = sampling::select_n_elements(indices, std::size_t{5});
 
     const auto distinct = std::unordered_set<std::size_t>(selection.begin(), selection.end());
 
@@ -29,7 +29,7 @@ TEST(SamplingTest, SelectNElementsReturnsDistinctIndices) {
 TEST(SamplingTest, SelectNElementsOnlyReturnsValuesFromTheRange) {
     auto indices = std::vector<std::size_t>{10, 11, 12, 13, 14};
 
-    const auto selection = sampling::select_n_elements(indices.begin(), indices.end(), std::size_t{3});
+    const auto selection = sampling::select_n_elements(indices, std::size_t{3});
 
     for (const auto& value : selection) {
         EXPECT_GE(value, 10u);

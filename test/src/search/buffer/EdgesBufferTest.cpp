@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include "ffcl/common/math/Infinity.hpp"
 #include "ffcl/datastruct/graph/spanning_tree/MinimumSpanningTree.hpp"
 #include "ffcl/search/buffer/EdgesBuffer.hpp"
 #include "ffcl/search/buffer/WithUnionFind.hpp"

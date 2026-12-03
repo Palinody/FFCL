@@ -8,13 +8,16 @@
 
 #include "base_fixtures/ClusteringFixtures.hpp"
 
+#include <algorithm>
+#include <span>
+#include <unordered_set>
+
 namespace {
 
 using dType = float;
 
 namespace Fixture = ffcl::fixtures;
 
-using SamplesIterator = std::vector<dType>::iterator;
 
 // The fixture is two squares: (0,0) (1,0) (0,1) (.5,.5) and the same shape at (9,9).
 //
@@ -31,8 +34,7 @@ TEST(SearchTest, UniTreeKnnFindsTheNearestNeighbour) {
 
     constexpr std::size_t kQueryIndex = 0;
 
-    auto buffer = searcher(ffcl::search::buffer::Unsorted<SamplesIterator>(
-        searcher.features_range_first(kQueryIndex), searcher.features_range_last(kQueryIndex), std::size_t{2}));
+    auto buffer = searcher(ffcl::search::buffer::Unsorted(searcher.features(kQueryIndex), std::size_t{2}));
 
     // the buffer holds the query itself (distance 0) and the nearest neighbour, which is the centre
     // of the square at distance sqrt(0.5) rather than a corner at distance 1
@@ -55,13 +57,8 @@ TEST(SearchTest, RadiusSearchOnlyReturnsSamplesInsideTheBall) {
     constexpr std::size_t kQueryIndex = 0;
     constexpr auto        kRadius     = dType{1.5f};
 
-    auto ball_view = ffcl::datastruct::bounds::BallView(searcher.features_range_first(kQueryIndex),
-                                                        searcher.features_range_last(kQueryIndex),
-                                                        kRadius);
-
-    using BallViewType = ffcl::datastruct::bounds::BallView<SamplesIterator>;
-
-    auto buffer = searcher(ffcl::search::buffer::Unsorted<SamplesIterator, BallViewType>(std::move(ball_view)));
+    auto buffer = searcher(
+        ffcl::search::buffer::Unsorted(ffcl::datastruct::bounds::Ball(searcher.features(kQueryIndex), kRadius)));
 
     // (0,0) itself, (1,0), (0,1) and (.5,.5): everything of the first square, nothing of the second
     EXPECT_EQ(buffer.size(), 4u);
@@ -89,11 +86,8 @@ TEST(SearchTest, WithMemoryBufferSkipsVisitedSamples) {
     // visit the query itself and its two nearest neighbours
     const auto visited = std::unordered_set<std::size_t>{0, 1, 2};
 
-    auto buffer = searcher(ffcl::search::buffer::WithMemory<SamplesIterator>(
-        searcher.features_range_first(kQueryIndex),
-        searcher.features_range_last(kQueryIndex),
-        visited,
-        std::size_t{1}));
+    auto buffer = searcher(ffcl::search::buffer::WithMemory(
+        ffcl::datastruct::bounds::UnboundedBall(searcher.features(kQueryIndex)), visited, std::size_t{1}));
 
     ASSERT_EQ(buffer.size(), 1u);
     EXPECT_EQ(visited.count(buffer.closest_index()), 0u) << "a visited sample was returned";
@@ -121,9 +115,8 @@ TEST(SearchTest, WithUnionFindBufferSkipsSameComponentSamples) {
 
     constexpr std::size_t kQueryIndex = 0;
 
-    auto buffer = searcher(ffcl::search::buffer::WithUnionFind<SamplesIterator>(
-        searcher.features_range_first(kQueryIndex),
-        searcher.features_range_last(kQueryIndex),
+    auto buffer = searcher(ffcl::search::buffer::WithUnionFind(
+        searcher.features(kQueryIndex),
         union_find,
         union_find.find(kQueryIndex),
         std::size_t{1}));
@@ -143,16 +136,11 @@ TEST(SearchTest, BruteForceShortestEdgeIsExact) {
     auto query_indices     = Fixture::make_indices(4);
     auto reference_indices = std::vector<std::size_t>{4, 5, 6, 7};
 
-    const auto brute_force = ffcl::search::algorithms::simple_dual_set_shortest_edge(query_indices.begin(),
-                                                                                     query_indices.end(),
-                                                                                     data.begin(),
-                                                                                     data.end(),
-                                                                                     n_features,
-                                                                                     reference_indices.begin(),
-                                                                                     reference_indices.end(),
-                                                                                     data.begin(),
-                                                                                     data.end(),
-                                                                                     n_features);
+    const auto brute_force = ffcl::search::algorithms::simple_dual_set_shortest_edge(
+        std::span<const std::size_t>(query_indices),
+        ffcl::make_samples_view(data, n_features),
+        std::span<const std::size_t>(reference_indices),
+        ffcl::make_samples_view(data, n_features));
 
     // the closest cross-square pair is (.5,.5) -> (9,9) at sqrt(144.5)
     EXPECT_NEAR(std::get<2>(brute_force), 12.020815280171307, 1e-4);
@@ -162,7 +150,6 @@ TEST(SearchTest, BruteForceShortestEdgeIsExact) {
 // dimension has to follow the feature type and not assume a Euclidean one.
 TEST(SearchTest, IntegerFeaturesAreRankedByTheSquaredManhattanDistance) {
     using IntegerType      = std::int32_t;
-    using IntegerIterator  = std::vector<IntegerType>::iterator;
 
     // one feature, so the Manhattan and the Euclidean distance coincide and the expected index is
     // unambiguous
@@ -173,8 +160,7 @@ TEST(SearchTest, IntegerFeaturesAreRankedByTheSquaredManhattanDistance) {
 
     auto searcher = ffcl::search::Searcher<decltype(tree)>(std::move(tree));
 
-    auto buffer = searcher(ffcl::search::buffer::Unsorted<IntegerIterator>(
-        searcher.features_range_first(0), searcher.features_range_last(0), std::size_t{3}));
+    auto buffer = searcher(ffcl::search::buffer::Unsorted(searcher.features(0), std::size_t{3}));
 
     // the query is sample 0 (value 0): itself, then 3 and 4
     ASSERT_EQ(buffer.size(), 3u);
@@ -186,6 +172,42 @@ TEST(SearchTest, IntegerFeaturesAreRankedByTheSquaredManhattanDistance) {
     EXPECT_EQ(distances[0], 0);
     EXPECT_EQ(distances[1], 3);
     EXPECT_EQ(distances[2], 4);
+}
+
+// The same searches through a view whose feature count is a compile-time constant give the same answers.
+TEST(SearchTest, StaticFeatureExtentGivesTheSameNeighbours) {
+    auto dynamic_data = Fixture::uniform_samples(500, 3);
+    auto static_data  = dynamic_data;
+
+    auto indices_dynamic = Fixture::make_indices(500);
+    auto indices_static  = Fixture::make_indices(500);
+
+    auto dynamic_searcher = ffcl::search::Searcher(Fixture::make_kdtree(dynamic_data, indices_dynamic, 3, 16));
+    auto static_searcher  = ffcl::search::Searcher(Fixture::make_kdtree<3>(static_data, indices_static, 3, 16));
+
+    static_assert(std::same_as<decltype(static_searcher.features(0)), std::span<const float, 3>>);
+
+    for (std::size_t query = 0; query < 500; query += 7) {
+        auto dynamic_buffer = dynamic_searcher(ffcl::search::buffer::Unsorted(dynamic_searcher.features(query), std::size_t{6}));
+        auto static_buffer  = static_searcher(ffcl::search::buffer::Unsorted(static_searcher.features(query), std::size_t{6}));
+
+        auto dynamic_distances = dynamic_buffer.distances();
+        auto static_distances  = static_buffer.distances();
+        std::ranges::sort(dynamic_distances);
+        std::ranges::sort(static_distances);
+        ASSERT_EQ(dynamic_distances, static_distances) << "query " << query;
+
+        const auto radius = 0.2F;
+        auto dynamic_ball = dynamic_searcher(
+            ffcl::search::buffer::Unsorted(ffcl::datastruct::bounds::Ball(dynamic_searcher.features(query), radius)));
+        auto static_ball = static_searcher(
+            ffcl::search::buffer::Unsorted(ffcl::datastruct::bounds::Ball(static_searcher.features(query), radius)));
+        auto dynamic_indices = dynamic_ball.indices();
+        auto static_indices  = static_ball.indices();
+        std::ranges::sort(dynamic_indices);
+        std::ranges::sort(static_indices);
+        ASSERT_EQ(dynamic_indices, static_indices) << "query " << query;
+    }
 }
 
 }  // namespace

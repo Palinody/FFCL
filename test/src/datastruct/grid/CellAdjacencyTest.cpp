@@ -34,7 +34,7 @@ TEST(CellAdjacencyTest, EveryStrategyMatchesTheBruteForceAdjacency) {
         const auto n_samples = data.size() / n_features;
 
         auto grid = GridType{};
-        ASSERT_TRUE(grid.build(data.begin(), n_samples, n_features, /*radius=*/0.8F));
+        ASSERT_TRUE(grid.build(ffcl::SamplesView<float>(data.data(), n_samples, n_features), /*radius=*/0.8F));
 
         const auto stencil  = make_stencil(grid);
         const auto expected = Fixture::brute_force_adjacency(grid);
@@ -67,7 +67,7 @@ TEST(CellAdjacencyTest, AutomaticChoiceFollowsTheGridSize) {
     // a small 2-D grid: the table over every cell
     auto small_data = Fixture::uniform_samples(/*n_samples=*/300, /*n_features=*/2, 0.0F, /*extent=*/20.0F);
     auto small_grid = GridType{};
-    ASSERT_TRUE(small_grid.build(small_data.begin(), 300, 2, /*radius=*/0.8F));
+    ASSERT_TRUE(small_grid.build(ffcl::SamplesView<float>(small_data.data(), 300, 2), /*radius=*/0.8F));
     ASSERT_LE(small_grid.table_cells(), AdjacencyType::kMaxTableCellCount);
     EXPECT_EQ(AdjacencyType::choose(small_grid), AdjacencyType::Strategy::table);
 
@@ -78,7 +78,7 @@ TEST(CellAdjacencyTest, AutomaticChoiceFollowsTheGridSize) {
     // a large 3-D grid: too many cells for the table, few enough rows for the row table
     auto large_data = Fixture::uniform_samples(/*n_samples=*/2000, /*n_features=*/3, 0.0F, /*extent=*/60.0F);
     auto large_grid = GridType{};
-    ASSERT_TRUE(large_grid.build(large_data.begin(), 2000, 3, /*radius=*/0.5F));
+    ASSERT_TRUE(large_grid.build(ffcl::SamplesView<float>(large_data.data(), 2000, 3), /*radius=*/0.5F));
     ASSERT_GT(large_grid.table_cells(), AdjacencyType::kMaxTableCellCount);
     ASSERT_LE(large_grid.n_rows(), AdjacencyType::kMaxTableRowCount);
     EXPECT_EQ(AdjacencyType::choose(large_grid), AdjacencyType::Strategy::rows);
@@ -101,7 +101,7 @@ TEST(CellAdjacencyTest, CursorWalkStopsAtTheEndOfARow) {
     }
 
     auto grid = GridType{};
-    ASSERT_TRUE(grid.build(data.begin(), 80, n_features, /*radius=*/0.5F));
+    ASSERT_TRUE(grid.build(ffcl::SamplesView<float>(data.data(), 80, n_features), /*radius=*/0.5F));
 
     const auto stencil  = make_stencil(grid);
     const auto expected = Fixture::brute_force_adjacency(grid);
@@ -121,7 +121,7 @@ TEST(CellAdjacencyTest, ParallelBuildMatchesTheSequentialOne) {
     const auto n_samples  = data.size() / n_features;
 
     auto grid = GridType{};
-    ASSERT_TRUE(grid.build(data.begin(), n_samples, n_features, /*radius=*/1.0F));
+    ASSERT_TRUE(grid.build(ffcl::SamplesView<float>(data.data(), n_samples, n_features), /*radius=*/1.0F));
 
     const auto stencil  = make_stencil(grid);
     const auto expected = Fixture::brute_force_adjacency(grid);
@@ -164,7 +164,7 @@ TEST(CellAdjacencyTest, NeighbourListsAreSymmetric) {
     const auto n_samples = data.size() / 2;
 
     auto grid = GridType{};
-    ASSERT_TRUE(grid.build(data.begin(), n_samples, 2, /*radius=*/0.8F));
+    ASSERT_TRUE(grid.build(ffcl::SamplesView<float>(data.data(), n_samples, 2), /*radius=*/0.8F));
 
     auto adjacency = AdjacencyType{};
     adjacency.build(grid, make_stencil(grid));

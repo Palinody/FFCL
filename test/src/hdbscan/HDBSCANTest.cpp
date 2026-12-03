@@ -85,4 +85,33 @@ TEST(HDBSCANTest, ProducesOneLabelPerSampleDeterministically) {
     EXPECT_EQ(labels_a, labels_b);
 }
 
+// The same data through a compile-time feature count gives the same partition (labels are compared as
+// partitions: the fixture's tree is built with a randomised axis choice).
+TEST(HDBSCANTest, StaticFeatureExtentGivesTheSamePartition) {
+    const auto n_features = std::size_t{2};
+
+    const auto run = [&]<std::size_t NFeatures>() {
+        auto& data    = Fixture::two_blobs_with_outliers();
+        auto  indices = Fixture::make_indices(data.size() / n_features);
+        auto  indexer = Fixture::make_kdtree<NFeatures>(data, indices, n_features);
+
+        static_assert(decltype(indexer)::kNFeatures == NFeatures);
+
+        using HDBSCANType = ffcl::HDBSCAN<decltype(indexer)>;
+
+        auto hdbscan = HDBSCANType();
+        hdbscan.set_options(typename HDBSCANType::Options()
+                                .k_nearest_neighbors(2)
+                                .min_cluster_size(3)
+                                .allow_single_cluster(true));
+
+        return hdbscan.predict(std::move(indexer));
+    };
+    const auto dynamic_labels = run.template operator()<ffcl::dynamic_extent>();
+    const auto static_labels  = run.template operator()<2>();
+
+    ASSERT_EQ(dynamic_labels.size(), 10u);
+    EXPECT_TRUE(Fixture::same_partition(dynamic_labels, static_labels));
+}
+
 }  // namespace

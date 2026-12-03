@@ -3,6 +3,7 @@
 // Shared helpers for the sparse grid tests: a deterministic sample generator, the integer coordinates
 // of an occupied cell, and the brute-force adjacency every neighbour strategy has to reproduce.
 
+#include "ffcl/common/Views.hpp"
 #include "ffcl/datastruct/grid/CellAdjacency.hpp"
 #include "ffcl/datastruct/grid/CellStencil.hpp"
 #include "ffcl/datastruct/grid/SparseGrid.hpp"
@@ -17,7 +18,7 @@
 
 namespace ffcl::fixtures::grid {
 
-using GridType    = datastruct::grid::SparseGrid<std::vector<float>::iterator, float>;
+using GridType    = datastruct::grid::SparseGrid<SamplesView<float>>;
 using StencilType = datastruct::grid::CellStencil;
 using AdjacencyType = datastruct::grid::CellAdjacency<GridType>;
 

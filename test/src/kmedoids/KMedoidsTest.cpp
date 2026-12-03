@@ -4,6 +4,10 @@
 
 #include "base_fixtures/ClusteringFixtures.hpp"
 
+#include "ffcl/common/Views.hpp"
+
+#include <tuple>
+#include <type_traits>
 #include <vector>
 
 #if defined(_OPENMP) && THREADS_ENABLED == true
@@ -24,7 +28,7 @@ TEST(KMedoidsTest, SelectsOneMedoidPerSquare) {
 
     auto kmedoids = ffcl::KMedoids<dType>(2);
 
-    const auto medoid_indices = kmedoids.fit(data.begin(), data.end(), n_features);
+    const auto medoid_indices = kmedoids.fit(ffcl::make_samples_view(data, n_features));
 
     ASSERT_EQ(medoid_indices.size(), 2u);
 
@@ -40,9 +44,9 @@ TEST(KMedoidsTest, PredictAssignsEachSquareToOneCluster) {
     const auto n_features = std::size_t{2};
 
     auto kmedoids = ffcl::KMedoids<dType>(2);
-    kmedoids.fit(data.begin(), data.end(), n_features);
+    kmedoids.fit(ffcl::make_samples_view(data, n_features));
 
-    const auto predictions = kmedoids.predict(data.begin(), data.end(), n_features);
+    const auto predictions = kmedoids.predict(ffcl::make_samples_view(data, n_features));
 
     ASSERT_EQ(predictions.size(), 8u);
     EXPECT_EQ(Fixture::count_clusters(predictions, static_cast<std::size_t>(-1)), 2u);
@@ -67,7 +71,7 @@ void expect_one_medoid_per_square_from_every_start() {
                                                                                     std::vector<std::size_t>{first,
                                                                                                              second});
 
-            const auto indices = kmedoids.template fit<Algorithm>(data.begin(), data.end(), n_features);
+            const auto indices = kmedoids.template fit<Algorithm>(ffcl::make_samples_view(data, n_features));
 
             ASSERT_EQ(indices.size(), 2u);
             EXPECT_NE(indices[0] < 4, indices[1] < 4)
@@ -94,8 +98,8 @@ TEST(KMedoidsTest, DefaultRandomStartSplitsTheSquares) {
 
     for (const auto algorithm : {0, 1}) {
         auto kmedoids = ffcl::KMedoids<dType>(2);
-        const auto indices = algorithm == 0 ? kmedoids.fit<ffcl::FasterPAM>(data.begin(), data.end(), n_features)
-                                            : kmedoids.fit<ffcl::FasterMSC>(data.begin(), data.end(), n_features);
+        const auto indices = algorithm == 0 ? kmedoids.fit<ffcl::FasterPAM>(ffcl::make_samples_view(data, n_features))
+                                            : kmedoids.fit<ffcl::FasterMSC>(ffcl::make_samples_view(data, n_features));
 
         ASSERT_EQ(indices.size(), 2u);
         EXPECT_NE(indices[0] < 4, indices[1] < 4) << "algorithm " << algorithm;
@@ -111,17 +115,15 @@ void expect_same_medoids_for_any_thread_count(const std::vector<dType>& data, st
     for (std::size_t medoid_index = 0; medoid_index < k; ++medoid_index) {
         initial_medoids.push_back(medoid_index);
     }
-    const auto fit_with_threads = [&](int n_threads) {
+    const auto fit_with_threads = [&]([[maybe_unused]] int n_threads) {
         auto kmedoids = ffcl::KMedoids<dType>(k, initial_medoids);
         kmedoids.set_options(typename ffcl::KMedoids<dType>::Options().max_iter(100));
 
 #if defined(_OPENMP) && THREADS_ENABLED == true
         const auto previous_threads = omp_get_max_threads();
         omp_set_num_threads(n_threads);
-#else
-        ffcl::common::ignore_parameters(n_threads);
 #endif
-        const auto medoids = kmedoids.fit<Algorithm>(data.begin(), data.end(), n_features);
+        const auto medoids = kmedoids.fit<Algorithm>(ffcl::make_samples_view(data, n_features));
 #if defined(_OPENMP) && THREADS_ENABLED == true
         omp_set_num_threads(previous_threads);
 #endif
@@ -157,8 +159,9 @@ TEST(KMedoidsTest, FasterMSCTwoMedoidsStartFromTheSilhouetteLoss) {
     // one medoid per square
     const auto medoids = std::vector<std::size_t>{0, 4};
 
-    auto msc = ffcl::FasterMSC<std::vector<dType>::iterator>(
-        std::make_tuple(data.begin(), data.end(), n_features), medoids);
+    const auto samples = ffcl::make_samples_view(data, n_features);
+
+    auto msc = ffcl::FasterMSC<std::remove_cvref_t<decltype(samples)>>(samples, medoids);
 
     // the silhouette loss of this start, computed by hand
     auto expected = 0.0;
@@ -186,8 +189,8 @@ TEST(KMedoidsTest, BothAlgorithmsLeaveAStartWithBothMedoidsInOneSquare) {
     for (const auto algorithm : {0, 1}) {
         auto kmedoids = ffcl::KMedoids<dType>(2, std::vector<std::size_t>{4, 5});
 
-        const auto indices = algorithm == 0 ? kmedoids.fit<ffcl::FasterPAM>(data.begin(), data.end(), n_features)
-                                            : kmedoids.fit<ffcl::FasterMSC>(data.begin(), data.end(), n_features);
+        const auto indices = algorithm == 0 ? kmedoids.fit<ffcl::FasterPAM>(ffcl::make_samples_view(data, n_features))
+                                            : kmedoids.fit<ffcl::FasterMSC>(ffcl::make_samples_view(data, n_features));
 
         ASSERT_EQ(indices.size(), 2u);
         EXPECT_NE(indices[0] < 4, indices[1] < 4)
@@ -202,23 +205,65 @@ TEST(KMedoidsTest, PairwiseDistanceMatrixMatchesDirectDistances) {
     auto&      data       = Fixture::two_blobs();
     const auto n_features = std::size_t{2};
 
-    const auto matrix =
-        ffcl::datastruct::PairwiseDistanceMatrix<decltype(data.begin())>(data.begin(), data.end(), n_features);
+    const auto samples = ffcl::make_samples_view(data, n_features);
+    const auto matrix  = ffcl::datastruct::PairwiseDistanceMatrix(samples);
 
     const auto n_samples = data.size() / n_features;
 
     for (std::size_t i = 0; i < n_samples; ++i) {
         for (std::size_t j = 0; j < i; ++j) {
             const auto expected =
-                ffcl::common::math::heuristics::euclidean_distance(data.begin() + i * n_features,
-                                                                   data.begin() + (i + 1) * n_features,
-                                                                   data.begin() + j * n_features,
-                                                                   data.begin() + (j + 1) * n_features);
+                ffcl::common::math::heuristics::euclidean_distance(ffcl::row(samples, i), ffcl::row(samples, j));
 
             EXPECT_NEAR(matrix(i, j), expected, 1e-5f) << "pair (" << i << ", " << j << ")";
             EXPECT_NEAR(matrix(j, i), expected, 1e-5f) << "pair (" << j << ", " << i << ")";
         }
     }
+}
+
+// A compile-time feature count (and sample count) only changes which distance kernel is selected, not the
+// arithmetic, so a fit from fixed starting medoids picks the same medoids whatever extents the samples view
+// has, with and without the precomputed matrix. Five medoids take the general (more than two) code paths.
+template <template <typename> class Algorithm, bool PrecomputePairwiseDistanceMatrix>
+void expect_identical_medoids_for_every_extent() {
+    constexpr std::size_t kNSamples  = 300;
+    constexpr std::size_t kNFeatures = 3;
+
+    using KMedoidsType = ffcl::KMedoids<dType, PrecomputePairwiseDistanceMatrix>;
+
+    auto data = Fixture::uniform_samples(kNSamples, kNFeatures, -5.0F, 5.0F);
+
+    const auto initial_medoids = std::vector<std::size_t>{0, 1, 2, 3, 4};
+
+    const auto fit = [&](const auto& samples) {
+        auto kmedoids = KMedoidsType(initial_medoids.size(), initial_medoids);
+        kmedoids.set_options(typename KMedoidsType::Options().max_iter(100));
+
+        auto medoids     = kmedoids.template fit<Algorithm>(samples);
+        auto predictions = kmedoids.predict(samples);
+        auto distances   = kmedoids.forward(samples);
+        return std::make_tuple(std::move(medoids), std::move(predictions), std::move(distances));
+    };
+    const auto dynamic_both    = fit(ffcl::make_samples_view(data, kNFeatures));
+    const auto static_features = fit(ffcl::make_samples_view<kNFeatures>(data));
+    const auto static_both     = fit(ffcl::make_samples_view<kNSamples, kNFeatures>(data));
+
+    EXPECT_EQ(std::get<0>(dynamic_both), std::get<0>(static_features));
+    EXPECT_EQ(std::get<0>(dynamic_both), std::get<0>(static_both));
+    EXPECT_EQ(std::get<1>(dynamic_both), std::get<1>(static_features));
+    EXPECT_EQ(std::get<1>(dynamic_both), std::get<1>(static_both));
+    EXPECT_EQ(std::get<2>(dynamic_both), std::get<2>(static_features));
+    EXPECT_EQ(std::get<2>(dynamic_both), std::get<2>(static_both));
+}
+
+TEST(KMedoidsTest, FasterPAMGivesIdenticalMedoidsForEveryExtent) {
+    expect_identical_medoids_for_every_extent<ffcl::FasterPAM, true>();
+    expect_identical_medoids_for_every_extent<ffcl::FasterPAM, false>();
+}
+
+TEST(KMedoidsTest, FasterMSCGivesIdenticalMedoidsForEveryExtent) {
+    expect_identical_medoids_for_every_extent<ffcl::FasterMSC, true>();
+    expect_identical_medoids_for_every_extent<ffcl::FasterMSC, false>();
 }
 
 }  // namespace

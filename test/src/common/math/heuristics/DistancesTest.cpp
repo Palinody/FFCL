@@ -1,6 +1,10 @@
 #include <gtest/gtest.h>
 
+#include "ffcl/common/Views.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
+
+#include <array>
+#include <span>
 
 #include <cmath>
 #include <cstddef>
@@ -14,37 +18,37 @@ const std::vector<float> kRight = {3.0f, 4.0f, 0.0f};
 namespace heuristics = ffcl::common::math::heuristics;
 
 TEST(DistancesTest, SquaredEuclideanDistance) {
-    const auto distance = heuristics::squared_euclidean_distance(kLeft.begin(), kLeft.end(), kRight.begin(), kRight.end());
+    const auto distance = heuristics::squared_euclidean_distance(kLeft, kRight);
 
     EXPECT_NEAR(distance, 25.0f, 1e-5f);
 }
 
 TEST(DistancesTest, EuclideanDistance) {
-    const auto distance = heuristics::euclidean_distance(kLeft.begin(), kLeft.end(), kRight.begin(), kRight.end());
+    const auto distance = heuristics::euclidean_distance(kLeft, kRight);
 
     EXPECT_NEAR(distance, 5.0f, 1e-5f);
 }
 
 TEST(DistancesTest, ManhattanDistance) {
-    const auto distance = heuristics::manhattan_distance(kLeft.begin(), kLeft.end(), kRight.begin(), kRight.end());
+    const auto distance = heuristics::manhattan_distance(kLeft, kRight);
 
     EXPECT_NEAR(distance, 7.0f, 1e-5f);
 }
 
 TEST(DistancesTest, DistanceFromOrigin) {
-    EXPECT_NEAR(heuristics::euclidean_distance_from_origin(kRight.begin(), kRight.end()), 5.0f, 1e-5f);
-    EXPECT_NEAR(heuristics::squared_euclidean_distance_from_origin(kRight.begin(), kRight.end()), 25.0f, 1e-5f);
+    EXPECT_NEAR(heuristics::euclidean_distance_from_origin(kRight), 5.0f, 1e-5f);
+    EXPECT_NEAR(heuristics::squared_euclidean_distance_from_origin(kRight), 25.0f, 1e-5f);
 }
 
 TEST(DistancesTest, DistanceToSelfIsZero) {
-    EXPECT_NEAR(heuristics::euclidean_distance(kLeft.begin(), kLeft.end(), kLeft.begin(), kLeft.end()), 0.0f, 1e-6f);
+    EXPECT_NEAR(heuristics::euclidean_distance(kLeft, kLeft), 0.0f, 1e-6f);
 }
 
 TEST(DistancesTest, DistanceIsSymmetric) {
     const auto forward =
-        heuristics::euclidean_distance(kLeft.begin(), kLeft.end(), kRight.begin(), kRight.end());
+        heuristics::euclidean_distance(kLeft, kRight);
     const auto backward =
-        heuristics::euclidean_distance(kRight.begin(), kRight.end(), kLeft.begin(), kLeft.end());
+        heuristics::euclidean_distance(kRight, kLeft);
 
     EXPECT_NEAR(forward, backward, 1e-6f);
 }
@@ -55,13 +59,27 @@ TEST(DistancesTest, CosineSimilarityOfOrthogonalVectorsIsZero) {
     const auto x = std::vector<float>{1.0f, 0.0f};
     const auto y = std::vector<float>{0.0f, 1.0f};
 
-    EXPECT_NEAR(heuristics::cosine_similarity(x.begin(), x.end(), y.begin(), y.end()), 0.0f, 1e-5f);
+    EXPECT_NEAR(heuristics::cosine_similarity(x, y), 0.0f, 1e-5f);
 }
 
-// The templated unrolled sum and the run-time generic one have to agree for every feature count the
-// library uses, one to seven. Above four the switch falls back to the generic reduction, so the two
-// forms are the same code there; below it the unrolled form is compared against the reduction.
-TEST(DistancesTest, TemplatedUnrolledSumMatchesTheGenericReduction) {
+// The unrolled kernels chosen at compile time (a static extent) and the ones chosen at run time (a dynamic
+// extent) have to agree for every feature count the library uses, one to seven. Above four both use the
+// generic reduction; below it the unrolled form is compared against a plain fma loop.
+template <std::size_t N>
+void expect_static_extent_matches(const std::vector<double>& left, const std::vector<double>& right, double expected) {
+    const auto static_value = heuristics::squared_euclidean_distance(std::span<const double, N>(left.data(), N),
+                                                                     std::span<const double, N>(right.data(), N));
+    if constexpr (N == 4) {
+        // four features fold as two independent pairs, so the order differs from the plain left fold
+        EXPECT_NEAR(static_value, expected, 1e-12);
+    } else if constexpr (N <= 3) {
+        EXPECT_DOUBLE_EQ(static_value, expected);
+    }
+    // whatever the count, the static and the dynamic extent compute the same value bit for bit
+    EXPECT_EQ(static_value, heuristics::squared_euclidean_distance(left, right)) << "n_features " << N;
+}
+
+TEST(DistancesTest, StaticExtentKernelsMatchTheRunTimeOnes) {
     for (std::size_t n_features = 1; n_features <= 7; ++n_features) {
         auto left  = std::vector<double>(n_features);
         auto right = std::vector<double>(n_features);
@@ -69,53 +87,39 @@ TEST(DistancesTest, TemplatedUnrolledSumMatchesTheGenericReduction) {
             left[feature_index]  = 0.5 * static_cast<double>(feature_index) - 1.25;
             right[feature_index] = 1.5 - 0.25 * static_cast<double>(feature_index);
         }
-
         // the reference: a plain loop with the same fma fold
         auto expected = 0.0;
         for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
             const auto difference = left[feature_index] - right[feature_index];
             expected              = std::fma(difference, difference, expected);
         }
-
-        const auto generic = heuristics::squared_euclidean_distance_n<0>(
-            left.begin(), left.end(), right.begin(), right.end());
-        EXPECT_DOUBLE_EQ(generic, expected) << "n_features " << n_features;
-
-        const auto switched = heuristics::squared_euclidean_distance(left.begin(), left.end(), right.begin(), right.end());
-        EXPECT_DOUBLE_EQ(switched, expected) << "n_features " << n_features;
-
-        // the compile-time forms have to give the same value as the run-time one
+        if (n_features != 4 && n_features <= 3) {
+            EXPECT_DOUBLE_EQ(heuristics::squared_euclidean_distance(left, right), expected) << "n_features " << n_features;
+        }
         switch (n_features) {
-            case 1:
-                EXPECT_DOUBLE_EQ(heuristics::squared_euclidean_distance_n<1>(
-                                     left.begin(), left.end(), right.begin(), right.end()),
-                                 expected);
-                break;
-            case 2:
-                EXPECT_DOUBLE_EQ(heuristics::squared_euclidean_distance_n<2>(
-                                     left.begin(), left.end(), right.begin(), right.end()),
-                                 expected);
-                break;
-            case 3:
-                EXPECT_DOUBLE_EQ(heuristics::squared_euclidean_distance_n<3>(
-                                     left.begin(), left.end(), right.begin(), right.end()),
-                                 expected);
-                break;
-            case 4:
-                // four features fold as two independent pairs, so the order differs from the plain
-                // left fold above; the value only has to agree to within rounding
-                EXPECT_NEAR(heuristics::squared_euclidean_distance_n<4>(
-                                left.begin(), left.end(), right.begin(), right.end()),
-                            expected,
-                            1e-12);
-                break;
-            default:
-                EXPECT_DOUBLE_EQ(heuristics::squared_euclidean_distance_n<0>(
-                                     left.begin(), left.end(), right.begin(), right.end()),
-                                 expected);
-                break;
+            case 1: expect_static_extent_matches<1>(left, right, expected); break;
+            case 2: expect_static_extent_matches<2>(left, right, expected); break;
+            case 3: expect_static_extent_matches<3>(left, right, expected); break;
+            case 4: expect_static_extent_matches<4>(left, right, expected); break;
+            case 5: expect_static_extent_matches<5>(left, right, expected); break;
+            case 6: expect_static_extent_matches<6>(left, right, expected); break;
+            default: expect_static_extent_matches<7>(left, right, expected); break;
         }
     }
+}
+
+// A `std::array` carries its size as a static extent, a row of a samples view carries the view's feature extent.
+TEST(DistancesTest, AcceptsArraysAndRowsOfViews) {
+    const auto left  = std::array<float, 3>{0.0f, 0.0f, 0.0f};
+    const auto right = std::array<float, 3>{3.0f, 4.0f, 0.0f};
+    EXPECT_FLOAT_EQ(heuristics::euclidean_distance(left, right), 5.0f);
+
+    const auto data    = std::vector<float>{0.0f, 0.0f, 0.0f, 3.0f, 4.0f, 0.0f};
+    const auto dynamic = ffcl::make_samples_view(data, 3);
+    const auto fixed   = ffcl::make_samples_view<3>(data);
+    EXPECT_FLOAT_EQ(heuristics::euclidean_distance(ffcl::row(dynamic, 0), ffcl::row(dynamic, 1)), 5.0f);
+    EXPECT_FLOAT_EQ(heuristics::euclidean_distance(ffcl::row(fixed, 0), ffcl::row(fixed, 1)), 5.0f);
+    EXPECT_FLOAT_EQ(heuristics::euclidean_distance(ffcl::row(fixed, 0), right), 5.0f);
 }
 
 // The mutual reachability distance is the largest of the distance and the two core distances, and it
@@ -134,7 +138,7 @@ TEST(DistancesTest, MutualReachabilityIsTheLargestOfTheThree) {
 TEST(DistancesTest, UnsignedManhattanDistanceFromOrigin) {
     const auto values = std::vector<unsigned int>{1u, 2u, 3u};
 
-    EXPECT_EQ(heuristics::unsigned_manhattan_distance_from_origin(values.begin(), values.end()), 6u);
+    EXPECT_EQ(heuristics::unsigned_manhattan_distance_from_origin(values), 6u);
 }
 
 // Both from-origin distances used to return `decltype(std::declval<T>())`, which is `T&&`: a reference to
@@ -143,8 +147,8 @@ TEST(DistancesTest, FromOriginDistancesReturnValues) {
     const auto signed_values   = std::vector<int>{-1, 2, -3};
     const auto unsigned_values = std::vector<unsigned int>{4u, 5u};
 
-    const auto signed_distance   = heuristics::manhattan_distance_from_origin(signed_values.begin(), signed_values.end());
-    const auto unsigned_distance = heuristics::unsigned_manhattan_distance_from_origin(unsigned_values.begin(), unsigned_values.end());
+    const auto signed_distance   = heuristics::manhattan_distance_from_origin(signed_values);
+    const auto unsigned_distance = heuristics::unsigned_manhattan_distance_from_origin(unsigned_values);
 
     EXPECT_EQ(signed_distance, 6);
     EXPECT_EQ(unsigned_distance, 9u);

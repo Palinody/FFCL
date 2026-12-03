@@ -12,7 +12,7 @@ TEST(TranslationTest, TranslatesTheRightRangeToTheLeftRangeOrigin) {
     const auto right = std::vector<float>{1.0f, 2.0f};
 
     const auto translated =
-        linear_algebra::translate_right_range_to_origin(left.begin(), left.end(), right.begin(), right.end());
+        linear_algebra::translate_right_range_to_origin(left, right);
 
     ASSERT_EQ(translated.size(), 2u);
     EXPECT_NEAR(translated[0], 1.0f, 1e-6f);
@@ -24,7 +24,7 @@ TEST(TranslationTest, TranslatingAZeroVectorKeepsItZero) {
     const auto right = std::vector<float>{3.0f, 3.0f};
 
     const auto translated =
-        linear_algebra::translate_right_range_to_origin(left.begin(), left.end(), right.begin(), right.end());
+        linear_algebra::translate_right_range_to_origin(left, right);
 
     ASSERT_EQ(translated.size(), 2u);
     EXPECT_NEAR(translated[0], 0.0f, 1e-6f);
@@ -36,7 +36,7 @@ TEST(TranslationTest, ResultSizeMatchesTheRightRange) {
     const auto right = std::vector<float>{1.0f, 1.0f, 1.0f, 2.0f, 2.0f, 2.0f};
 
     const auto translated =
-        linear_algebra::translate_right_range_to_origin(left.begin(), left.end(), right.begin(), right.end());
+        linear_algebra::translate_right_range_to_origin(left, right);
 
     // one vector per sample of the right range
     EXPECT_EQ(translated.size(), 2u * 3u);

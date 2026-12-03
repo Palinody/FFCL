@@ -3,7 +3,7 @@
 
 #include "Range2DBaseFixture.hpp"
 
-#include "ffcl/common/Utils.hpp"
+#include "ffcl/common/Views.hpp"
 #include "ffcl/common/math/linear_algebra/Transpose.hpp"
 
 #include <vector>
@@ -49,20 +49,18 @@ TYPED_TEST(TransposeTestFixture, TransposeSerialTest) {
                                                                this->upper_bound_);
 
         const auto [transposed_data, n_samples_transposed, n_features_transposed] =
-            ffcl::common::math::linear_algebra::transpose(data.begin(), data.end(), this->n_features_);
+            ffcl::common::math::linear_algebra::transpose(ffcl::make_samples_view(data, this->n_features_));
 
         ASSERT_EQ(data.size(), transposed_data.size());
 
         // retrieve the original data
         const auto [orig_data, n_samples_orig, n_features_orig] =
-            ffcl::common::math::linear_algebra::transpose(transposed_data.begin(),
-                                                          transposed_data.end(),
-                                                          n_features_transposed);
+            ffcl::common::math::linear_algebra::transpose(ffcl::make_samples_view(transposed_data, n_features_transposed));
 
         ASSERT_EQ(n_samples_orig, this->n_samples_);
         ASSERT_EQ(n_features_orig, this->n_features_);
 
-        ASSERT_TRUE(this->ranges_equality(data.begin(), data.end(), orig_data.begin(), orig_data.end()));
+        ASSERT_EQ(data, orig_data);
 
 #if defined(VERBOSE) && VERBOSE == true
         this->print_data(data, this->n_features_);
@@ -83,20 +81,19 @@ TYPED_TEST(TransposeTestFixture, TransposeOpenMPTest) {
                                                                this->upper_bound_);
 
         const auto [transposed_data, n_samples_transposed, n_features_transposed] =
-            ffcl::common::math::linear_algebra::transpose_parallel_openmp(data.begin(), data.end(), this->n_features_);
+            ffcl::common::math::linear_algebra::transpose_parallel_openmp(ffcl::make_samples_view(data, this->n_features_));
 
         ASSERT_EQ(data.size(), transposed_data.size());
 
         // retrieve the original data
         const auto [orig_data, n_samples_orig, n_features_orig] =
-            ffcl::common::math::linear_algebra::transpose_parallel_openmp(transposed_data.begin(),
-                                                                          transposed_data.end(),
-                                                                          n_features_transposed);
+            ffcl::common::math::linear_algebra::transpose_parallel_openmp(
+                ffcl::make_samples_view(transposed_data, n_features_transposed));
 
         ASSERT_EQ(n_samples_orig, this->n_samples_);
         ASSERT_EQ(n_features_orig, this->n_features_);
 
-        ASSERT_TRUE(this->ranges_equality(data.begin(), data.end(), orig_data.begin(), orig_data.end()));
+        ASSERT_EQ(data, orig_data);
 
 #if defined(VERBOSE) && VERBOSE == true
         this->print_data(data, this->n_features_);
@@ -106,6 +103,24 @@ TYPED_TEST(TransposeTestFixture, TransposeOpenMPTest) {
         this->print_data(orig_data, n_features_orig);
         printf("\n");
 #endif
+    }
+}
+
+// The transposed view reads the same buffer column-major: no copy, the same values as the copied transpose.
+TYPED_TEST(TransposeTestFixture, TransposedViewMatchesTheCopy) {
+    const auto data = this->generate_random_uniform_vector(this->n_samples_, this->n_features_, this->lower_bound_, this->upper_bound_);
+    const auto samples = ffcl::make_samples_view(data, this->n_features_);
+
+    const auto view = ffcl::common::math::linear_algebra::transposed_view(samples);
+    const auto [transposed_data, n_rows, n_columns] = ffcl::common::math::linear_algebra::transpose(samples);
+
+    ASSERT_EQ(view.extent(0), n_rows);
+    ASSERT_EQ(view.extent(1), n_columns);
+    ASSERT_EQ(view.data_handle(), data.data());
+    for (std::size_t row = 0; row < n_rows; ++row) {
+        for (std::size_t column = 0; column < n_columns; ++column) {
+            ASSERT_EQ(view.data_handle()[row + column * view.extent(0)], transposed_data[row * n_columns + column]);
+        }
     }
 }
 

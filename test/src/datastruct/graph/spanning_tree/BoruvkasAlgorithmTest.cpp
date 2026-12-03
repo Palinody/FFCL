@@ -1,6 +1,13 @@
 #include <gtest/gtest.h>
 
+#include "ffcl/common/Views.hpp"
 #include "ffcl/datastruct/graph/spanning_tree/BoruvkasAlgorithm.hpp"
+#include "ffcl/datastruct/tree/kdtree/KDTree.hpp"
+
+#include <algorithm>
+#include <span>
+#include <type_traits>
+#include <vector>
 
 #include "base_fixtures/ClusteringFixtures.hpp"
 
@@ -142,6 +149,61 @@ TEST(BoruvkasAlgorithmTest, KEqualsOneStillProducesAFiniteTree) {
     const auto mst = boruvkas_algorithm.make_tree_2(std::move(indexer));
 
     expect_valid_spanning_tree(mst, 8);
+}
+
+// A deterministic tree (largest spread axis, midpoint split) over `data`, with the feature count either known at
+// run time (`NFeatures == dynamic_extent`) or fixed at compile time.
+template <std::size_t NFeatures>
+auto make_deterministic_kdtree(std::vector<dType>& data, std::vector<std::size_t>& indices, std::size_t n_features) {
+    const auto samples = [&] {
+        if constexpr (NFeatures == ffcl::dynamic_extent) {
+            return ffcl::make_samples_view(data, n_features);
+        } else {
+            return ffcl::make_samples_view<NFeatures>(data);
+        }
+    }();
+    using IndicesType = std::span<std::size_t>;
+    using SamplesType = std::remove_cvref_t<decltype(samples)>;
+    using TreeType    = ffcl::datastruct::KDTree<IndicesType, SamplesType>;
+
+    return TreeType(IndicesType(indices),
+                    samples,
+                    typename TreeType::Options()
+                        .bucket_size(16)
+                        .axis_selection_policy(ffcl::datastruct::kdtree::policy::MaximumSpreadBuild<IndicesType, SamplesType>{})
+                        .splitting_rule_policy(ffcl::datastruct::kdtree::policy::MidpointRange<IndicesType, SamplesType>{}));
+}
+
+template <std::size_t NFeatures>
+auto sorted_mst(std::vector<dType> data, std::size_t n_features, std::size_t k, bool use_dual_tree) {
+    auto indices = Fixture::make_indices(data.size() / n_features);
+    auto indexer = make_deterministic_kdtree<NFeatures>(data, indices, n_features);
+
+    auto boruvkas_algorithm = ffcl::BoruvkasAlgorithm<decltype(indexer)>();
+    boruvkas_algorithm.set_options(typename ffcl::BoruvkasAlgorithm<decltype(indexer)>::Options().k_nearest_neighbors(k));
+
+    auto mst = use_dual_tree ? boruvkas_algorithm.make_tree_2(std::move(indexer))
+                             : boruvkas_algorithm.make_tree(std::move(indexer));
+    std::ranges::sort(mst);
+    return mst;
+}
+
+// A compile-time feature count only changes which distance kernel is chosen when, never the arithmetic: the same
+// tree over the same data gives exactly the same spanning tree, edge for edge and weight for weight, through the
+// dual-tree and the single-tree Boruvka.
+TEST(BoruvkasAlgorithmTest, StaticFeatureExtentBuildsTheSameTree) {
+    const auto n_features = std::size_t{3};
+    const auto data       = Fixture::uniform_samples(600, n_features);
+
+    for (const auto k : {std::size_t{1}, std::size_t{2}, std::size_t{5}}) {
+        for (const bool use_dual_tree : {true, false}) {
+            const auto dynamic_mst = sorted_mst<ffcl::dynamic_extent>(data, n_features, k, use_dual_tree);
+            const auto static_mst  = sorted_mst<3>(data, n_features, k, use_dual_tree);
+
+            ASSERT_EQ(dynamic_mst.size(), 599u);
+            EXPECT_EQ(dynamic_mst, static_mst) << "k = " << k << (use_dual_tree ? ", dual tree" : ", single tree");
+        }
+    }
 }
 
 // merging an edge whose endpoints already share a component must be a no-op, so merging the same

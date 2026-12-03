@@ -18,6 +18,11 @@ void benchmark_minimum_spanning_tree(std::ostream& results, std::size_t k_neares
         const auto leaf_size  = ffcl_leaf_size_for(dataset.n_samples);
         const auto n_features = dataset.n_features;
 
+        // the dataset viewed with the configured extents; a dataset that does not fit them writes no row
+        with_configured_view_type(dataset.n_samples, n_features, [&]<typename Samples>() {
+        using IndexerType = IndexerFor<Samples>;
+
+
         for (const auto use_dual_tree : {false, true}) {
             auto measurement  = Measurement{};
             measurement.library   = "ffcl";
@@ -26,13 +31,13 @@ void benchmark_minimum_spanning_tree(std::ostream& results, std::size_t k_neares
             measurement.dataset   = name;
             measurement.n         = dataset.n_samples;
             measurement.leaf      = leaf_size;
-            measurement.threads   = current_threads();
+            measurement.threads   = 1;
             measurement.note      = "k_nearest_neighbors=" + std::to_string(k_nearest_neighbors);
 
             measure_and_emit(results, measurement, [&] {
                 auto indices = make_indices(dataset.n_samples);
                 auto samples = dataset.data;
-                auto indexer = make_indexer(indices, samples, n_features, leaf_size);
+                auto indexer = make_indexer<Samples>(indices, samples, n_features, leaf_size);
 
                 auto boruvkas_algorithm = BoruvkasAlgorithm<IndexerType>();
                 boruvkas_algorithm.set_options(
@@ -43,6 +48,7 @@ void benchmark_minimum_spanning_tree(std::ostream& results, std::size_t k_neares
                 (void)mst;
             });
         }
+        });
     }
 }
 
