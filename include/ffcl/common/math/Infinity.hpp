@@ -9,11 +9,18 @@
 
 namespace ffcl::common {
 
-// `std::numeric_limits<T>::infinity()`. Only meaningful for floating point types: it is 0 for integral ones, which
-// is why the clustering algorithms require floating point features (see Constraints.hpp).
+// The largest representable value of `T`, used as the "no value yet" marker.
+//
+// For floating point types this is `std::numeric_limits<T>::infinity()`. For integral types
+// `numeric_limits<T>::infinity()` is 0, which silently turns every sentinel comparison into a comparison against
+// zero, so the maximum is used instead.
 template <feature_value T>
 constexpr T infinity() {
-    return std::numeric_limits<T>::infinity();
+    if constexpr (std::is_floating_point_v<T>) {
+        return std::numeric_limits<T>::infinity();
+    } else {
+        return std::numeric_limits<T>::max();
+    }
 }
 
 }  // namespace ffcl::common
