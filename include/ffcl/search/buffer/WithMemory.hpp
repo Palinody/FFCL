@@ -1,207 +1,103 @@
 #pragma once
 
+#include "ffcl/datastruct/bounds/Ball.hpp"
 #include "ffcl/search/buffer/StaticBuffer.hpp"
 
-#include "ffcl/datastruct/bounds/StaticBoundWithCentroid.hpp"
-
-#include "ffcl/datastruct/bounds/UnboundedBall.hpp"  // default bound
-
-#include "ffcl/common/Utils.hpp"
-
+#include <cstddef>
+#include <functional>
 #include <optional>
+#include <span>
 #include <unordered_set>
-#include <vector>
 
 namespace ffcl::search::buffer {
 
-template <typename DistancesIterator,
-          typename Bound          = datastruct::bounds::UnboundedBallView<DistancesIterator>,
-          typename VisitedIndices = std::unordered_set<std::size_t>>
-class WithMemory : public StaticBuffer<WithMemory<DistancesIterator, Bound>> {
+// The k nearest neighbours of a query among the samples not yet visited. The visited set is either owned by the
+// buffer or a reference to the caller's (DBSCAN's frontier expansion shares one set across queries).
+template <datastruct::bounds::query_bound Bound, typename VisitedIndices = std::unordered_set<std::size_t>>
+class WithMemory : public StaticBuffer<WithMemory<Bound, VisitedIndices>> {
   public:
+    using BaseType  = StaticBuffer<WithMemory<Bound, VisitedIndices>>;
     using BoundType = Bound;
+    using IndexType = typename BaseType::IndexType;
 
-    using IndexType    = std::size_t;
-    using DistanceType = typename std::iterator_traits<DistancesIterator>::value_type;
+    using DistanceType = typename BaseType::DistanceType;
 
-    using IndicesType   = datastruct::SmallVector<IndexType, kInlineBufferCapacity>;
-    using DistancesType = datastruct::SmallVector<DistanceType, kInlineBufferCapacity>;
-
-    using IndicesIteratorType   = typename IndicesType::iterator;
-    using DistancesIteratorType = DistancesIterator;
-
-    using VisitedIndicesIteratorType = typename VisitedIndices::iterator;
-
-    explicit WithMemory(BoundType&& bound, const IndexType& max_capacity = common::infinity<IndexType>())
-      : StaticBuffer<WithMemory<DistancesIteratorType, BoundType>>(std::forward<BoundType>(bound), max_capacity)
+    // a buffer with an empty visited set of its own
+    explicit WithMemory(BoundType bound, IndexType max_capacity = kUnlimitedCapacity)
+      : BaseType(bound, max_capacity)
       , visited_indices_{}
-      , visited_indices_const_reference_{visited_indices_} {}
+      , visited_indices_ref_{visited_indices_} {}
 
-    WithMemory(BoundType&&           bound,
-               const VisitedIndices& visited_indices_reference,
-               const IndexType&      max_capacity = common::infinity<IndexType>())
-      : StaticBuffer<WithMemory<DistancesIteratorType, BoundType>>(std::forward<BoundType>(bound), max_capacity)
+    // a buffer reading the caller's visited set, which must outlive it
+    WithMemory(BoundType bound, const VisitedIndices& visited_indices, IndexType max_capacity = kUnlimitedCapacity)
+      : BaseType(bound, max_capacity)
       , visited_indices_{}
-      , visited_indices_const_reference_{visited_indices_reference} {}
+      , visited_indices_ref_{visited_indices} {}
 
-    WithMemory(BoundType&&      bound,
-               VisitedIndices&& visited_indices,
-               const IndexType& max_capacity = common::infinity<IndexType>())
-      : StaticBuffer<WithMemory<DistancesIteratorType, BoundType>>(std::forward<BoundType>(bound), max_capacity)
+    // a buffer owning the given visited set
+    WithMemory(BoundType bound, VisitedIndices&& visited_indices, IndexType max_capacity = kUnlimitedCapacity)
+      : BaseType(bound, max_capacity)
       , visited_indices_{std::move(visited_indices)}
-      , visited_indices_const_reference_{visited_indices_} {}
+      , visited_indices_ref_{visited_indices_} {}
 
-    WithMemory(BoundType&&                       bound,
-               const VisitedIndicesIteratorType& visited_indices_first,
-               const VisitedIndicesIteratorType& visited_indices_last,
-               const IndexType&                  max_capacity = common::infinity<IndexType>())
-      : WithMemory(std::move(bound), VisitedIndices(visited_indices_first, visited_indices_last), max_capacity) {}
+    WithMemory(const WithMemory& other)
+      : BaseType(other)
+      , visited_indices_{other.visited_indices_}
+      , visited_indices_ref_{other.owns_visited_indices() ? std::cref(visited_indices_) : other.visited_indices_ref_} {}
 
-    WithMemory(const DistancesIteratorType& centroid_features_query_first,
-               const DistancesIteratorType& centroid_features_query_last,
-               const IndexType&             max_capacity = common::infinity<IndexType>())
-      : WithMemory(BoundType{centroid_features_query_first, centroid_features_query_last}, max_capacity) {}
+    WithMemory(WithMemory&& other) noexcept
+      : BaseType(std::move(other))
+      , visited_indices_{std::move(other.visited_indices_)}
+      , visited_indices_ref_{other.owns_visited_indices() ? std::cref(visited_indices_) : other.visited_indices_ref_} {}
 
-    WithMemory(const DistancesIteratorType& centroid_features_query_first,
-               const DistancesIteratorType& centroid_features_query_last,
-               const VisitedIndices&        visited_indices_reference,
-               const IndexType&             max_capacity = common::infinity<IndexType>())
-      : WithMemory(BoundType{centroid_features_query_first, centroid_features_query_last},
-                   visited_indices_reference,
-                   max_capacity) {}
+    WithMemory& operator=(const WithMemory&) = delete;
+    WithMemory& operator=(WithMemory&&)      = delete;
 
-    WithMemory(const DistancesIteratorType& centroid_features_query_first,
-               const DistancesIteratorType& centroid_features_query_last,
-               VisitedIndices&&             visited_indices,
-               const IndexType&             max_capacity = common::infinity<IndexType>())
-      : WithMemory(BoundType{centroid_features_query_first, centroid_features_query_last},
-                   std::move(visited_indices),
-                   max_capacity) {}
-
-    WithMemory(const DistancesIteratorType&      centroid_features_query_first,
-               const DistancesIteratorType&      centroid_features_query_last,
-               const VisitedIndicesIteratorType& visited_indices_first,
-               const VisitedIndicesIteratorType& visited_indices_last,
-               const IndexType&                  max_capacity = common::infinity<IndexType>())
-      : WithMemory(BoundType{centroid_features_query_first, centroid_features_query_last},
-                   visited_indices_first,
-                   visited_indices_last,
-                   max_capacity) {}
-
-    // `squared_distance_candidate` is what the bound reported: the squared distance to the query.
     void update_impl(const IndexType& index_candidate, const DistanceType& squared_distance_candidate) {
-        // consider an update only if the candidate hasnt been visited
-        const bool is_not_visited =
-            visited_indices_const_reference_.find(index_candidate) == visited_indices_const_reference_.end();
-
-        if (is_not_visited) {
+        if (!visited_indices_ref_.get().contains(index_candidate)) {
             this->try_update_static_buffers(index_candidate, squared_distance_candidate);
         }
     }
 
-    template <typename OtherIndicesIterator, typename OtherSamplesIterator>
-    void partial_search_impl(const OtherIndicesIterator& indices_range_first,
-                             const OtherIndicesIterator& indices_range_last,
-                             const OtherSamplesIterator& samples_range_first,
-                             const OtherSamplesIterator& samples_range_last,
-                             std::size_t                 n_features) {
-        ffcl::common::ignore_parameters(samples_range_last);
-
-        this->scan_indices(indices_range_first, indices_range_last, samples_range_first, n_features);
+    template <typename OptionalType>
+    void update_impl(const IndexType& index_candidate, const DistanceType& squared_distance_candidate, std::optional<OptionalType>&) {
+        update_impl(index_candidate, squared_distance_candidate);
     }
 
-    template <typename OtherIndicesIterator, typename OtherSamplesIterator, typename OptionalType>
-    void partial_search_impl(const OtherIndicesIterator&  indices_range_first,
-                             const OtherIndicesIterator&  indices_range_last,
-                             const OtherSamplesIterator&  samples_range_first,
-                             const OtherSamplesIterator&  samples_range_last,
-                             std::size_t                  n_features,
-                             std::optional<OptionalType>& current_is_visited) {
-        ffcl::common::ignore_parameters(samples_range_last);
+    template <indices_span Indices, samples_view Samples>
+    void partial_search_impl(const Indices& indices, const Samples& samples) {
+        this->scan_indices(indices, samples);
+    }
 
-        this->scan_indices(
-            indices_range_first, indices_range_last, samples_range_first, n_features, current_is_visited);
+    template <indices_span Indices, samples_view Samples, typename OptionalType>
+    void partial_search_impl(const Indices& indices, const Samples& samples, std::optional<OptionalType>& shared_value) {
+        this->scan_indices(indices, samples, shared_value);
     }
 
   private:
-    VisitedIndices        visited_indices_;
-    const VisitedIndices& visited_indices_const_reference_;
+    bool owns_visited_indices() const {
+        return &visited_indices_ref_.get() == &visited_indices_;
+    }
+
+    VisitedIndices                               visited_indices_;
+    std::reference_wrapper<const VisitedIndices> visited_indices_ref_;
 };
 
-// Declare and define a static_base_traits specialization for WithMemory:
-template <typename DistancesIterator, typename Bound, typename VisitedIndices>
-struct static_base_traits<WithMemory<DistancesIterator, Bound, VisitedIndices>>
-  : static_base_traits_defaults<WithMemory<DistancesIterator, Bound, VisitedIndices>,
-                                Bound,
-                                DistancesIterator,
-                                /*RanksBySquaredDistance=*/true> {};
-
-template <typename Bound>
-WithMemory(Bound&&) -> WithMemory<typename Bound::IteratorType, Bound, std::unordered_set<std::size_t>>;
-
 template <typename Bound, typename VisitedIndices>
-WithMemory(Bound&&, const VisitedIndices&) -> WithMemory<typename Bound::IteratorType, Bound, VisitedIndices>;
+struct static_base_traits<WithMemory<Bound, VisitedIndices>>
+  : static_base_traits_defaults<Bound, /*RanksBySquaredDistance=*/true> {};
 
-template <typename Bound, typename VisitedIndicesIterator>
-WithMemory(Bound&&, const VisitedIndicesIterator&, const VisitedIndicesIterator&)
-    -> WithMemory<typename Bound::IteratorType, Bound, std::unordered_set<std::size_t>>;
+template <datastruct::bounds::query_bound Bound>
+WithMemory(Bound) -> WithMemory<Bound>;
 
-template <typename DistancesIterator>
-WithMemory(const DistancesIterator&, const DistancesIterator&)
-    -> WithMemory<DistancesIterator,
-                  datastruct::bounds::UnboundedBallView<DistancesIterator>,
-                  std::unordered_set<std::size_t>>;
+template <datastruct::bounds::query_bound Bound, std::integral Index>
+WithMemory(Bound, Index) -> WithMemory<Bound>;
 
-template <typename DistancesIterator, typename VisitedIndices>
-WithMemory(const DistancesIterator&, const DistancesIterator&, const VisitedIndices&)
-    -> WithMemory<DistancesIterator, datastruct::bounds::UnboundedBallView<DistancesIterator>, VisitedIndices>;
+template <datastruct::bounds::query_bound Bound, typename VisitedIndices>
+    requires(!std::integral<std::remove_cvref_t<VisitedIndices>>)
+WithMemory(Bound, VisitedIndices&&) -> WithMemory<Bound, std::remove_cvref_t<VisitedIndices>>;
 
-template <typename DistancesIterator, typename VisitedIndices>
-WithMemory(const DistancesIterator&, const DistancesIterator&, VisitedIndices&&)
-    -> WithMemory<DistancesIterator, datastruct::bounds::UnboundedBallView<DistancesIterator>, VisitedIndices>;
-
-template <typename DistancesIterator, typename VisitedIndicesIterator>
-WithMemory(const DistancesIterator&,
-           const DistancesIterator&,
-           const VisitedIndicesIterator&,
-           const VisitedIndicesIterator&) -> WithMemory<DistancesIterator,
-                                                        datastruct::bounds::UnboundedBallView<DistancesIterator>,
-                                                        std::unordered_set<std::size_t>>;
-
-// ---
-
-template <typename Bound, typename Index>
-WithMemory(Bound&&, const Index&) -> WithMemory<typename Bound::IteratorType, Bound, std::unordered_set<Index>>;
-
-template <typename Bound, typename VisitedIndices, typename Index>
-WithMemory(Bound&&, const VisitedIndices&, const Index&)
-    -> WithMemory<typename Bound::IteratorType, Bound, VisitedIndices>;
-
-template <typename Bound, typename VisitedIndicesIterator, typename Index>
-WithMemory(Bound&&, const VisitedIndicesIterator&, const VisitedIndicesIterator&, const Index&)
-    -> WithMemory<typename Bound::IteratorType, Bound, std::unordered_set<Index>>;
-
-template <typename DistancesIterator, typename Index>
-WithMemory(const DistancesIterator&, const DistancesIterator&, const Index&)
-    -> WithMemory<DistancesIterator,
-                  datastruct::bounds::UnboundedBallView<DistancesIterator>,
-                  std::unordered_set<Index>>;
-
-template <typename DistancesIterator, typename VisitedIndices, typename Index>
-WithMemory(const DistancesIterator&, const DistancesIterator&, const VisitedIndices&, const Index&)
-    -> WithMemory<DistancesIterator, datastruct::bounds::UnboundedBallView<DistancesIterator>, VisitedIndices>;
-
-template <typename DistancesIterator, typename VisitedIndices, typename Index>
-WithMemory(const DistancesIterator&, const DistancesIterator&, VisitedIndices&&, const Index&)
-    -> WithMemory<DistancesIterator, datastruct::bounds::UnboundedBallView<DistancesIterator>, VisitedIndices>;
-
-template <typename DistancesIterator, typename VisitedIndicesIterator, typename Index>
-WithMemory(const DistancesIterator&,
-           const DistancesIterator&,
-           const VisitedIndicesIterator&,
-           const VisitedIndicesIterator&,
-           const Index&) -> WithMemory<DistancesIterator,
-                                       datastruct::bounds::UnboundedBallView<DistancesIterator>,
-                                       std::unordered_set<Index>>;
+template <datastruct::bounds::query_bound Bound, typename VisitedIndices, std::integral Index>
+WithMemory(Bound, VisitedIndices&&, Index) -> WithMemory<Bound, std::remove_cvref_t<VisitedIndices>>;
 
 }  // namespace ffcl::search::buffer

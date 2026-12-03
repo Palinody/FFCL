@@ -1,7 +1,9 @@
 #pragma once
 
-#include "ffcl/common/Utils.hpp"
+#include "ffcl/common/Constraints.hpp"
+#include "ffcl/common/Views.hpp"
 #include "ffcl/common/algorithms/RestartDriver.hpp"
+#include "ffcl/common/math/Comparison.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 #include "ffcl/common/math/random/Distributions.hpp"
 #include "ffcl/common/math/random/Sampling.hpp"
@@ -12,9 +14,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <concepts>
 #include <functional>
 #include <iostream>
-#include <iterator>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -25,7 +27,8 @@ namespace ffcl {
 template <typename Data>
 class KMeans {
   public:
-    static_assert(std::is_trivial_v<Data>, "Data must be trivial.");
+    static_assert(floating_feature_value<Data>,
+                  "KMeans: the samples must be floating point (centroids are averages, distances are Euclidean).");
 
     struct Options {
         Options& max_iter(std::size_t max_iter) {
@@ -82,37 +85,34 @@ class KMeans {
 
     KMeans<Data>& set_options(const Options& options);
 
-    template <template <typename> class KMeansAlgorithm, typename SamplesIterator, typename Function>
-    std::vector<Data> fit(const SamplesIterator& samples_range_first,
-                          const SamplesIterator& samples_range_last,
-                          std::size_t            n_features,
-                          const Function&        centroids_initializer);
+    // Fits the centroids on `samples` (a `floating_samples_view` whose feature type is `Data`) with
+    // `KMeansAlgorithm` (`Lloyd` or `Hamerly`). `centroids_initializer(samples, n_centroids)` draws the initial
+    // centroids of every restart when none were given (`kmeansplusplus::make_centroids` by default,
+    // `common::math::random::init_uniform` or `init_spatial_uniform` otherwise).
+    template <template <typename> class KMeansAlgorithm, typename Samples, typename Function>
+        requires floating_samples_view<Samples> && std::same_as<feature_type_t<Samples>, Data>
+    std::vector<Data> fit(const Samples& samples, const Function& centroids_initializer);
 
-    template <template <typename> class KMeansAlgorithm, typename SamplesIterator>
-    std::vector<Data> fit(const SamplesIterator& samples_range_first,
-                          const SamplesIterator& samples_range_last,
-                          std::size_t            n_features);
+    template <template <typename> class KMeansAlgorithm, typename Samples>
+        requires floating_samples_view<Samples> && std::same_as<feature_type_t<Samples>, Data>
+    std::vector<Data> fit(const Samples& samples);
 
-    template <typename SamplesIterator, typename Function>
-    std::vector<Data> fit(const SamplesIterator& samples_range_first,
-                          const SamplesIterator& samples_range_last,
-                          std::size_t            n_features,
-                          const Function&        centroids_initializer);
+    // The same with `Hamerly`.
+    template <typename Samples, typename Function>
+        requires floating_samples_view<Samples> && std::same_as<feature_type_t<Samples>, Data>
+    std::vector<Data> fit(const Samples& samples, const Function& centroids_initializer);
 
-    template <typename SamplesIterator>
-    std::vector<Data> fit(const SamplesIterator& samples_range_first,
-                          const SamplesIterator& samples_range_last,
-                          std::size_t            n_features);
+    template <typename Samples>
+        requires floating_samples_view<Samples> && std::same_as<feature_type_t<Samples>, Data>
+    std::vector<Data> fit(const Samples& samples);
 
-    template <typename SamplesIterator>
-    std::vector<Data> forward(const SamplesIterator& samples_range_first,
-                              const SamplesIterator& samples_range_last,
-                              std::size_t            n_features) const;
+    // The distance from every sample to its nearest centroid.
+    template <floating_samples_view Samples>
+    std::vector<Data> forward(const Samples& samples) const;
 
-    template <typename SamplesIterator>
-    std::vector<std::size_t> predict(const SamplesIterator& samples_range_first,
-                                     const SamplesIterator& samples_range_last,
-                                     std::size_t            n_features) const;
+    // The index of every sample's nearest centroid.
+    template <floating_samples_view Samples>
+    std::vector<std::size_t> predict(const Samples& samples) const;
 
   private:
     void prune_unassigned_centroids();  // NOT IMPLEMENTED
@@ -152,38 +152,29 @@ KMeans<Data>& KMeans<Data>::set_options(const Options& options) {
 }
 
 template <typename Data>
-template <template <typename> class KMeansAlgorithm, typename SamplesIterator, typename Function>
-std::vector<Data> KMeans<Data>::fit(const SamplesIterator& samples_range_first,
-                                    const SamplesIterator& samples_range_last,
-                                    std::size_t            n_features,
-                                    const Function&        centroids_initializer) {
-    // contains the centroids for each tries which number is defined by options_.n_init_ if centroids_ werent already
-    // assigned
+template <template <typename> class KMeansAlgorithm, typename Samples, typename Function>
+    requires floating_samples_view<Samples> && std::same_as<feature_type_t<Samples>, Data>
+std::vector<Data> KMeans<Data>::fit(const Samples& samples, const Function& centroids_initializer) {
+    // the initial centroids of every restart (`options_.n_init_` of them), or the given ones once
     auto centroids_candidates = std::vector<std::vector<Data>>();
 
     if (centroids_.empty()) {
-        for (std::size_t centroid_index = 0; centroid_index < options_.n_init_; ++centroid_index) {
-            // default initialization of the centroids if not initialized
-            centroids_candidates.emplace_back(
-                centroids_initializer(samples_range_first, samples_range_last, n_features, n_centroids_));
+        for (std::size_t init_index = 0; init_index < options_.n_init_; ++init_index) {
+            centroids_candidates.emplace_back(centroids_initializer(samples, n_centroids_));
         }
     } else {
-        // if the centroids were already assigned, copy them once
         centroids_candidates.emplace_back(centroids_);
     }
 
-    using AlgorithmType = KMeansAlgorithm<SamplesIterator>;
+    using AlgorithmType = KMeansAlgorithm<Samples>;
 
-    const auto restart_options = common::algorithms::RestartOptions{
-        options_.max_iter_, options_.early_stopping_, options_.patience_};
+    const auto restart_options =
+        common::algorithms::RestartOptions{options_.max_iter_, options_.early_stopping_, options_.patience_};
 
     const auto [best_index, states] = common::algorithms::run_restarts<AlgorithmType, std::vector<Data>>(
         centroids_candidates.size(),
         restart_options,
-        [&](const std::size_t index) {
-            return std::make_unique<AlgorithmType>(
-                std::make_tuple(samples_range_first, samples_range_last, n_features), centroids_candidates[index]);
-        },
+        [&](const std::size_t index) { return std::make_unique<AlgorithmType>(samples, centroids_candidates[index]); },
         [](AlgorithmType& algorithm) { return algorithm.step(); },
         [](AlgorithmType& algorithm) { return algorithm.total_deviation(); },
         [&](const std::vector<Data>& left, const std::vector<Data>& right) {
@@ -196,62 +187,38 @@ std::vector<Data> KMeans<Data>::fit(const SamplesIterator& samples_range_first,
 }
 
 template <typename Data>
-template <template <typename> class KMeansAlgorithm, typename SamplesIterator>
-std::vector<Data> KMeans<Data>::fit(const SamplesIterator& samples_range_first,
-                                    const SamplesIterator& samples_range_last,
-                                    std::size_t            n_features) {
-    // execute fit function with a default initialization algorithm
-    // kmeansplusplus::make_centroids || common::math::random::init_uniform
-    return fit<KMeansAlgorithm>(samples_range_first,
-                                samples_range_last,
-                                n_features,
-                                kmeansplusplus::make_centroids<SamplesIterator>);
+template <template <typename> class KMeansAlgorithm, typename Samples>
+    requires floating_samples_view<Samples> && std::same_as<feature_type_t<Samples>, Data>
+std::vector<Data> KMeans<Data>::fit(const Samples& samples) {
+    return fit<KMeansAlgorithm>(samples, [](const Samples& view, std::size_t n_centroids) {
+        return kmeansplusplus::make_centroids(view, n_centroids);
+    });
 }
 
 template <typename Data>
-template <typename SamplesIterator, typename Function>
-std::vector<Data> KMeans<Data>::fit(const SamplesIterator& samples_range_first,
-                                    const SamplesIterator& samples_range_last,
-                                    std::size_t            n_features,
-                                    const Function&        centroids_initializer) {
-    // execute fit function with a default initialization algorithm
-    // kmeansplusplus::make_centroids || common::math::random::init_uniform
-    return fit<Hamerly>(samples_range_first, samples_range_last, n_features, centroids_initializer);
+template <typename Samples, typename Function>
+    requires floating_samples_view<Samples> && std::same_as<feature_type_t<Samples>, Data>
+std::vector<Data> KMeans<Data>::fit(const Samples& samples, const Function& centroids_initializer) {
+    return fit<Hamerly>(samples, centroids_initializer);
 }
 
 template <typename Data>
-template <typename SamplesIterator>
-std::vector<Data> KMeans<Data>::fit(const SamplesIterator& samples_range_first,
-                                    const SamplesIterator& samples_range_last,
-                                    std::size_t            n_features) {
-    // execute fit function with a default initialization algorithm
-    // kmeansplusplus::make_centroids || common::math::random::init_uniform
-    return fit<Hamerly>(samples_range_first,
-                        samples_range_last,
-                        n_features,
-                        kmeansplusplus::make_centroids<SamplesIterator>);
+template <typename Samples>
+    requires floating_samples_view<Samples> && std::same_as<feature_type_t<Samples>, Data>
+std::vector<Data> KMeans<Data>::fit(const Samples& samples) {
+    return fit<Hamerly>(samples);
 }
 
 template <typename Data>
-template <typename SamplesIterator>
-std::vector<Data> KMeans<Data>::forward(const SamplesIterator& samples_range_first,
-                                        const SamplesIterator& samples_range_last,
-                                        std::size_t            n_features) const {
-    return kmeans::utils::samples_to_nearest_centroid_distances(samples_range_first,
-                                                                samples_range_last,
-                                                                n_features,
-                                                                centroids_);
+template <floating_samples_view Samples>
+std::vector<Data> KMeans<Data>::forward(const Samples& samples) const {
+    return kmeans::utils::samples_to_nearest_centroid_distances(samples, centroids_);
 }
 
 template <typename Data>
-template <typename SamplesIterator>
-std::vector<std::size_t> KMeans<Data>::predict(const SamplesIterator& samples_range_first,
-                                               const SamplesIterator& samples_range_last,
-                                               std::size_t            n_features) const {
-    return kmeans::utils::samples_to_nearest_centroid_indices(samples_range_first,
-                                                              samples_range_last,
-                                                              n_features,
-                                                              centroids_);
+template <floating_samples_view Samples>
+std::vector<std::size_t> KMeans<Data>::predict(const Samples& samples) const {
+    return kmeans::utils::samples_to_nearest_centroid_indices(samples, centroids_);
 }
 
 }  // namespace ffcl

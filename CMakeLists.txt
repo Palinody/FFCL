@@ -36,18 +36,13 @@ if(NOT CMAKE_BUILD_TYPE)
     message("No CMAKE_BUILD_TYPE specified: defaulting to Release")
 endif()
 
-# The library needs C++23. `std::mdspan` arrived in the standard library with GCC 16 (GCC 15 has no <mdspan>
-# header at all), and the interfaces are written against it. `std::submdspan` and `std::inplace_vector` are
-# C++26, so a row is a `std::span` and the library keeps its own small vector.
-set(FFCL_CXX_STANDARD "23" CACHE STRING "C++ standard the library is built with (23 or 26)")
-
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     message("Building in Debug mode")
-    add_compile_options(-std=c++${FFCL_CXX_STANDARD} -g -pg -O0)
+    add_compile_options(-std=c++23 -g -pg -O0)
 elseif(CMAKE_BUILD_TYPE STREQUAL "Release")
     message("Building in Release mode")
     add_compile_options(
-        -std=c++${FFCL_CXX_STANDARD}
+        -std=c++23
         -Ofast
         -march=native
         -Wall
@@ -121,7 +116,7 @@ set(HEADER_FILES
     include/ffcl/search/buffer/EdgesBuffer.hpp
 
     include/ffcl/datastruct/tree/kdtree/KDTree.hpp
-    include/ffcl/datastruct/tree/kdtree/KDNodeView.hpp
+    include/ffcl/datastruct/tree/kdtree/KDNode.hpp
     include/ffcl/datastruct/tree/kdtree/KDTreeAlgorithms.hpp
     include/ffcl/datastruct/tree/kdtree/policy/AxisSelectionPolicy.hpp
     include/ffcl/datastruct/tree/kdtree/policy/SplittingRulePolicy.hpp
@@ -138,41 +133,18 @@ set(HEADER_FILES
     include/ffcl/datastruct/graph/spanning_tree/CoreDistances.hpp
     include/ffcl/datastruct/graph/spanning_tree/ComponentShortestEdges.hpp
 
-    include/ffcl/datastruct/bounds/AABB.hpp
-    include/ffcl/datastruct/bounds/AABBWithCentroid.hpp
-    include/ffcl/datastruct/bounds/AABBSegmentsView.hpp
+    include/ffcl/datastruct/bounds/Segment.hpp
+    include/ffcl/datastruct/bounds/Box.hpp
     include/ffcl/datastruct/bounds/Ball.hpp
-    include/ffcl/datastruct/bounds/UnboundedBall.hpp
-    include/ffcl/datastruct/bounds/StaticBound.hpp
-    include/ffcl/datastruct/bounds/StaticBoundWithCentroid.hpp
-    include/ffcl/datastruct/bounds/BoxDistances.hpp
-    include/ffcl/datastruct/bounds/distances/MinDistance.hpp
-    include/ffcl/datastruct/bounds/segment/LowerBoundAndUpperBound.hpp
-    include/ffcl/datastruct/bounds/segment/LowerBoundAndLength.hpp
-    include/ffcl/datastruct/bounds/segment/StaticSegment.hpp
-    include/ffcl/datastruct/bounds/segment/distances/MinDistance.hpp
 
     include/ffcl/datastruct/matrix/PairwiseDistanceMatrix.hpp
     include/ffcl/datastruct/matrix/PairwiseDistanceMatrixDynamic.hpp
-    include/ffcl/datastruct/vector/FeaturesVector.hpp
-    include/ffcl/datastruct/vector/SmallVector.hpp
-    include/ffcl/datastruct/vector/FeaturesMask.hpp
     include/ffcl/datastruct/UnionFind.hpp
     include/ffcl/datastruct/ConcurrentUnionFind.hpp
-    include/ffcl/datastruct/Interval.hpp
     include/ffcl/datastruct/grid/SparseGrid.hpp
     include/ffcl/datastruct/grid/CellStencil.hpp
     include/ffcl/datastruct/grid/CellAdjacency.hpp
 
-    include/ffcl/range_image.hpp
-    include/ffcl/range_segmentation.hpp
-    include/ffcl/datastruct/range_image/RangeImage.hpp
-    include/ffcl/datastruct/range_image/SensorGeometry.hpp
-    include/ffcl/datastruct/range_image/PixelStencil.hpp
-    include/ffcl/datastruct/range_image/PixelNeighbourhood.hpp
-    include/ffcl/range_segmentation/RangeSegmentation.hpp
-
-    include/ffcl/common/Utils.hpp
     include/ffcl/common/Constraints.hpp
     include/ffcl/common/Views.hpp
     include/ffcl/common/Parallel.hpp
@@ -231,63 +203,54 @@ if(MODE STREQUAL "gtest")
     # One target per test translation unit, named after the file. The directory layout under
     # test/src mirrors include/ffcl so a header and its test are always in the same relative place.
     set(FFCL_TEST_SOURCES
-        test/src/common/UtilsTest.cpp
-        test/src/common/ConstraintsTest.cpp
-        test/src/common/ViewsTest.cpp
-        test/src/common/algorithms/SortingTest.cpp
-        test/src/common/algorithms/NthNearestTest.cpp
-        test/src/common/algorithms/RadixSortTest.cpp
-        test/src/common/math/ArithmeticTest.cpp
-        test/src/common/math/ComparisonTest.cpp
-        test/src/common/math/InfinityTest.cpp
-        test/src/common/math/linear_algebra/TransposeTest.cpp
-        test/src/common/math/linear_algebra/TranslationTest.cpp
-        test/src/common/math/random/DistributionsTest.cpp
-        test/src/common/math/random/SamplingTest.cpp
-        test/src/common/math/random/VosesAliasMethodTest.cpp
-        test/src/common/math/statistics/StatisticsTest.cpp
-        test/src/common/math/heuristics/DistancesTest.cpp
-        test/src/common/math/heuristics/SilhouetteMethodTest.cpp
+    test/src/common/ConstraintsTest.cpp
+    test/src/common/ViewsTest.cpp
+    test/src/common/algorithms/SortingTest.cpp
+    test/src/common/algorithms/NthNearestTest.cpp
+    test/src/common/algorithms/RadixSortTest.cpp
+    test/src/common/math/ArithmeticTest.cpp
+    test/src/common/math/ComparisonTest.cpp
+    test/src/common/math/InfinityTest.cpp
+    test/src/common/math/linear_algebra/TransposeTest.cpp
+    test/src/common/math/linear_algebra/TranslationTest.cpp
+    test/src/common/math/random/DistributionsTest.cpp
+    test/src/common/math/random/SamplingTest.cpp
+    test/src/common/math/random/VosesAliasMethodTest.cpp
+    test/src/common/math/statistics/StatisticsTest.cpp
+    test/src/common/math/heuristics/DistancesTest.cpp
+    test/src/common/math/heuristics/SilhouetteMethodTest.cpp
 
-        test/src/datastruct/UnionFindTest.cpp
-        test/src/datastruct/ConcurrentUnionFindTest.cpp
-        test/src/datastruct/IntervalTest.cpp
-        test/src/datastruct/vector/FeaturesVectorTest.cpp
-        test/src/datastruct/vector/SmallVectorTest.cpp
-        test/src/datastruct/vector/FeaturesMaskTest.cpp
-        test/src/datastruct/matrix/PairwiseDistanceMatrixTest.cpp
-        test/src/datastruct/bounds/distance/BoundsDistanceTest.cpp
-        test/src/datastruct/grid/SparseGridTest.cpp
-        test/src/datastruct/grid/CellStencilTest.cpp
-        test/src/datastruct/grid/CellAdjacencyTest.cpp
-        test/src/datastruct/range_image/RangeImageTest.cpp
-        test/src/datastruct/range_image/SensorGeometryTest.cpp
-        test/src/datastruct/range_image/PixelStencilTest.cpp
-        test/src/datastruct/range_image/PixelNeighbourhoodTest.cpp
+    test/src/datastruct/UnionFindTest.cpp
+    test/src/datastruct/ConcurrentUnionFindTest.cpp
+    test/src/datastruct/bounds/BoxTest.cpp
+    test/src/datastruct/bounds/distance/BoundsDistanceTest.cpp
+    test/src/datastruct/matrix/PairwiseDistanceMatrixTest.cpp
+    test/src/datastruct/grid/SparseGridTest.cpp
+    test/src/datastruct/grid/CellStencilTest.cpp
+    test/src/datastruct/grid/CellAdjacencyTest.cpp
 
-        test/src/datastruct/tree/kdtree/KDTreeTest.cpp
-        test/src/datastruct/tree/kdtree/KDTreeAlgorithmsTest.cpp
-        test/src/datastruct/tree/kdtree/policy/AxisSelectionPolicyTest.cpp
-        test/src/datastruct/tree/kdtree/policy/SplittingRulePolicyTest.cpp
-        test/src/datastruct/tree/kdtree/policy/MidpointRangeTest.cpp
-        test/src/datastruct/tree/single_linkage_cluster_tree/SingleLinkageClusterTreeTest.cpp
-        test/src/datastruct/tree/condensed_cluster_tree/CondensedClusterTreeTest.cpp
-        test/src/datastruct/graph/spanning_tree/BoruvkasAlgorithmTest.cpp
-        test/src/datastruct/graph/spanning_tree/ComponentShortestEdgesTest.cpp
+    test/src/datastruct/tree/kdtree/KDTreeTest.cpp
+    test/src/datastruct/tree/kdtree/KDTreeAlgorithmsTest.cpp
+    test/src/datastruct/tree/kdtree/policy/AxisSelectionPolicyTest.cpp
+    test/src/datastruct/tree/kdtree/policy/SplittingRulePolicyTest.cpp
+    test/src/datastruct/tree/kdtree/policy/MidpointRangeTest.cpp
+    test/src/datastruct/tree/single_linkage_cluster_tree/SingleLinkageClusterTreeTest.cpp
+    test/src/datastruct/tree/condensed_cluster_tree/CondensedClusterTreeTest.cpp
+    test/src/datastruct/graph/spanning_tree/BoruvkasAlgorithmTest.cpp
+    test/src/datastruct/graph/spanning_tree/ComponentShortestEdgesTest.cpp
 
-        test/src/search/SearchTest.cpp
-        test/src/search/buffer/UnsortedTest.cpp
-        test/src/search/buffer/WithMemoryTest.cpp
-        test/src/search/buffer/WithUnionFindTest.cpp
-        test/src/search/buffer/EdgesBufferTest.cpp
-        test/src/search/ClosestPairOfSamplesTest.cpp
+    test/src/search/SearchTest.cpp
+    test/src/search/buffer/UnsortedTest.cpp
+    test/src/search/buffer/WithMemoryTest.cpp
+    test/src/search/buffer/WithUnionFindTest.cpp
+    test/src/search/buffer/EdgesBufferTest.cpp
+    test/src/search/ClosestPairOfSamplesTest.cpp
 
-        test/src/dbscan/DBSCANTest.cpp
-        test/src/hdbscan/HDBSCANTest.cpp
-        test/src/kmeans/KMeansTest.cpp
-        test/src/kmedoids/KMedoidsTest.cpp
-        test/src/range_segmentation/RangeSegmentationTest.cpp
-    )
+    test/src/dbscan/DBSCANTest.cpp
+    test/src/hdbscan/HDBSCANTest.cpp
+    test/src/kmeans/KMeansTest.cpp
+    test/src/kmedoids/KMedoidsTest.cpp
+)
 
     foreach(test_source ${FFCL_TEST_SOURCES})
         get_filename_component(test_name ${test_source} NAME_WE)
@@ -302,14 +265,13 @@ if(MODE STREQUAL "gtest")
         PROPERTIES LABELS "utilities"
     )
     set_tests_properties(
-        UtilsTest ConstraintsTest ViewsTest StatisticsTest DistancesTest SilhouetteMethodTest
-        ArithmeticTest ComparisonTest InfinityTest TransposeTest TranslationTest
+        ConstraintsTest ViewsTest ArithmeticTest ComparisonTest InfinityTest StatisticsTest DistancesTest
+        SilhouetteMethodTest TransposeTest TranslationTest
         PROPERTIES LABELS "utilities"
     )
     set_tests_properties(
-        UnionFindTest ConcurrentUnionFindTest IntervalTest FeaturesVectorTest SmallVectorTest FeaturesMaskTest
-        PairwiseDistanceMatrixTest BoundsDistanceTest SparseGridTest CellStencilTest CellAdjacencyTest
-        RangeImageTest SensorGeometryTest PixelStencilTest PixelNeighbourhoodTest
+        UnionFindTest ConcurrentUnionFindTest BoxTest PairwiseDistanceMatrixTest BoundsDistanceTest SparseGridTest
+        CellStencilTest CellAdjacencyTest
         PROPERTIES LABELS "datastruct"
     )
     set_tests_properties(
@@ -326,7 +288,7 @@ if(MODE STREQUAL "gtest")
         PROPERTIES LABELS "search"
     )
     set_tests_properties(
-        DBSCANTest HDBSCANTest KMeansTest KMedoidsTest RangeSegmentationTest
+        DBSCANTest HDBSCANTest KMeansTest KMedoidsTest
         PROPERTIES LABELS "clustering"
     )
 endif()
@@ -340,6 +302,21 @@ endif()
 
 if(MODE STREQUAL "benchmark")
     include_directories(benchmark/include)
+
+    # The extents of the samples views the benchmark builds: "dynamic" (both counts at run time),
+    # "static_features" (the feature count a compile-time constant) or "static" (both counts compile-time
+    # constants; only the 10 000-sample datasets fit). See benchmark/include/ffcl/benchmark/Indexer.hpp.
+    set(FFCL_BENCH_EXTENTS "dynamic" CACHE STRING "dynamic | static_features | static")
+    if(FFCL_BENCH_EXTENTS STREQUAL "dynamic")
+        set(FFCL_BENCH_EXTENTS_VALUE 0)
+    elseif(FFCL_BENCH_EXTENTS STREQUAL "static_features")
+        set(FFCL_BENCH_EXTENTS_VALUE 1)
+    elseif(FFCL_BENCH_EXTENTS STREQUAL "static")
+        set(FFCL_BENCH_EXTENTS_VALUE 2)
+    else()
+        message(FATAL_ERROR "FFCL_BENCH_EXTENTS must be dynamic, static_features or static")
+    endif()
+    message("Benchmark samples view extents: ${FFCL_BENCH_EXTENTS}")
 
     add_executable(ffcl_benchmark
         benchmark/src/main.cpp
@@ -356,7 +333,8 @@ if(MODE STREQUAL "benchmark")
 
     # The benchmark resolves the repository root from this definition, so it finds benchmark/bin/ from
     # any build directory (benchmark/build included).
-    target_compile_definitions(ffcl_benchmark PRIVATE FFCL_REPO_ROOT="${CMAKE_SOURCE_DIR}")
+    target_compile_definitions(ffcl_benchmark PRIVATE FFCL_REPO_ROOT="${CMAKE_SOURCE_DIR}"
+                                                      FFCL_BENCH_EXTENTS=${FFCL_BENCH_EXTENTS_VALUE})
 
     # Single-dataset driver, used for ad-hoc timings.
     add_executable(BoruvkasRunner benchmark/src/tools/BoruvkasRunner.cpp)

@@ -8,6 +8,7 @@
 // lock free - a failed compare-and-swap only means another thread linked the same root first, so the
 // merge is retried.
 
+#include "ffcl/common/Constraints.hpp"
 #include <atomic>
 #include <cstddef>
 #include <utility>
@@ -18,7 +19,7 @@ namespace ffcl::datastruct {
 template <typename Index>
 class ConcurrentUnionFind {
   public:
-    static_assert(std::is_trivial_v<Index>, "Index must be trivial.");
+    static_assert(sample_index<Index>, "ConcurrentUnionFind: Index must be an unsigned integral type (it subscripts the parent array).");
 
     explicit ConcurrentUnionFind(std::size_t n_samples)
       : parents_(n_samples) {

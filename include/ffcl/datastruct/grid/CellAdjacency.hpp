@@ -18,7 +18,6 @@
 #include "ffcl/common/Parallel.hpp"
 
 #include "ffcl/common/algorithms/Sorting.hpp"
-#include "ffcl/common/Utils.hpp"
 
 #include "ffcl/datastruct/grid/CellStencil.hpp"
 

@@ -1,7 +1,6 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
-#include "ffcl/common/Utils.hpp"
 #include "ffcl/common/math/random/Distributions.hpp"
 
 #include <map>

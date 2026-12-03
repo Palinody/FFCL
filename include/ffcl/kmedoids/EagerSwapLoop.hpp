@@ -15,7 +15,8 @@
 // it and was rejected, so the sequence of applied swaps is the same as the sequential one.
 
 #include "ffcl/common/Parallel.hpp"
-#include "ffcl/common/Utils.hpp"
+
+#include <algorithm>
 
 #include <cstddef>
 #include <vector>
@@ -40,7 +41,7 @@ inline auto eager_swap_batch_size(std::size_t n_samples) -> std::size_t {
     }
     return std::min(n_samples, std::max<std::size_t>(1, kCandidatesPerThread * n_threads));
 #else
-    common::ignore_parameters(n_samples);
+    (void)n_samples;
     return 1;
 #endif
 }

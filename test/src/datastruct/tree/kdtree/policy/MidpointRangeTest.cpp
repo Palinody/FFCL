@@ -1,91 +1,64 @@
 #include <gtest/gtest.h>
 
+#include "ffcl/common/Views.hpp"
 #include "ffcl/datastruct/tree/kdtree/policy/SplittingRulePolicy.hpp"
 
 #include "base_fixtures/ClusteringFixtures.hpp"
 
-#include <algorithm>
 #include <cstddef>
+#include <span>
 #include <vector>
 
 namespace {
 
-using IndicesIterator = std::vector<std::size_t>::iterator;
-using SamplesIterator = std::vector<float>::iterator;
+using IndicesType  = std::span<std::size_t>;
+using SamplesType  = ffcl::SamplesView<float>;
+using MidpointRule = ffcl::datastruct::kdtree::policy::MidpointRange<IndicesType, SamplesType>;
 
-using MidpointRule = ffcl::datastruct::kdtree::policy::MidpointRange<IndicesIterator, SamplesIterator>;
-
-// The contract the build relies on: the pivot is the last element of the left range, so it stays owned by
-// the left child and the leaves still cover every sample exactly once; every value on the right is
-// strictly greater than the pivot, so `query < pivot ? left : right` routes correctly.
+// The pivot is the largest value on the left side and every value on the right is strictly greater, so the query
+// routing (`query < pivot ? left : right`) and the node boxes stay valid.
 TEST(MidpointRangeTest, PivotIsTheLargestValueOnTheLeftAndTheRightIsStrictlyGreater) {
-    auto&      data       = ffcl::fixtures::two_blobs();
-    const auto n_features = std::size_t{2};
+    auto&      data    = ffcl::fixtures::two_blobs();
+    const auto samples = ffcl::make_samples_view(data, 2);
+    auto       indices = ffcl::fixtures::make_indices(data.size() / 2);
 
-    auto indices = ffcl::fixtures::make_indices(data.size() / n_features);
+    const auto split = MidpointRule{}(IndicesType(indices), samples, /*feature_index=*/0);
 
-    const auto rule = MidpointRule{};
+    ASSERT_FALSE(split.left.empty()) << "the left side must not be empty";
+    ASSERT_FALSE(split.right.empty()) << "the right side must not be empty";
+    EXPECT_EQ(split.pivot.data(), split.left.data() + split.left.size() - 1) << "the pivot is the last element on the left";
+    EXPECT_EQ(split.pivot.data() + 1, split.right.data());
+    EXPECT_EQ(split.pivot[0], indices[split.pivot_position]);
 
-    const auto [pivot_index, left_range, median_range, right_range] =
-        rule(indices.begin(), indices.end(), data.begin(), data.end(), n_features, /*feature_index=*/0);
-
-    ASSERT_FALSE(left_range.first == left_range.second) << "the left side must not be empty";
-    ASSERT_FALSE(right_range.first == right_range.second) << "the right side must not be empty";
-
-    EXPECT_EQ(median_range.first, std::prev(left_range.second)) << "the pivot is the last element on the left";
-    EXPECT_EQ(median_range.second, right_range.first);
-    EXPECT_EQ(pivot_index, *median_range.first);
-
-    const auto pivot_value = data[pivot_index * n_features];
-
-    for (auto index_it = left_range.first; index_it != left_range.second; ++index_it) {
-        EXPECT_LE(data[*index_it * n_features], pivot_value);
+    const auto pivot_value = ffcl::element(samples, static_cast<std::size_t>(split.pivot[0]), std::size_t{0});
+    for (const auto index : split.left) {
+        EXPECT_LE(ffcl::element(samples, static_cast<std::size_t>(index), std::size_t{0}), pivot_value);
     }
-    for (auto index_it = right_range.first; index_it != right_range.second; ++index_it) {
-        EXPECT_GT(data[*index_it * n_features], pivot_value);
+    for (const auto index : split.right) {
+        EXPECT_GT(ffcl::element(samples, static_cast<std::size_t>(index), std::size_t{0}), pivot_value);
     }
 }
 
-// The three ranges must partition the input: nothing lost, nothing duplicated.
 TEST(MidpointRangeTest, TheRangesPartitionTheInput) {
-    auto&      data       = ffcl::fixtures::two_blobs();
-    const auto n_features = std::size_t{2};
+    auto& data    = ffcl::fixtures::two_blobs();
+    auto  indices = ffcl::fixtures::make_indices(data.size() / 2);
 
-    auto indices = ffcl::fixtures::make_indices(data.size() / n_features);
+    const auto split = MidpointRule{}(IndicesType(indices), ffcl::make_samples_view(data, 2), /*feature_index=*/0);
 
-    const auto rule = MidpointRule{};
-
-    const auto [pivot_index, left_range, median_range, right_range] =
-        rule(indices.begin(), indices.end(), data.begin(), data.end(), n_features, /*feature_index=*/0);
-
-    (void)pivot_index;
-    (void)median_range;
-
-    EXPECT_EQ(std::distance(left_range.first, left_range.second) + std::distance(right_range.first, right_range.second),
-              static_cast<std::ptrdiff_t>(indices.size()));
-    EXPECT_EQ(left_range.second, right_range.first);
+    EXPECT_EQ(split.left.size() + split.right.size(), indices.size());
+    EXPECT_EQ(split.left.data() + split.left.size(), split.right.data());
 }
 
-// All values equal on the axis: the midpoint has no extent, so it must fall back to the median rather than
-// leaving one side empty.
+// When the axis has no extent the midpoint cannot split, and the rule falls back to the median.
 TEST(MidpointRangeTest, FallsBackToTheMedianWhenTheAxisHasNoExtent) {
-    auto       data       = std::vector<float>{0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 2.0F, 0.0F, 3.0F};
-    const auto n_features = std::size_t{2};
+    auto data    = std::vector<float>{0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 2.0F, 0.0F, 3.0F};
+    auto indices = ffcl::fixtures::make_indices(data.size() / 2);
 
-    auto indices = ffcl::fixtures::make_indices(data.size() / n_features);
+    const auto split = MidpointRule{}(IndicesType(indices), ffcl::make_samples_view(data, 2), /*feature_index=*/0);
 
-    const auto rule = MidpointRule{};
-
-    const auto [pivot_index, left_range, median_range, right_range] =
-        rule(indices.begin(), indices.end(), data.begin(), data.end(), n_features, /*feature_index=*/0);
-
-    (void)pivot_index;
-    (void)median_range;
-
-    EXPECT_FALSE(left_range.first == left_range.second);
-    EXPECT_FALSE(right_range.first == right_range.second);
-    EXPECT_EQ(std::distance(left_range.first, left_range.second) + std::distance(right_range.first, right_range.second),
-              static_cast<std::ptrdiff_t>(indices.size()));
+    EXPECT_FALSE(split.left.empty());
+    EXPECT_FALSE(split.right.empty());
+    EXPECT_EQ(split.left.size() + split.right.size(), indices.size());
 }
 
 }  // namespace

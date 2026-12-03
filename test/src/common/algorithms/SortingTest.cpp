@@ -1,5 +1,5 @@
 #include "ffcl/common/algorithms/Sorting.hpp"
-#include "ffcl/common/Utils.hpp"
+#include "ffcl/common/Views.hpp"
 
 #include "Range2DBaseFixture.hpp"
 
@@ -10,6 +10,7 @@
 #include <numeric>
 #include <limits>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include <iostream>
@@ -49,28 +50,39 @@ class SortingTestFixture : public Range2DBaseFixture<DataType> {
 using DataTypes = ::testing::Types<int, std::size_t, float, double>;
 TYPED_TEST_SUITE(SortingTestFixture, DataTypes);
 
-TYPED_TEST(SortingTestFixture, MedianIndexOfThreeRangesTest) {
-    // index has to be either 0, median or last index
+namespace {
 
-    // the number of times to perform the tests
+// The rows of `data` (row-major, `n_features` columns) in the order `indices` lists them.
+template <typename DataType>
+auto rows_in_order(const std::vector<DataType>& data, const std::vector<std::size_t>& indices, std::size_t n_features) {
+    auto ordered = std::vector<DataType>();
+    ordered.reserve(data.size());
+    for (const auto index : indices) {
+        ordered.insert(ordered.end(), data.begin() + index * n_features, data.begin() + (index + 1) * n_features);
+    }
+    return ordered;
+}
+
+template <typename DataType>
+auto row_of(const std::vector<DataType>& data, std::size_t row, std::size_t n_features) {
+    return std::vector<DataType>(data.begin() + row * n_features, data.begin() + (row + 1) * n_features);
+}
+
+}  // namespace
+
+TYPED_TEST(SortingTestFixture, MedianIndexOfThreeRangesTest) {
+    // the index is the first, the middle or the last one
     for (std::size_t test_index = 0; test_index < this->n_random_tests_; ++test_index) {
-        // tests on data from 1 to this->max_n_samples_ samples
         for (std::size_t samples = this->min_n_samples_; samples <= this->max_n_samples_; ++samples) {
-            // tests on data from 1 to this->n_features_ features
             for (std::size_t features = 1; features <= this->n_features_; ++features) {
                 const auto data =
                     this->generate_random_uniform_vector(samples, features, this->lower_bound_, this->upper_bound_);
-
                 const auto data_indices = this->generate_indices(samples);
+                const auto view         = ffcl::make_samples_view(data, features);
 
-                // test on all the possible feature data_indices
                 for (std::size_t feature_index = 0; feature_index < features; ++feature_index) {
-                    const auto index = ffcl::common::algorithms::median_index_of_three(data_indices.begin(),
-                                                                                       data_indices.end(),
-                                                                                       data.begin(),
-                                                                                       data.end(),
-                                                                                       features,
-                                                                                       feature_index);
+                    const auto index = ffcl::common::algorithms::median_index_of_three(
+                        std::span<const std::size_t>(data_indices), view, feature_index);
 
                     ASSERT_TRUE(index == 0 || index == (samples - 1) / 2 || index == samples - 1);
                 }
@@ -80,64 +92,28 @@ TYPED_TEST(SortingTestFixture, MedianIndexOfThreeRangesTest) {
 }
 
 TYPED_TEST(SortingTestFixture, PartitionAroundNTHRangeTest) {
-    // range values should be equal to one of the ranges at row 0, median or last row
-
-    // the number of times to perform the tests
+    // after the partition, the keys before the pivot are smaller and the keys after it are not
     for (std::size_t test_index = 0; test_index < this->n_random_tests_; ++test_index) {
-        // tests on data from 1 to this->max_n_samples_ samples
         for (std::size_t samples = this->min_n_samples_; samples <= this->max_n_samples_; ++samples) {
-            // tests on data from 1 to this->n_features_ features
             for (std::size_t features = 1; features <= this->n_features_; ++features) {
-                auto data =
+                const auto data =
                     this->generate_random_uniform_vector(samples, features, this->lower_bound_, this->upper_bound_);
+                auto       data_indices = this->generate_indices(samples);
+                const auto view         = ffcl::make_samples_view(data, features);
 
-                auto data_indices = this->generate_indices(samples);
-
-                // test on all the possible feature indices
                 for (std::size_t feature_index = 0; feature_index < features; ++feature_index) {
-                    // check on all the possible pivot indices
                     for (std::size_t pivot_index = 0; pivot_index < samples; ++pivot_index) {
-                        const auto new_pivot_index = ffcl::common::algorithms::partition_fat_pivot(data_indices.begin(),
-                                                                                                   data_indices.end(),
-                                                                                                   data.begin(),
-                                                                                                   data.end(),
-                                                                                                   features,
-                                                                                                   pivot_index,
-                                                                                                   feature_index);
+                        const auto new_pivot_index = ffcl::common::algorithms::partition_fat_pivot(
+                            std::span(data_indices), view, pivot_index, feature_index);
 
-                        // the values before the pivot according to the feature_index dimension should be less
-                        // the values after the pivot according to the feature_index dimension should be greater or
-                        // equal
-                        const auto res = this->is_pivot_faulty(data_indices.begin(),
-                                                               data_indices.end(),
-                                                               data.begin(),
-                                                               data.end(),
-                                                               features,
-                                                               new_pivot_index,
-                                                               feature_index);
+                        const auto res = this->is_pivot_faulty(
+                            std::span<const std::size_t>(data_indices), view, new_pivot_index, feature_index);
 
-                        // print only if this->is_pivot_faulty returned values (meaning that its not valid)
                         if (res.has_value()) {
-                            printf("n_samples: %ld, n_features: %ld\n", samples, features);
-                            printf("pivot_index: %ld, feature_index: %ld\n", pivot_index, feature_index);
-
-                            const auto pivot_value = data[new_pivot_index * features + feature_index];
-
-                            const auto [not_pivot_index, not_pivot_value] = res.value();
-                            if (not_pivot_index < new_pivot_index) {
-                                std::cout << "Error, expected: not_pivot[" << not_pivot_index << "] < "
-                                          << "pivot[" << new_pivot_index << "] but got: " << not_pivot_value << " < "
-                                          << pivot_value << ", which is wrong.\n";
-
-                            } else {
-                                std::cout << "Error, expected: not_pivot[" << not_pivot_index << "] >= "
-                                          << "pivot[" << new_pivot_index << "] but got: " << not_pivot_value
-                                          << " >= " << pivot_value << ", which is wrong.\n";
-                            }
-                            printf("\n");
+                            std::cout << "n_samples " << samples << ", pivot_index " << pivot_index << ", faulty sample "
+                                      << res->first << " with value " << res->second << "\n";
                             this->print_data(data, features);
                         }
-                        // the pivot is valid if it didn't return std::nullopt
                         ASSERT_TRUE(!res.has_value());
                     }
                 }
@@ -147,49 +123,25 @@ TYPED_TEST(SortingTestFixture, PartitionAroundNTHRangeTest) {
 }
 
 TYPED_TEST(SortingTestFixture, QuickselectRangeTest) {
-    // the number of times to perform the tests
     for (std::size_t test_index = 0; test_index < this->n_random_tests_; ++test_index) {
-        // tests on data from 1 to this->max_n_samples_ samples
         for (std::size_t samples = this->min_n_samples_; samples <= this->max_n_samples_; ++samples) {
-            // tests on data from 1 to this->n_features_ features
             for (std::size_t features = 1; features <= this->n_features_; ++features) {
-                // tests on all the nth smallest elements at the target feature_index
                 for (std::size_t kth_smallest_index = 0; kth_smallest_index < samples; ++kth_smallest_index) {
-                    // test on all the possible feature indices
                     for (std::size_t feature_index = 0; feature_index < features; ++feature_index) {
-                        auto ascending_elements_array = this->generate_ascending_elements_array(samples * features);
+                        const auto ascending = this->generate_ascending_elements_array(samples * features);
+                        const auto shuffled  = this->shuffle_by_row(ascending, features);
 
                         auto data_indices = this->generate_indices(samples);
 
-                        auto shuffled_ascending_elements_array = this->shuffle_by_row(ascending_elements_array.begin(),
-                                                                                      ascending_elements_array.end(),
-                                                                                      features);
+                        const auto pivot = ffcl::common::algorithms::quickselect_fat_pivot(
+                            std::span(data_indices), ffcl::make_samples_view(shuffled, features), kth_smallest_index, feature_index);
 
-                        const auto [kth_smallest_index_begin, kth_smallest_index_end] =
-                            ffcl::common::algorithms::quickselect_fat_pivot(data_indices.begin(),
-                                                                            data_indices.end(),
-                                                                            shuffled_ascending_elements_array.begin(),
-                                                                            shuffled_ascending_elements_array.end(),
-                                                                            features,
-                                                                            kth_smallest_index,
-                                                                            feature_index);
-
-                        // the range returned from quickselect should be the same as in the sorted dataset at index
-                        // kth_smallest_index
-                        ASSERT_TRUE(this->ranges_equality(
-                            shuffled_ascending_elements_array.begin() + *kth_smallest_index_begin * features,
-                            shuffled_ascending_elements_array.begin() + *kth_smallest_index_begin * features + features,
-                            ascending_elements_array.begin() + kth_smallest_index * features,
-                            ascending_elements_array.begin() + kth_smallest_index * features + features));
-
-                        // also check that the indices at kth_smallest_index are mapping to the correct range in the
-                        // original dataset
-                        ASSERT_TRUE(this->ranges_equality(
-                            shuffled_ascending_elements_array.begin() + data_indices[kth_smallest_index] * features,
-                            shuffled_ascending_elements_array.begin() + data_indices[kth_smallest_index] * features +
-                                features,
-                            ascending_elements_array.begin() + kth_smallest_index * features,
-                            ascending_elements_array.begin() + kth_smallest_index * features + features));
+                        // the pivot is the sample that sits at `kth_smallest_index` once sorted
+                        ASSERT_EQ(pivot.size(), 1u);
+                        ASSERT_EQ(row_of(shuffled, pivot[0], features), row_of(ascending, kth_smallest_index, features));
+                        // and the index array points to it at that position
+                        ASSERT_EQ(row_of(shuffled, data_indices[kth_smallest_index], features),
+                                  row_of(ascending, kth_smallest_index, features));
                     }
                 }
             }
@@ -198,55 +150,25 @@ TYPED_TEST(SortingTestFixture, QuickselectRangeTest) {
 }
 
 TYPED_TEST(SortingTestFixture, QuicksortRangeTest) {
-    // the number of times to perform the tests
     for (std::size_t test_index = 0; test_index < this->n_random_tests_; ++test_index) {
-        // tests on data from 1 to this->max_n_samples_ samples
         for (std::size_t samples = this->min_n_samples_; samples <= this->max_n_samples_; ++samples) {
-            // tests on data from 1 to this->n_features_ features
             for (std::size_t features = 1; features <= this->n_features_; ++features) {
-                // tests on all the nth smallest elements at the target feature_index
                 for (std::size_t pivot_index = 0; pivot_index < samples; ++pivot_index) {
-                    // test on all the possible feature indices
                     for (std::size_t feature_index = 0; feature_index < features; ++feature_index) {
-                        auto ascending_elements_array = this->generate_ascending_elements_array(samples * features);
+                        const auto ascending = this->generate_ascending_elements_array(samples * features);
+                        const auto shuffled  = this->shuffle_by_row(ascending, features);
 
                         auto data_indices = this->generate_indices(samples);
 
-                        auto shuffled_ascending_elements_array = this->shuffle_by_row(ascending_elements_array.begin(),
-                                                                                      ascending_elements_array.end(),
-                                                                                      features);
+                        // where the initial pivot ends up once sorted
+                        const auto new_pivot_index = ffcl::common::algorithms::quicksort(
+                            std::span(data_indices), ffcl::make_samples_view(shuffled, features), pivot_index, feature_index);
 
-                        // new_pivot_index indicates where the original pivot has moved after quicksort
-                        const auto new_pivot_index =
-                            ffcl::common::algorithms::quicksort(data_indices.begin(),
-                                                                data_indices.end(),
-                                                                shuffled_ascending_elements_array.begin(),
-                                                                shuffled_ascending_elements_array.end(),
-                                                                features,
-                                                                pivot_index,
-                                                                feature_index);
+                        // the rows in the order of the sorted index array are the ascending dataset
+                        const auto sorted = rows_in_order(shuffled, data_indices, features);
 
-                        // sort the shuffled_ascending_elements_array with the index vector remapped inplace by
-                        // quicksort
-                        shuffled_ascending_elements_array =
-                            ffcl::common::remap_ranges_from_indices(data_indices,
-                                                                    shuffled_ascending_elements_array,
-                                                                    features);
-
-                        // the data sorted by quickselect should now be the same as the original dataset
-                        // shuffled_ascending_elements_array has been sorted inplace by quicksort
-                        ASSERT_TRUE(this->ranges_equality(shuffled_ascending_elements_array.begin(),
-                                                          shuffled_ascending_elements_array.end(),
-                                                          ascending_elements_array.begin(),
-                                                          ascending_elements_array.end()));
-
-                        // the data at new_pivot_index in the shuffled dataset sorted by quickselect should be equal to
-                        // the original dataset
-                        ASSERT_TRUE(this->ranges_equality(
-                            shuffled_ascending_elements_array.begin() + new_pivot_index * features,
-                            shuffled_ascending_elements_array.begin() + new_pivot_index * features + features,
-                            ascending_elements_array.begin() + new_pivot_index * features,
-                            ascending_elements_array.begin() + new_pivot_index * features + features));
+                        ASSERT_EQ(sorted, ascending);
+                        ASSERT_EQ(row_of(sorted, new_pivot_index, features), row_of(ascending, new_pivot_index, features));
                     }
                 }
             }

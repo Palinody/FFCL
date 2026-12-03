@@ -1,47 +1,56 @@
 #pragma once
 
-#include "ffcl/common/Utils.hpp"
+#include "ffcl/common/Views.hpp"
 #include "ffcl/common/algorithms/Sorting.hpp"
+#include "ffcl/common/math/Arithmetic.hpp"
+#include "ffcl/common/math/Comparison.hpp"
 #include "ffcl/common/math/random/Distributions.hpp"
 #include "ffcl/common/math/random/Sampling.hpp"
 #include "ffcl/common/math/statistics/Statistics.hpp"
-#include "ffcl/datastruct/Interval.hpp"
-#include "ffcl/datastruct/vector/SmallVector.hpp"
+#include "ffcl/datastruct/bounds/Box.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
-#include <cstddef>  // std::size_t
+#include <cstddef>
 #include <limits>
+#include <span>
 #include <vector>
 
 namespace ffcl::datastruct::kdtree::algorithms {
 
-// The feature with the largest extent on the node's box. An empty `feature_mask` makes every feature a
-// candidate.
-template <typename Bound>
-std::size_t select_longest_axis(const Bound& bound, const std::vector<std::size_t>& feature_mask = {}) {
-    using DataType = typename Bound::ValueType;
+// How a node's indices are split. Every span is a window into the node's own index span:
+//  - `left` holds the samples routed left, the pivot included as its last element (so the leaves cover every
+//    sample exactly once);
+//  - `pivot` is the one-element window of the pivot;
+//  - `right` holds the samples routed right, every key strictly greater than the pivot's.
+// `pivot_position` is the pivot's position in the node's index span.
+template <typename IndexType>
+struct Split {
+    std::size_t           pivot_position;
+    std::span<IndexType>  left;
+    std::span<IndexType>  pivot;
+    std::span<IndexType>  right;
+};
 
-    static_assert(std::is_trivial_v<DataType>, "DataType must be trivial.");
-
+// The feature with the largest extent of the box. An empty `feature_mask` makes every feature a candidate.
+template <bounds::box_range Box>
+std::size_t select_longest_axis(const Box& box, std::span<const std::size_t> feature_mask = {}) {
     const auto range_of = [&](std::size_t feature_index) {
-        return common::abs(bound.segment_at(feature_index).upper_bound() - bound.segment_at(feature_index).lower_bound());
+        return common::abs(box[feature_index].upper_bound() - box[feature_index].lower_bound());
     };
-
-    const auto n_candidates = feature_mask.empty() ? bound.n_features() : feature_mask.size();
+    const auto n_candidates = feature_mask.empty() ? std::ranges::size(box) : feature_mask.size();
     const auto candidate_of = [&](std::size_t position) {
         return feature_mask.empty() ? position : feature_mask[position];
     };
-
     // Start from the first candidate rather than from zero, so a box with no extent at all still returns a
     // feature the mask allows instead of feature 0.
     std::size_t argmax_feature_index = candidate_of(0);
-    DataType    max_range            = range_of(argmax_feature_index);
+    auto        max_range            = range_of(argmax_feature_index);
 
     for (std::size_t position = 1; position < n_candidates; ++position) {
         const auto feature_index = candidate_of(position);
         const auto range         = range_of(feature_index);
-
         // strict, so ties keep the first candidate, the same choice `std::max_element` made
         if (range > max_range) {
             max_range            = range;
@@ -51,17 +60,14 @@ std::size_t select_longest_axis(const Bound& bound, const std::vector<std::size_
     return argmax_feature_index;
 }
 
-// Longest axis of the tight box around exactly two samples, without building the box. An empty
-// `feature_mask` makes every feature a candidate.
-template <typename IndicesIterator, typename SamplesIterator>
-std::size_t select_longest_axis_of_two_samples(const IndicesIterator&          indices_range_first,
-                                               const SamplesIterator&          samples_range_first,
-                                               std::size_t                     n_features,
-                                               const std::vector<std::size_t>& feature_mask) {
-    using DataType = typename std::iterator_traits<SamplesIterator>::value_type;
-
-    const auto first_sample  = samples_range_first + indices_range_first[0] * n_features;
-    const auto second_sample = samples_range_first + indices_range_first[1] * n_features;
+// Longest axis of the tight box around exactly the two samples `indices` lists, without building the box. An
+// empty `feature_mask` makes every feature a candidate.
+template <indices_span Indices, samples_view Samples>
+std::size_t select_longest_axis_of_two_samples(const Indices&               indices,
+                                               const Samples&               samples,
+                                               std::span<const std::size_t> feature_mask) {
+    const auto first_sample  = row(samples, static_cast<std::size_t>(indices[0]));
+    const auto second_sample = row(samples, static_cast<std::size_t>(indices[1]));
 
     // the same comparison `select_longest_axis` makes on a box built from these two samples
     const auto range_of = [&](std::size_t feature_index) {
@@ -70,14 +76,12 @@ std::size_t select_longest_axis_of_two_samples(const IndicesIterator&          i
 
         return common::abs(lower_bound - upper_bound);
     };
-
-    const auto n_candidates = feature_mask.empty() ? n_features : feature_mask.size();
+    const auto n_candidates = feature_mask.empty() ? n_features(samples) : feature_mask.size();
     const auto candidate_of = [&](std::size_t position) {
         return feature_mask.empty() ? position : feature_mask[position];
     };
-
     std::size_t argmax_feature_index = candidate_of(0);
-    DataType    max_range            = range_of(argmax_feature_index);
+    auto        max_range            = range_of(argmax_feature_index);
 
     for (std::size_t position = 1; position < n_candidates; ++position) {
         const auto feature_index = candidate_of(position);
@@ -91,60 +95,50 @@ std::size_t select_longest_axis_of_two_samples(const IndicesIterator&          i
     return argmax_feature_index;
 }
 
-// The feature of largest variance over a sample of the node's indices. An empty `feature_mask` makes
-// every feature a candidate.
-template <typename IndicesIterator, typename SamplesIterator, typename Bound>
-std::size_t select_largest_variance_axis(const IndicesIterator&          indices_range_first,
-                                         const IndicesIterator&          indices_range_last,
-                                         const SamplesIterator&          samples_range_first,
-                                         const SamplesIterator&          samples_range_last,
-                                         std::size_t                     n_features,
-                                         double                          n_samples_rate,
-                                         const std::vector<std::size_t>& feature_mask = {}) {
+// The feature of largest variance over a random sample (a fraction `n_samples_rate` of the node). An empty
+// `feature_mask` makes every feature a candidate.
+template <indices_span Indices, samples_view Samples>
+std::size_t select_largest_variance_axis(const Indices&               indices,
+                                         const Samples&               samples,
+                                         double                       n_samples_rate,
+                                         std::span<const std::size_t> feature_mask = {}) {
     assert(n_samples_rate >= 0 && n_samples_rate <= 1);
 
-    static_assert(common::is_iterator<IndicesIterator>::value, "IndicesIterator is not an iterator");
-    static_assert(common::is_iterator<SamplesIterator>::value, "SamplesIterator is not an iterator");
+    constexpr auto kNFeatures = static_n_features_v<Samples>;
 
-    using IndexType = typename std::iterator_traits<IndicesIterator>::value_type;
-    using DataType  = typename std::iterator_traits<SamplesIterator>::value_type;
+    const std::size_t n_node_samples   = indices.size();
+    const std::size_t n_features_value = n_features(samples);
 
-    static_assert(std::is_integral_v<IndexType>, "IndexType must be integer.");
-    static_assert(std::is_trivial_v<DataType>, "DataType must be trivial.");
+    // the number of samples drawn, as a fraction of the node
+    const std::size_t n_choices = n_samples_rate * n_node_samples;
 
-    const std::size_t n_samples = std::distance(indices_range_first, indices_range_last);
-
-    // set the number of samples as a fraction of the input
-    const std::size_t n_choices = n_samples_rate * n_samples;
-
-    // select the axis based on variance only if the number of selected samples is greater than 2
+    // the variance is estimated from the draws only when there are more than two of them
     if (n_choices > 2 && feature_mask.empty()) {
-        // Sample in place: draw positions uniformly from the node's own index range and accumulate the
-        // per-feature sums directly. This runs once per internal node, so the sums live on the stack for
-        // the usual dimensions rather than in a heap block per node.
-        auto sum_per_feature         = datastruct::SmallVector<double, datastruct::kInlineFeatures>(n_features);
-        auto squared_sum_per_feature = datastruct::SmallVector<double, datastruct::kInlineFeatures>(n_features);
+        // Sample in place: draw positions uniformly from the node and accumulate the per-feature sums directly.
+        // With a static feature count the sums live in a `std::array`.
+        auto sum_per_feature         = make_features_array<double, kNFeatures>(n_features_value);
+        auto squared_sum_per_feature = make_features_array<double, kNFeatures>(n_features_value);
 
         for (std::size_t choice_index = 0; choice_index < n_choices; ++choice_index) {
-            const auto sample_index =
-                indices_range_first[common::math::random::uniform_distribution<std::size_t>(0, n_samples - 1)()];
+            const auto sample_index = static_cast<std::size_t>(
+                indices[common::math::random::uniform_distribution<std::size_t>(0, n_node_samples - 1)()]);
 
-            const auto sample_first = samples_range_first + static_cast<std::ptrdiff_t>(sample_index * n_features);
+            const auto sample = row(samples, sample_index);
 
-            for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
-                const auto value = static_cast<double>(sample_first[feature_index]);
+            for (std::size_t feature_index = 0; feature_index < n_features_value; ++feature_index) {
+                const auto value = static_cast<double>(sample[feature_index]);
                 sum_per_feature[feature_index] += value;
                 squared_sum_per_feature[feature_index] += value * value;
             }
         }
-        // variance of a sample of size m is E[x^2] - E[x]^2; the m / (m - 1) correction is a common
+        // the variance of a sample of size m is E[x^2] - E[x]^2; the m / (m - 1) correction is a common
         // positive factor for every feature, so it cannot change the argmax
         std::size_t argmax_feature_index = 0;
         auto        max_variance         = std::numeric_limits<double>::lowest();
 
         const auto n_choices_as_double = static_cast<double>(n_choices);
 
-        for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
+        for (std::size_t feature_index = 0; feature_index < n_features_value; ++feature_index) {
             const auto mean     = sum_per_feature[feature_index] / n_choices_as_double;
             const auto variance = squared_sum_per_feature[feature_index] / n_choices_as_double - mean * mean;
 
@@ -155,354 +149,155 @@ std::size_t select_largest_variance_axis(const IndicesIterator&          indices
         }
         return argmax_feature_index;
     }
-    // else if the number of samples is greater than or equal to the minimum number of samples to compute the variance,
-    // compute the variance with the minimum number of samples, which is 3
-    if (n_choices > 2 || n_samples > 2) {
+    // otherwise the variance is computed on at least three samples when the node has them
+    if (n_choices > 2 || n_node_samples > 2) {
         const auto n_selected     = n_choices > 2 ? n_choices : std::size_t{3};
-        const auto random_indices = common::math::random::select_n_elements(indices_range_first, indices_range_last, n_selected);
-        // return the feature index with the maximum variance
+        const auto random_indices = common::math::random::select_n_elements(indices, n_selected);
+        const auto random_span    = std::span<const typename decltype(random_indices)::value_type>(random_indices);
+
         if (feature_mask.empty()) {
-            return common::math::statistics::argmax_variance_per_feature(random_indices.begin(),
-                                                                         random_indices.end(),
-                                                                         samples_range_first,
-                                                                         samples_range_last,
-                                                                         n_features);
+            return common::math::statistics::argmax_variance_per_feature(random_span, samples);
         }
-        return common::math::statistics::argmax_variance_per_feature(random_indices.begin(),
-                                                                     random_indices.end(),
-                                                                     samples_range_first,
-                                                                     samples_range_last,
-                                                                     n_features,
-                                                                     feature_mask);
+        return common::math::statistics::argmax_variance_per_feature(random_span, samples, feature_mask);
     }
-    // select the axis according to the dimension with the most spread between 2 points
-    if (n_samples == 2) {
-        return select_longest_axis_of_two_samples(indices_range_first, samples_range_first, n_features, feature_mask);
+    // two samples: the axis of largest spread between them
+    if (n_node_samples == 2) {
+        return select_longest_axis_of_two_samples(indices, samples, feature_mask);
     }
-    // return a random axis among the candidates if there is only one sample left
+    // one sample: a random axis among the candidates
     if (feature_mask.empty()) {
-        return common::math::random::uniform_distribution<std::size_t>(0, n_features - 1)();
+        return common::math::random::uniform_distribution<std::size_t>(0, n_features_value - 1)();
     }
     return feature_mask[common::math::random::uniform_distribution<std::size_t>(0, feature_mask.size() - 1)()];
 }
 
-// Which selector `quickselect_median` uses. Both produce the same pivot convention (the pivot is the
-// leftmost key equal to the median, it is the last element of the left range, and every key on the right
-// is greater or equal), so the tree they build is the same; only the time to build it differs.
+// Which selector `quickselect_median` uses. Both produce the same pivot convention (the pivot is the leftmost
+// key equal to the median, it is the last element of the left range, and every key on the right is greater
+// or equal), so the tree they build is the same; only the time to build it differs.
 //
-// Measured on this machine with g++ 16, `-Ofast -march=native`, pinned to one core:
-//
-//  - one median selection over 10 000 indices with 2 features, 2 000 repetitions, shuffled input between
-//    repetitions: fat-pivot 115 to 119 us, `std::nth_element` 82 to 85 us, so introselect is 1.37 to 1.41
-//    times faster;
-//  - the full tree build with the median split rule, 10 000 samples, leaf sqrt(n)/3, depth 4*log2(n),
-//    median of 15 builds, best of 5 rounds, geometric mean over the seven 2-D datasets: fat-pivot 1.5%
-//    slower (fat/nth 1.015), and 1.0% slower over the seven 3-D datasets (fat/nth 1.010).
-//
-// Under g++ 11.4 the selection benchmark gives 94 to 95 us against 81 to 82 us, and the full 2-D build is a
-// wash (fat/nth 1.002). `std::nth_element` therefore wins on both toolchains and is the default; flipping
-// this constant is the whole change if a later one reverses it.
+// Measured on the i5-9600KF (g++ 11.4, -Ofast, 10 000 indices, 2 features, 2 000 repetitions of one median
+// selection): the fat-pivot quickselect is faster than `std::nth_element` there; on g++ 15 the order was the
+// other way round, so flipping this constant is the whole change.
 enum class MedianSelector { fat_pivot, nth_element };
 
 inline constexpr MedianSelector kMedianSelector = MedianSelector::nth_element;
 
-template <typename IndicesIterator, typename SamplesIterator>
-auto quickselect_median(const IndicesIterator& indices_range_first,
-                        const IndicesIterator& indices_range_last,
-                        const SamplesIterator& samples_range_first,
-                        const SamplesIterator& samples_range_last,
-                        std::size_t            n_features,
-                        std::size_t            feature_index) -> std::tuple<std::size_t,
-                                                                 std::pair<IndicesIterator, IndicesIterator>,
-                                                                 std::pair<IndicesIterator, IndicesIterator>,
-                                                                 std::pair<IndicesIterator, IndicesIterator>>;
+// The median split through `std::nth_element` (introselect), followed by one partition pass that gathers the
+// keys equal to the median beside it. The gather is what keeps the convention above: without it the pivot
+// would be the k-th element itself and the equal keys would be spread over both children.
+template <mutable_indices_span Indices, samples_view Samples>
+auto nth_element_median(const Indices& indices, const Samples& samples, std::size_t feature_index)
+    -> Split<typename Indices::element_type> {
+    assert(feature_index < n_features(samples));
+    assert(!indices.empty());
 
-// The same selection through `std::nth_element` (introselect), followed by one partition pass that gathers
-// the keys equal to the median beside it. The gather is what keeps the convention above: without it the
-// pivot would be the k-th element itself and the equal keys would be spread over both children.
-template <typename IndicesIterator, typename SamplesIterator>
-auto nth_element_median(const IndicesIterator& indices_range_first,
-                        const IndicesIterator& indices_range_last,
-                        const SamplesIterator& samples_range_first,
-                        const SamplesIterator& samples_range_last,
-                        std::size_t            n_features,
-                        std::size_t            feature_index) -> std::tuple<std::size_t,
-                                                                 std::pair<IndicesIterator, IndicesIterator>,
-                                                                 std::pair<IndicesIterator, IndicesIterator>,
-                                                                 std::pair<IndicesIterator, IndicesIterator>>;
+    // the median index uses left rounding for ranges of sizes that are even
+    const std::size_t median_index = (indices.size() - 1) / 2;
 
-// Split at the middle of the node's own extent along the axis: one pass to find the extent, one partition
-// pass, no selection at all. This is why it builds faster than the median rule.
-//
-// The contract matches `quickselect_median`: the pivot is the last element of the left range, so it stays
-// owned by the left child and the leaves still cover every sample exactly once. The pivot is the largest
-// value on the left side, which keeps the query routing (`query < pivot ? left : right`) and the cell bounds
-// valid, because every value on the right side is strictly greater than the pivot.
-//
-// Falls back to the median when the axis has no extent (all values equal) or when the partition would leave
-// one side empty, so neither child can ever be empty.
-template <typename IndicesIterator, typename SamplesIterator>
-auto midpoint_range(const IndicesIterator& indices_range_first,
-                    const IndicesIterator& indices_range_last,
-                    const SamplesIterator& samples_range_first,
-                    const SamplesIterator& samples_range_last,
-                    std::size_t            n_features,
-                    std::size_t            feature_index) -> std::tuple<std::size_t,
-                                                             std::pair<IndicesIterator, IndicesIterator>,
-                                                             std::pair<IndicesIterator, IndicesIterator>,
-                                                             std::pair<IndicesIterator, IndicesIterator>> {
-    using DataType = typename std::iterator_traits<SamplesIterator>::value_type;
+    const auto value_at = [&](const auto index) { return element(samples, static_cast<std::size_t>(index), feature_index); };
 
-    const auto n_samples = std::distance(indices_range_first, indices_range_last);
+    std::nth_element(indices.begin(), indices.begin() + median_index, indices.end(), [&](const auto lhs, const auto rhs) {
+        return value_at(lhs) < value_at(rhs);
+    });
+    // move the keys equal to the median to the end of the left part, so that the pivot is the leftmost of them
+    // and the right range starts after the ones that were already there
+    const auto median_value = value_at(indices[median_index]);
 
-    if (n_samples < 3) {
-        return quickselect_median(indices_range_first,
-                                  indices_range_last,
-                                  samples_range_first,
-                                  samples_range_last,
-                                  n_features,
-                                  feature_index);
+    const auto equal_range_first = std::partition(indices.begin(), indices.begin() + median_index, [&](const auto index) {
+        return common::inequality(value_at(index), median_value);
+    });
+    const auto pivot_position = static_cast<std::size_t>(equal_range_first - indices.begin());
+
+    return {pivot_position, indices.first(pivot_position + 1), indices.subspan(pivot_position, 1), indices.subspan(pivot_position + 1)};
+}
+
+// The median split through the fat-pivot quickselect, with the pivot moved to the leftmost key equal to it.
+template <mutable_indices_span Indices, samples_view Samples>
+auto fat_pivot_median(const Indices& indices, const Samples& samples, std::size_t feature_index)
+    -> Split<typename Indices::element_type> {
+    assert(feature_index < n_features(samples));
+    assert(!indices.empty());
+
+    // the median index uses left rounding for ranges of sizes that are even
+    std::size_t median_index = (indices.size() - 1) / 2;
+
+    common::algorithms::quickselect_fat_pivot(indices, samples, median_index, feature_index);
+
+    // shift the pivot to the leftmost key equal to it
+    const auto cut_value = element(samples, static_cast<std::size_t>(indices[median_index]), feature_index);
+
+    while (median_index > 0 && common::equality(element(samples, static_cast<std::size_t>(indices[median_index - 1]), feature_index), cut_value)) {
+        --median_index;
     }
+    // The pivot sample stays the last element of the left range so that the leaves of the tree cover every
+    // sample exactly once (the node keeps its index to route the queries). Without that the pivots would only
+    // live in internal nodes, and a dual-tree traversal would have to visit every node combination twice.
+    return {median_index, indices.first(median_index + 1), indices.subspan(median_index, 1), indices.subspan(median_index + 1)};
+}
+
+template <mutable_indices_span Indices, samples_view Samples>
+auto quickselect_median(const Indices& indices, const Samples& samples, std::size_t feature_index)
+    -> Split<typename Indices::element_type> {
+    if constexpr (kMedianSelector == MedianSelector::nth_element) {
+        return nth_element_median(indices, samples, feature_index);
+    } else {
+        return fat_pivot_median(indices, samples, feature_index);
+    }
+}
+
+// Split at the middle of the node's own extent along the axis: one pass to find the extent, one partition pass,
+// no selection at all. This is why it builds faster than the median rule.
+//
+// The contract matches `quickselect_median`: the pivot is the last element of the left range, so it stays owned
+// by the left child and the leaves still cover every sample exactly once. The pivot is the largest value on the
+// left side, which keeps the query routing (`query < pivot ? left : right`) and the cell bounds valid, because
+// every value on the right side is strictly greater than the pivot.
+//
+// Falls back to the median when the axis has no extent (all values equal) or when the partition would leave one
+// side empty, so neither child can ever be empty.
+template <mutable_indices_span Indices, samples_view Samples>
+auto midpoint_range(const Indices& indices, const Samples& samples, std::size_t feature_index)
+    -> Split<typename Indices::element_type> {
+    using DataType = feature_type_t<Samples>;
+
+    if (indices.size() < 3) {
+        return quickselect_median(indices, samples, feature_index);
+    }
+    const auto value_at = [&](const auto index) { return element(samples, static_cast<std::size_t>(index), feature_index); };
+
     auto lower_bound = std::numeric_limits<DataType>::max();
     auto upper_bound = std::numeric_limits<DataType>::lowest();
 
-    for (auto index_it = indices_range_first; index_it != indices_range_last; ++index_it) {
-        const auto value = samples_range_first[*index_it * n_features + feature_index];
+    for (const auto index : indices) {
+        const auto value = value_at(index);
 
         lower_bound = std::min(lower_bound, value);
         upper_bound = std::max(upper_bound, value);
     }
     if (!(lower_bound < upper_bound)) {
-        return quickselect_median(indices_range_first,
-                                  indices_range_last,
-                                  samples_range_first,
-                                  samples_range_last,
-                                  n_features,
-                                  feature_index);
+        return quickselect_median(indices, samples, feature_index);
     }
     const auto cut_value = lower_bound + (upper_bound - lower_bound) / 2;
 
-    const auto median_it = std::partition(indices_range_first, indices_range_last, [&](const auto& index) {
-        return samples_range_first[index * n_features + feature_index] < cut_value;
-    });
+    const auto median_it =
+        std::partition(indices.begin(), indices.end(), [&](const auto& index) { return value_at(index) < cut_value; });
 
-    if (median_it == indices_range_first || median_it == indices_range_last) {
-        return quickselect_median(indices_range_first,
-                                  indices_range_last,
-                                  samples_range_first,
-                                  samples_range_last,
-                                  n_features,
-                                  feature_index);
+    if (median_it == indices.begin() || median_it == indices.end()) {
+        return quickselect_median(indices, samples, feature_index);
     }
-    // `std::partition` does not sort, so the last element of the left range is not necessarily its largest.
-    // The routing test compares against the pivot, so the pivot has to be the maximum of the left side:
-    // move that maximum to the end of the left range and use it.
-    const auto max_it   = std::max_element(indices_range_first, median_it, [&](const auto& lhs, const auto& rhs) {
-        return samples_range_first[lhs * n_features + feature_index] <
-               samples_range_first[rhs * n_features + feature_index];
+    // `std::partition` does not sort, so the last element of the left range is not necessarily its largest. The
+    // routing test compares against the pivot, so the pivot has to be the maximum of the left side: move that
+    // maximum to the end of the left range and use it.
+    const auto max_it = std::max_element(indices.begin(), median_it, [&](const auto& lhs, const auto& rhs) {
+        return value_at(lhs) < value_at(rhs);
     });
     const auto pivot_it = std::prev(median_it);
 
     std::iter_swap(max_it, pivot_it);
 
-    const auto pivot_index = static_cast<std::size_t>(*pivot_it);
+    const auto pivot_position = static_cast<std::size_t>(pivot_it - indices.begin());
 
-    return std::make_tuple(pivot_index,
-                           std::make_pair(indices_range_first, median_it),
-                           std::make_pair(pivot_it, median_it),
-                           std::make_pair(median_it, indices_range_last));
-}
-
-template <typename ForwardedIndicesIteratorPair, typename SamplesIterator>
-auto shift_median_to_leftmost_equal_value(std::size_t                    median_index,
-                                          ForwardedIndicesIteratorPair&& left_indices_range,
-                                          ForwardedIndicesIteratorPair&& median_indices_range,
-                                          ForwardedIndicesIteratorPair&& right_indices_range,
-                                          const SamplesIterator&         samples_range_first,
-                                          const SamplesIterator&         samples_range_last,
-                                          std::size_t                    n_features,
-                                          std::size_t                    feature_index) -> std::
-    tuple<std::size_t, ForwardedIndicesIteratorPair, ForwardedIndicesIteratorPair, ForwardedIndicesIteratorPair> {
-    common::ignore_parameters(samples_range_last);
-
-    using FirstIndicesIteratorType  = typename ForwardedIndicesIteratorPair::first_type;
-    using SecondIndicesIteratorType = typename ForwardedIndicesIteratorPair::second_type;
-
-    static_assert(common::is_iterator<FirstIndicesIteratorType>::value, "FirstIndicesIteratorType is not an iterator");
-    static_assert(common::is_iterator<SecondIndicesIteratorType>::value,
-                  "SecondIndicesIteratorType is not an iterator");
-
-    static_assert(
-        std::is_same_v<ForwardedIndicesIteratorPair, std::pair<FirstIndicesIteratorType, SecondIndicesIteratorType>>,
-        "ForwardedIndicesIteratorPair must be an std::pair");
-
-    using FirstIndexType  = typename std::iterator_traits<FirstIndicesIteratorType>::value_type;
-    using SecondIndexType = typename std::iterator_traits<SecondIndicesIteratorType>::value_type;
-
-    static_assert(std::is_trivial_v<FirstIndexType>, "FirstIndexType must be trivial.");
-    static_assert(std::is_trivial_v<SecondIndexType>, "SecondIndexType must be trivial.");
-
-    static_assert(common::is_iterator<FirstIndicesIteratorType>::value && std::is_integral_v<FirstIndexType>,
-                  "The first element of FirstIndicesIteratorType must be an iterator of integers");
-
-    static_assert(common::is_iterator<SecondIndicesIteratorType>::value && std::is_integral_v<SecondIndexType>,
-                  "The first element of SecondIndicesIteratorType must be an iterator of integers");
-
-    static_assert(common::is_iterator<SamplesIterator>::value, "SamplesIterator is not an iterator");
-
-    using DataType = typename std::iterator_traits<SamplesIterator>::value_type;
-
-    static_assert(std::is_trivial_v<DataType>, "DataType must be trivial.");
-
-    // no left shift is possible if the left_indices_range is empty
-    if (left_indices_range.first != left_indices_range.second) {
-        // The target value of the median
-        const auto cut_value = samples_range_first[median_indices_range.first[0] * n_features + feature_index];
-
-        // The left range iterator at the value the current pointer will be compared to at each iteration
-        auto left_neighbor_it = std::prev(left_indices_range.second);
-
-        // Decrement the iterators while the left range isn't empty and the neighbor value at the left of the median is
-        // still equal to the cut value at the corresponding feature index
-        while (left_neighbor_it >= left_indices_range.first &&
-               common::equality(samples_range_first[left_neighbor_it[0] * n_features + feature_index], cut_value)) {
-            --left_neighbor_it;
-        }
-        // Update the ranges accordingly
-        median_indices_range.first  = std::next(left_neighbor_it);
-        median_indices_range.second = median_indices_range.first + 1;
-        median_index                = std::distance(left_indices_range.first, median_indices_range.first);
-    }
-    // The pivot sample is kept in the node's own `indices_range_` because it is needed to route the queries
-    // (`select_closest_child` / `select_sibling_node` compare against its value). It is *also* kept as the last
-    // element of the left range so that the leaves of the tree cover every sample exactly once. Without this
-    // duplication the pivot samples only live in internal nodes, which forces a dual-tree traversal to visit
-    // every node combination twice (query side and reference side) and makes it quadratic in the number of
-    // nodes.
-    left_indices_range.second = median_indices_range.second;
-    right_indices_range.first = median_indices_range.second;
-    return std::make_tuple(median_index,
-                           std::forward<ForwardedIndicesIteratorPair>(left_indices_range),
-                           std::forward<ForwardedIndicesIteratorPair>(median_indices_range),
-                           std::forward<ForwardedIndicesIteratorPair>(right_indices_range));
-}
-
-template <typename IndicesIterator, typename SamplesIterator>
-std::tuple<std::size_t,
-           std::pair<IndicesIterator, IndicesIterator>,
-           std::pair<IndicesIterator, IndicesIterator>,
-           std::pair<IndicesIterator, IndicesIterator>>
-quickselect_median(const IndicesIterator& indices_range_first,
-                   const IndicesIterator& indices_range_last,
-                   const SamplesIterator& samples_range_first,
-                   const SamplesIterator& samples_range_last,
-                   std::size_t            n_features,
-                   std::size_t            feature_index) {
-    if constexpr (kMedianSelector == MedianSelector::nth_element) {
-        return nth_element_median(indices_range_first,
-                                  indices_range_last,
-                                  samples_range_first,
-                                  samples_range_last,
-                                  n_features,
-                                  feature_index);
-    } else {
-        assert(feature_index < n_features);
-        assert(std::distance(indices_range_first, indices_range_last) > 0);
-
-        static_assert(common::is_iterator<IndicesIterator>::value, "IndicesIterator is not an iterator");
-        static_assert(common::is_iterator<SamplesIterator>::value, "SamplesIterator is not an iterator");
-
-        using IndexType = typename std::iterator_traits<IndicesIterator>::value_type;
-        using DataType  = typename std::iterator_traits<SamplesIterator>::value_type;
-
-        static_assert(std::is_integral_v<IndexType>, "IndexType must be integer.");
-        static_assert(std::is_trivial_v<DataType>, "DataType must be trivial.");
-
-        const std::size_t indices_range_size = std::distance(indices_range_first, indices_range_last);
-        // the median index uses left rounding for ranges of sizes that are even
-        const std::size_t median_index = (indices_range_size - 1) / 2;
-
-        auto median_indices_range = common::algorithms::quickselect_fat_pivot(indices_range_first,
-                                                                              indices_range_last,
-                                                                              samples_range_first,
-                                                                              samples_range_last,
-                                                                              n_features,
-                                                                              median_index,
-                                                                              feature_index);
-
-        // all the points at the left of the pivot point
-        auto left_indices_range = std::make_pair(indices_range_first, indices_range_first + median_index);
-
-        // all the points at the right of the pivot point
-        auto right_indices_range = std::make_pair(indices_range_first + median_index + 1, indices_range_last);
-
-        return shift_median_to_leftmost_equal_value(median_index,
-                                                    std::move(left_indices_range),
-                                                    std::move(median_indices_range),
-                                                    std::move(right_indices_range),
-                                                    samples_range_first,
-                                                    samples_range_last,
-                                                    n_features,
-                                                    feature_index);
-    }
-}
-
-template <typename IndicesIterator, typename SamplesIterator>
-std::tuple<std::size_t,
-           std::pair<IndicesIterator, IndicesIterator>,
-           std::pair<IndicesIterator, IndicesIterator>,
-           std::pair<IndicesIterator, IndicesIterator>>
-nth_element_median(const IndicesIterator& indices_range_first,
-                   const IndicesIterator& indices_range_last,
-                   const SamplesIterator& samples_range_first,
-                   const SamplesIterator& samples_range_last,
-                   std::size_t            n_features,
-                   std::size_t            feature_index) {
-    assert(feature_index < n_features);
-    assert(std::distance(indices_range_first, indices_range_last) > 0);
-
-    static_assert(common::is_iterator<IndicesIterator>::value, "IndicesIterator is not an iterator");
-    static_assert(common::is_iterator<SamplesIterator>::value, "SamplesIterator is not an iterator");
-
-    using IndexType = typename std::iterator_traits<IndicesIterator>::value_type;
-    using DataType  = typename std::iterator_traits<SamplesIterator>::value_type;
-
-    static_assert(std::is_integral_v<IndexType>, "IndexType must be integer.");
-    static_assert(std::is_trivial_v<DataType>, "DataType must be trivial.");
-
-    common::ignore_parameters(samples_range_last);
-
-    const std::size_t indices_range_size = std::distance(indices_range_first, indices_range_last);
-    // the median index uses left rounding for ranges of sizes that are even
-    const std::size_t median_index = (indices_range_size - 1) / 2;
-
-    const auto value_at = [&](const auto index) { return samples_range_first[index * n_features + feature_index]; };
-
-    std::nth_element(indices_range_first,
-                     indices_range_first + median_index,
-                     indices_range_last,
-                     [&](const auto lhs, const auto rhs) { return value_at(lhs) < value_at(rhs); });
-
-    // move the keys equal to the median to the end of the left part, so that the pivot is the leftmost of
-    // them and the right range starts after the ones that were already there
-    const auto median_value = value_at(indices_range_first[median_index]);
-
-    const auto equal_range_first =
-        std::partition(indices_range_first, indices_range_first + median_index, [&](const auto index) {
-            return common::inequality(value_at(index), median_value);
-        });
-
-    const auto median_indices_range = std::make_pair(equal_range_first, std::next(equal_range_first));
-
-    // the left range keeps the pivot as its last element, like the fat-pivot selector does
-    auto left_indices_range = std::make_pair(indices_range_first, median_indices_range.second);
-
-    auto right_indices_range = std::make_pair(median_indices_range.second, indices_range_last);
-
-    return std::make_tuple(static_cast<std::size_t>(std::distance(indices_range_first, equal_range_first)),
-                           std::move(left_indices_range),
-                           std::move(median_indices_range),
-                           std::move(right_indices_range));
+    return {pivot_position, indices.first(pivot_position + 1), indices.subspan(pivot_position, 1), indices.subspan(pivot_position + 1)};
 }
 
 }  // namespace ffcl::datastruct::kdtree::algorithms

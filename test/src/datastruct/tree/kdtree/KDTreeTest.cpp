@@ -10,6 +10,7 @@
 #include <limits>
 #include <numeric>
 #include <random>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -91,13 +92,12 @@ TEST(KDTreeTest, EachSampleExposesItsOwnFeatures) {
     const auto tree = fixtures::make_kdtree(data, indices, kFeatures);
 
     for (std::size_t sample_index = 0; sample_index < kSampleCount; ++sample_index) {
-        const auto features_first = tree.features_range_first(sample_index);
-        const auto features_last  = tree.features_range_last(sample_index);
+        const auto features = tree.features(sample_index);
 
-        ASSERT_EQ(std::distance(features_first, features_last), static_cast<std::ptrdiff_t>(kFeatures));
+        ASSERT_EQ(features.size(), kFeatures);
 
         for (std::size_t feature_index = 0; feature_index < kFeatures; ++feature_index) {
-            EXPECT_FLOAT_EQ(*(features_first + feature_index), data[sample_index * kFeatures + feature_index])
+            EXPECT_FLOAT_EQ(features[feature_index], data[sample_index * kFeatures + feature_index])
                 << "sample " << sample_index << ", feature " << feature_index;
         }
     }
@@ -157,9 +157,9 @@ auto subtree_box(const NodeType& node, const std::vector<float>& data, std::size
                                              {std::numeric_limits<float>::max(), std::numeric_limits<float>::lowest()});
 
     if (node.is_leaf()) {
-        for (auto index_it = node.indices_range_.begin(); index_it != node.indices_range_.end(); ++index_it) {
+        for (const auto index : node.indices_) {
             for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
-                const auto value          = data[*index_it * n_features + feature_index];
+                const auto value          = data[index * n_features + feature_index];
                 box[feature_index].first  = std::min(box[feature_index].first, value);
                 box[feature_index].second = std::max(box[feature_index].second, value);
             }
@@ -180,11 +180,11 @@ template <typename NodeType>
 void expect_bound_matches_subtree(const NodeType& node, const std::vector<float>& data, std::size_t n_features) {
     const auto box = subtree_box(node, data, n_features);
 
-    ASSERT_EQ(node.bound_.n_features(), n_features);
+    ASSERT_EQ(node.bound_.size(), n_features);
     for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
-        EXPECT_FLOAT_EQ(node.bound_.segment_at(feature_index).lower_bound(), box[feature_index].first)
+        EXPECT_FLOAT_EQ(node.bound_[feature_index].lower_bound(), box[feature_index].first)
             << "node " << node.node_id() << ", feature " << feature_index << " lower bound";
-        EXPECT_FLOAT_EQ(node.bound_.segment_at(feature_index).upper_bound(), box[feature_index].second)
+        EXPECT_FLOAT_EQ(node.bound_[feature_index].upper_bound(), box[feature_index].second)
             << "node " << node.node_id() << ", feature " << feature_index << " upper bound";
     }
     if (!node.is_leaf()) {
@@ -206,14 +206,13 @@ void expect_cut_values_match_their_pivot(const NodeType& node, const std::vector
     EXPECT_FLOAT_EQ(node.cut_value_, data[node.pivot_index_ * n_features + node.cut_axis_feature_index_])
         << "node " << node.node_id();
 
-    for (auto index_it = node.left_->indices_range_.begin(); index_it != node.left_->indices_range_.end(); ++index_it) {
+    for (const auto index : node.left_->indices_) {
         // the pivot itself is the last sample of the left range, so the left side is below or equal
-        EXPECT_LE(data[*index_it * n_features + node.cut_axis_feature_index_], node.cut_value_)
+        EXPECT_LE(data[index * n_features + node.cut_axis_feature_index_], node.cut_value_)
             << "the left child of node " << node.node_id() << " has to stay at or below the cut value";
     }
-    for (auto index_it = node.right_->indices_range_.begin(); index_it != node.right_->indices_range_.end();
-         ++index_it) {
-        EXPECT_GE(data[*index_it * n_features + node.cut_axis_feature_index_], node.cut_value_)
+    for (const auto index : node.right_->indices_) {
+        EXPECT_GE(data[index * n_features + node.cut_axis_feature_index_], node.cut_value_)
             << "the right child of node " << node.node_id() << " has to stay at or above the cut value";
     }
     expect_cut_values_match_their_pivot(*node.left_, data, n_features);
@@ -235,6 +234,7 @@ TEST(KDTreeTest, SamplesInTreeOrderCoverEverySampleOnce) {
     auto indexer = ffcl::fixtures::make_kdtree(data, indices, n_features);
 
     const auto range = indexer.samples_in_tree_order();
+    static_assert(std::same_as<std::remove_cvref_t<decltype(range)>, std::span<std::size_t>>);
 
     ASSERT_EQ(range.size(), n_samples);
 
@@ -256,9 +256,9 @@ TEST(KDTreeTest, SamplesInTreeOrderCoverEverySampleOnce) {
 // to store its pivot's coordinate as the cut value. Both rules, every leaf size: the boxes are what the
 // searches prune with, so a loose or shifted one silently costs time or correctness.
 TEST(KDTreeTest, EveryNodeBoxAndCutValueMatchItsSubtree) {
-    using IndicesIterator = typename std::vector<std::size_t>::iterator;
-    using SamplesIterator = typename std::vector<float>::iterator;
-    using IndexerType     = ffcl::datastruct::KDTree<IndicesIterator, SamplesIterator>;
+    using IndicesType = std::span<std::size_t>;
+    using SamplesType = ffcl::SamplesView<float>;
+    using IndexerType = ffcl::datastruct::KDTree<IndicesType, SamplesType>;
 
     constexpr std::size_t kFeatures = 3;
 
@@ -274,10 +274,10 @@ TEST(KDTreeTest, EveryNodeBoxAndCutValueMatchItsSubtree) {
 
                 if (use_midpoint) {
                     options.splitting_rule_policy(
-                        ffcl::datastruct::kdtree::policy::MidpointRange<IndicesIterator, SamplesIterator>{});
+                        ffcl::datastruct::kdtree::policy::MidpointRange<IndicesType, SamplesType>{});
                 }
                 const auto tree =
-                    IndexerType(indices.begin(), indices.end(), data.begin(), data.end(), kFeatures, options);
+                    IndexerType(IndicesType(indices), ffcl::make_samples_view(data, kFeatures), options);
 
                 ASSERT_NE(tree.root(), nullptr);
                 expect_bound_matches_subtree(*tree.root(), data, kFeatures);
@@ -290,12 +290,74 @@ TEST(KDTreeTest, EveryNodeBoxAndCutValueMatchItsSubtree) {
 // The node has to stay small: it is walked thousands of times per query, and every byte of it is a
 // cache line the traversal pays for.
 TEST(KDTreeTest, NodeStaysCompact) {
-    using IndicesIterator = typename std::vector<std::size_t>::iterator;
-    using SamplesIterator = typename std::vector<float>::iterator;
-    using IndexerType     = ffcl::datastruct::KDTree<IndicesIterator, SamplesIterator>;
+    using IndicesType = std::span<std::size_t>;
+    using SamplesType = ffcl::SamplesView<float>;
+    using IndexerType = ffcl::datastruct::KDTree<IndicesType, SamplesType>;
     using NodeType        = typename IndexerType::NodeType;
 
-    EXPECT_LE(sizeof(NodeType), 96u) << "the node is 88 bytes on a 64-bit build";
+    EXPECT_LE(sizeof(NodeType), 88u) << "the node is 88 bytes on a 64-bit build with a run-time feature count";
+
+    // with a compile-time feature count the node's box is a fixed-size span: one pointer, no size
+    using StaticIndexerType = ffcl::datastruct::KDTree<IndicesType, ffcl::SamplesView<float, ffcl::dynamic_extent, 3>>;
+    EXPECT_LE(sizeof(typename StaticIndexerType::NodeType), 80u);
+}
+
+namespace {
+
+// The tree's layout, in pre-order: cut axis, cut value and leaf indices.
+template <typename NodePtr>
+void flatten(NodePtr node, std::vector<double>& out) {
+    out.push_back(static_cast<double>(node->cut_axis_feature_index_));
+    if (node->is_leaf()) {
+        for (const auto index : node->indices_) {
+            out.push_back(static_cast<double>(index));
+        }
+        return;
+    }
+    out.push_back(static_cast<double>(node->cut_value_));
+    flatten(node->left_, out);
+    flatten(node->right_, out);
+}
+
+template <typename Samples>
+auto deterministic_tree_layout(std::vector<std::size_t>& indices, Samples samples) {
+    using IndicesType = std::span<std::size_t>;
+    using IndexerType = ffcl::datastruct::KDTree<IndicesType, Samples>;
+
+    const auto options = typename IndexerType::Options()
+                             .bucket_size(8)
+                             .axis_selection_policy(ffcl::datastruct::kdtree::policy::MaximumSpreadBuild<IndicesType, Samples>{})
+                             .splitting_rule_policy(ffcl::datastruct::kdtree::policy::MidpointRange<IndicesType, Samples>{});
+
+    const auto tree = IndexerType(IndicesType(indices), samples, options);
+
+    auto layout = std::vector<double>{};
+    flatten(tree.root(), layout);
+    return layout;
+}
+
+}  // namespace
+
+// The same data seen with a run-time feature count, a compile-time one, and compile-time sample and feature
+// counts builds exactly the same tree.
+TEST(KDTreeTest, StaticExtentsBuildTheSameTree) {
+    constexpr std::size_t kSamples = 300;
+    constexpr std::size_t kDims    = 3;
+
+    const auto data = fixtures::uniform_samples(kSamples, kDims);
+
+    auto indices_dynamic = fixtures::make_indices(kSamples);
+    auto indices_static  = fixtures::make_indices(kSamples);
+    auto indices_full    = fixtures::make_indices(kSamples);
+
+    const auto dynamic = deterministic_tree_layout(indices_dynamic, ffcl::make_samples_view(data, kDims));
+    const auto fixed   = deterministic_tree_layout(indices_static, ffcl::make_samples_view<kDims>(data));
+    const auto full    = deterministic_tree_layout(indices_full, ffcl::make_samples_view<kSamples, kDims>(data));
+
+    EXPECT_EQ(dynamic, fixed);
+    EXPECT_EQ(dynamic, full);
+    EXPECT_EQ(indices_dynamic, indices_static);
+    EXPECT_EQ(indices_dynamic, indices_full);
 }
 
 int main(int argc, char** argv) {

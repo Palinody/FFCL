@@ -3,7 +3,7 @@
 // FFCL is header-only: the templates are instantiated in the client translation units. This file exists so
 // that the `SHARED` target has a linker language and produces a real library file, and it gives the library a
 // version symbol to link against.
-#include "ffcl/common/Utils.hpp"
+#include "ffcl/common.hpp"
 
 namespace ffcl::common {
 

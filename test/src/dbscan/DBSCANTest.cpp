@@ -8,6 +8,9 @@
 #include <cmath>
 #include <cstddef>
 #include <numeric>
+#include <span>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #if defined(_OPENMP) && THREADS_ENABLED == true
@@ -624,7 +627,7 @@ TEST(DBSCANTest, SamplesFirstEntryPointMatchesTheIndexerFirstOne) {
         dbscan.set_options(typename ffcl::DBSCAN<IndexerType>::Options().radius(radius).min_samples(min_samples));
 
         const auto from_indexer = dbscan.predict(std::move(indexer));
-        const auto from_samples = dbscan.predict(data.begin(), data.end(), n_features);
+        const auto from_samples = dbscan.predict(ffcl::make_samples_view(data, n_features));
 
         EXPECT_EQ(from_indexer, from_samples) << "n_features " << n_features;
     }
@@ -645,10 +648,72 @@ TEST(DBSCANTest, SamplesFirstEntryPointMatchesTheReferenceInFourDimensions) {
     auto dbscan       = ffcl::DBSCAN<IndexerType>();
     dbscan.set_options(typename ffcl::DBSCAN<IndexerType>::Options().radius(1.05F).min_samples(4));
 
-    const auto actual = dbscan.predict(data.begin(), data.end(), n_features);
+    const auto actual = dbscan.predict(ffcl::make_samples_view(data, n_features));
 
     ASSERT_EQ(actual.size(), expected.size());
     EXPECT_EQ(actual, expected);
+}
+
+// A compile-time feature count (and sample count) changes the types, not the clustering: the grid path (one to
+// three features) and the tree path (four) must label every sample exactly as with run-time counts, through both
+// entry points.
+template <std::size_t NFeatures>
+void expect_static_extents_match_dynamic(std::vector<dType> data) {
+    const auto radius      = 1.05F;
+    const auto min_samples = std::size_t{4};
+    const auto n_samples   = data.size() / NFeatures;
+
+    const auto predict_with = [&](auto&& indexer, const auto& samples) {
+        using IndexerType = std::remove_cvref_t<decltype(indexer)>;
+        auto dbscan       = ffcl::DBSCAN<IndexerType>();
+        dbscan.set_options(typename ffcl::DBSCAN<IndexerType>::Options().radius(radius).min_samples(min_samples));
+        return std::make_pair(dbscan.predict(samples), dbscan.predict(std::move(indexer)));
+    };
+
+    auto dynamic_indices = Fixture::make_indices(n_samples);
+    const auto [dynamic_from_samples, dynamic_from_indexer] =
+        predict_with(Fixture::make_kdtree(data, dynamic_indices, NFeatures), ffcl::make_samples_view(data, NFeatures));
+
+    auto static_indices = Fixture::make_indices(n_samples);
+    const auto [static_from_samples, static_from_indexer] =
+        predict_with(Fixture::make_kdtree<NFeatures>(data, static_indices, NFeatures), ffcl::make_samples_view<NFeatures>(data));
+
+    EXPECT_EQ(dynamic_from_samples, dynamic_from_indexer) << "n_features " << NFeatures;
+    EXPECT_EQ(static_from_samples, dynamic_from_samples) << "n_features " << NFeatures;
+    EXPECT_EQ(static_from_indexer, dynamic_from_indexer) << "n_features " << NFeatures;
+    EXPECT_EQ(dynamic_from_samples, reference_dbscan(data, NFeatures, radius, min_samples)) << "n_features " << NFeatures;
+}
+
+TEST(DBSCANTest, StaticFeatureExtentGivesTheSameLabels) {
+    auto data_1d = std::vector<dType>{};
+    for (std::size_t i = 0; i < 60; ++i) {
+        data_1d.push_back(static_cast<dType>(i % 7) + 0.01F * static_cast<dType>(i));
+    }
+    expect_static_extents_match_dynamic<1>(data_1d);
+    expect_static_extents_match_dynamic<2>(gapped_grid_nd(/*n_side=*/5, 2));
+    expect_static_extents_match_dynamic<3>(gapped_grid_nd(/*n_side=*/4, 3));
+    expect_static_extents_match_dynamic<4>(gapped_grid_nd(/*n_side=*/4, 4));
+}
+
+// Both counts fixed at compile time: the samples-first entry point on the grid (2 features) and on the tree
+// (4 features, where the grid path is discarded at compile time).
+template <std::size_t NSamples, std::size_t NFeatures>
+void expect_fully_static_view_matches_reference(std::vector<dType> data) {
+    ASSERT_EQ(data.size(), NSamples * NFeatures);
+
+    using SamplesType = ffcl::SamplesView<dType, NSamples, NFeatures>;
+    using IndexerType = ffcl::datastruct::KDTree<std::span<std::size_t>, SamplesType>;
+
+    auto dbscan = ffcl::DBSCAN<IndexerType>();
+    dbscan.set_options(typename ffcl::DBSCAN<IndexerType>::Options().radius(1.05F).min_samples(4));
+
+    EXPECT_EQ(dbscan.predict(SamplesType(data.data())), reference_dbscan(data, NFeatures, 1.05F, 4))
+        << "n_samples " << NSamples << " n_features " << NFeatures;
+}
+
+TEST(DBSCANTest, FullyStaticViewMatchesTheReference) {
+    expect_fully_static_view_matches_reference<25, 2>(gapped_grid_nd(/*n_side=*/5, 2));
+    expect_fully_static_view_matches_reference<48, 4>(gapped_grid_nd(/*n_side=*/4, 4));  // the generator leaves gaps: 48 samples
 }
 
 }  // namespace

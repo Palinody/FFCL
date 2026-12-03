@@ -44,11 +44,14 @@ int main(int argument_count, char** argument_values) {
     ffcl::common::Timer<ffcl::common::Nanoseconds> timer;
     timer.reset();
 
-    auto indexer = fb::make_indexer(indices, samples, n_features, leaf_size);
+    // the ad-hoc runner reads any file, so both counts stay run-time values
+    using RunnerIndexer = fb::IndexerFor<ffcl::SamplesView<float>>;
+
+    auto indexer = fb::make_indexer<ffcl::SamplesView<float>>(indices, samples, n_features, leaf_size);
 
     if (mode == "full") {
-        auto hdbscan = ffcl::HDBSCAN<fb::IndexerType>();
-        hdbscan.set_options(typename ffcl::HDBSCAN<fb::IndexerType>::Options()
+        auto hdbscan = ffcl::HDBSCAN<RunnerIndexer>();
+        hdbscan.set_options(typename ffcl::HDBSCAN<RunnerIndexer>::Options()
                                 .k_nearest_neighbors(k)
                                 .min_cluster_size(20)
                                 .allow_single_cluster(true));
@@ -60,9 +63,9 @@ int main(int argument_count, char** argument_values) {
         (void)predictions;
         return 0;
     }
-    auto boruvkas_algorithm = ffcl::BoruvkasAlgorithm<fb::IndexerType>();
+    auto boruvkas_algorithm = ffcl::BoruvkasAlgorithm<RunnerIndexer>();
     boruvkas_algorithm.set_options(
-        typename ffcl::BoruvkasAlgorithm<fb::IndexerType>::Options().k_nearest_neighbors(k));
+        typename ffcl::BoruvkasAlgorithm<RunnerIndexer>::Options().k_nearest_neighbors(k));
 
     const auto mst = mode == "dual" ? boruvkas_algorithm.make_tree_2(std::move(indexer))
                                     : boruvkas_algorithm.make_tree(std::move(indexer));

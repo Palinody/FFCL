@@ -8,6 +8,7 @@
 // for the same component, and `components` lists the components that have one, so a step never has to
 // scan the whole array. The list keeps insertion order, which makes the merge order reproducible.
 
+#include "ffcl/common/Constraints.hpp"
 #include "ffcl/datastruct/graph/spanning_tree/MinimumSpanningTree.hpp"
 
 #include <algorithm>
@@ -22,8 +23,9 @@ class ComponentShortestEdges {
   public:
     using EdgeType = Edge<Index, Distance>;
 
-    static_assert(std::is_trivial_v<Index>, "Index must be trivial.");
-    static_assert(std::is_trivial_v<Distance>, "Distance must be trivial.");
+    static_assert(sample_index<Index>, "ComponentShortestEdges: Index must be an unsigned integral type.");
+    static_assert(floating_feature_value<Distance>,
+                  "ComponentShortestEdges: Distance must be floating point (an edge starts at infinity).");
 
     // `n_components` is the number of samples: a component representative is always a sample index.
     explicit ComponentShortestEdges(std::size_t n_components)

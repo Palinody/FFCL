@@ -1,101 +1,122 @@
 #pragma once
 
-#include "ffcl/common/Utils.hpp"
+#include "ffcl/common/Constraints.hpp"
+#include "ffcl/common/Views.hpp"
+#include "ffcl/common/math/Infinity.hpp"
 
+#include "ffcl/search/buffer/EdgesBuffer.hpp"
 #include "ffcl/search/buffer/StaticBuffer.hpp"
-
 #include "ffcl/search/buffer/Unsorted.hpp"
 #include "ffcl/search/buffer/WithMemory.hpp"
 #include "ffcl/search/buffer/WithUnionFind.hpp"
 
-#include "ffcl/search/buffer/EdgesBuffer.hpp"
-
 #include "ffcl/datastruct/UnionFind.hpp"
 
+#include <algorithm>
 #include <array>
-#include <deque>
-#include <iterator>
+#include <concepts>
+#include <cstddef>
 #include <optional>
-#include <queue>
+#include <ranges>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 namespace ffcl::search {
 
-// Which side of a node combination one descent splits.
+// A search buffer: anything that derives from `buffer::StaticBuffer`.
+template <typename Buffer>
+concept search_buffer = std::derived_from<std::remove_cvref_t<Buffer>, buffer::StaticBuffer<std::remove_cvref_t<Buffer>>>;
+
+// A batch of search buffers: a range of them.
+template <typename Batch>
+concept search_buffer_batch = std::ranges::range<std::remove_cvref_t<Batch>> &&
+                              search_buffer<std::ranges::range_value_t<std::remove_cvref_t<Batch>>>;
+
+// Which side a dual-tree descent splits.
 enum class DescendSide { query, reference };
 
+// The traversals over a reference tree: the single-tree search that fills a buffer, and the dual-tree Boruvka
+// step that finds every component's shortest outgoing edge.
 template <typename ReferenceIndexer>
 class TreeTraverser {
   public:
     using IndexType = typename ReferenceIndexer::IndexType;
     using DataType  = typename ReferenceIndexer::DataType;
 
-    static_assert(std::is_trivial_v<IndexType>, "IndexType must be trivial.");
-    static_assert(std::is_trivial_v<DataType>, "DataType must be trivial.");
+    static_assert(sample_index<IndexType>, "TreeTraverser: the indexer's indices must be of an unsigned integral type.");
+    static_assert(tree_feature_value<DataType>,
+                  "TreeTraverser: the indexer's samples must be floating point or signed integral.");
 
-    using IndicesIteratorType = typename ReferenceIndexer::IndicesIteratorType;
-    using SamplesIteratorType = typename ReferenceIndexer::SamplesIteratorType;
+    using IndicesSpanType = typename ReferenceIndexer::IndicesSpanType;
+    using SamplesViewType = typename ReferenceIndexer::SamplesViewType;
 
-    static_assert(common::is_iterator<IndicesIteratorType>::value, "IndicesIteratorType is not an iterator");
-    static_assert(common::is_iterator<SamplesIteratorType>::value, "SamplesIteratorType is not an iterator");
+    static_assert(tree_samples_view<SamplesViewType>,
+                  "TreeTraverser: the indexer's samples must be a samples view (rank-2 row-major std::mdspan).");
 
     using ReferenceNodePtr = typename ReferenceIndexer::NodePtr;
 
-    static_assert(common::is_raw_or_smart_ptr<ReferenceNodePtr>, "ReferenceNodePtr is not a raw or smart pointer");
+    explicit TreeTraverser(const ReferenceIndexer& reference_indexer)
+      : reference_indexer_{reference_indexer} {}
 
-    explicit TreeTraverser(const ReferenceIndexer& reference_indexer);
+    explicit TreeTraverser(ReferenceIndexer&& reference_indexer) noexcept
+      : reference_indexer_{std::move(reference_indexer)} {}
 
-    explicit TreeTraverser(ReferenceIndexer&& reference_indexer) noexcept;
+    std::size_t n_samples() const {
+        return reference_indexer_.n_samples();
+    }
 
-    std::size_t n_samples() const;
+    std::size_t n_features() const {
+        return reference_indexer_.n_features();
+    }
 
-    std::size_t n_features() const;
+    auto samples() const -> const SamplesViewType& {
+        return reference_indexer_.samples();
+    }
 
-    constexpr auto begin() const;
+    auto root() const {
+        return reference_indexer_.root();
+    }
 
-    constexpr auto end() const;
-
-    constexpr auto cbegin() const;
-
-    constexpr auto cend() const;
-
-    constexpr auto root() const;
-
-    constexpr auto indexer() const {
+    const auto& indexer() const {
         return reference_indexer_;
     }
 
-    constexpr auto features_range_first(std::size_t sample_index) const;
+    // The features of sample `sample_index` of the reference samples.
+    auto features(std::size_t sample_index) const {
+        return reference_indexer_.features(sample_index);
+    }
 
-    constexpr auto features_range_last(std::size_t sample_index) const;
+    // Searches the reference tree with `buffer` and returns it filled.
+    template <search_buffer Buffer>
+    auto operator()(Buffer&& forwarded_buffer) const -> std::remove_cvref_t<Buffer> {
+        auto buffer = std::forward<Buffer>(forwarded_buffer);
+        single_tree_traversal(reference_indexer_.root(), buffer);
+        return buffer;
+    }
 
-    template <typename ForwardedBuffer,
-              typename std::enable_if_t<!common::is_iterable_v<ForwardedBuffer> &&
-                                            common::is_crtp_of<ForwardedBuffer, buffer::StaticBuffer>::value,
-                                        bool> = true>
-    ForwardedBuffer operator()(ForwardedBuffer&& forwarded_buffer) const;
+    // Searches the reference tree with every buffer of the batch.
+    template <search_buffer_batch Batch>
+    auto operator()(Batch&& forwarded_buffer_batch) const -> std::remove_cvref_t<Batch> {
+        auto buffer_batch = std::forward<Batch>(forwarded_buffer_batch);
+        for (auto& buffer : buffer_batch) {
+            buffer = (*this)(std::move(buffer));
+        }
+        return buffer_batch;
+    }
 
-    template <
-        typename ForwardedBufferBatch,
-        typename std::enable_if_t<common::is_iterable_of_static_base<ForwardedBufferBatch, buffer::StaticBuffer>::value,
-                                  bool> = true>
-    ForwardedBufferBatch operator()(ForwardedBufferBatch&& forwarded_buffer_batch) const;
-
+    // One dual-tree Boruvka step: the shortest edge of every component, from the query tree to this one.
     template <typename QueryIndexer>
     auto dtt_shortest_edge(const QueryIndexer&                     query_indexer,
                            const datastruct::UnionFind<IndexType>& union_find_const_ref,
                            const DataType*                         squared_core_distances_ptr) const;
 
-    // Same traversal but restricted to a caller-provided set of query nodes and writing into a
-    // caller-provided buffer. This is what lets the Boruvka step be parallelised over disjoint query
-    // subtrees: each thread owns its buffer, so no state is shared. The buffer must already be prepared
-    // for the current step (`EdgesBuffer::prepare`), which each thread does once inside the parallel
-    // region.
-    template <typename QueryIndexer, typename EdgesBuffer>
-    void dtt_shortest_edge(const QueryIndexer&                  query_indexer,
-                           const std::vector<ReferenceNodePtr>& query_nodes,
-                           EdgesBuffer&                         edge_buffer) const;
+    // Same traversal but restricted to a caller-provided set of query nodes and writing into a caller-provided
+    // buffer. This is what lets the Boruvka step be parallelised over disjoint query subtrees: each thread owns its
+    // buffer, so no state is shared. The buffer must already be prepared for the current step
+    // (`EdgesBuffer::prepare`), which each thread does once inside the parallel region.
+    template <typename EdgesBuffer>
+    void dtt_shortest_edge(const std::vector<ReferenceNodePtr>& query_nodes, EdgesBuffer& edge_buffer) const;
 
   private:
     template <typename Buffer>
@@ -122,108 +143,20 @@ template <typename ReferenceIndexer>
 TreeTraverser(ReferenceIndexer) -> TreeTraverser<ReferenceIndexer>;
 
 template <typename ReferenceIndexer>
-TreeTraverser<ReferenceIndexer>::TreeTraverser(const ReferenceIndexer& reference_indexer)
-  : reference_indexer_{reference_indexer} {}
-
-template <typename ReferenceIndexer>
-TreeTraverser<ReferenceIndexer>::TreeTraverser(ReferenceIndexer&& reference_indexer) noexcept
-  : reference_indexer_{std::forward<ReferenceIndexer>(reference_indexer)} {}
-
-template <typename ReferenceIndexer>
-std::size_t TreeTraverser<ReferenceIndexer>::n_samples() const {
-    return reference_indexer_.n_samples();
-}
-
-template <typename ReferenceIndexer>
-std::size_t TreeTraverser<ReferenceIndexer>::n_features() const {
-    return reference_indexer_.n_features();
-}
-
-template <typename ReferenceIndexer>
-constexpr auto TreeTraverser<ReferenceIndexer>::begin() const {
-    return reference_indexer_.cbegin();
-}
-
-template <typename ReferenceIndexer>
-constexpr auto TreeTraverser<ReferenceIndexer>::end() const {
-    return reference_indexer_.cend();
-}
-
-template <typename ReferenceIndexer>
-constexpr auto TreeTraverser<ReferenceIndexer>::cbegin() const {
-    return reference_indexer_.cbegin();
-}
-
-template <typename ReferenceIndexer>
-constexpr auto TreeTraverser<ReferenceIndexer>::cend() const {
-    return reference_indexer_.cend();
-}
-
-template <typename ReferenceIndexer>
-constexpr auto TreeTraverser<ReferenceIndexer>::root() const {
-    return reference_indexer_.root();
-}
-
-template <typename ReferenceIndexer>
-constexpr auto TreeTraverser<ReferenceIndexer>::features_range_first(std::size_t sample_index) const {
-    return reference_indexer_.features_range_first(sample_index);
-}
-
-template <typename ReferenceIndexer>
-constexpr auto TreeTraverser<ReferenceIndexer>::features_range_last(std::size_t sample_index) const {
-    return reference_indexer_.features_range_last(sample_index);
-}
-
-template <typename ReferenceIndexer>
-template <typename ForwardedBuffer,
-          typename std::enable_if_t<!common::is_iterable_v<ForwardedBuffer> &&
-                                        common::is_crtp_of<ForwardedBuffer, buffer::StaticBuffer>::value,
-                                    bool>>
-ForwardedBuffer TreeTraverser<ReferenceIndexer>::operator()(ForwardedBuffer&& forwarded_buffer) const {
-    auto buffer = std::forward<ForwardedBuffer>(forwarded_buffer);
-
-    single_tree_traversal(reference_indexer_.root(), buffer);
-
-    return buffer;
-}
-
-template <typename ReferenceIndexer>
-template <typename ForwardedBufferBatch,
-          typename std::
-              enable_if_t<common::is_iterable_of_static_base<ForwardedBufferBatch, buffer::StaticBuffer>::value, bool>>
-ForwardedBufferBatch TreeTraverser<ReferenceIndexer>::operator()(ForwardedBufferBatch&& forwarded_buffer_batch) const {
-    auto buffer_batch = std::forward<ForwardedBufferBatch>(forwarded_buffer_batch);
-
-    std::for_each(buffer_batch.begin(), buffer_batch.end(), [this](auto& buffer) {
-        buffer = (*this)(std::move(buffer));
-    });
-
-    return buffer_batch;
-}
-
-template <typename ReferenceIndexer>
 template <typename Buffer>
 void TreeTraverser<ReferenceIndexer>::single_tree_traversal(ReferenceNodePtr reference_node, Buffer& buffer) const {
     // Only leaves own samples: an internal node's pivot lives in a leaf, so its own index range is empty
     // and scanning it would be a call per node for nothing.
     if (reference_node->is_leaf()) {
-        buffer.partial_search(reference_node->indices_range_.begin(),
-                              reference_node->indices_range_.end(),
-                              reference_indexer_.begin(),
-                              reference_indexer_.end(),
-                              reference_indexer_.n_features());
+        buffer.partial_search(reference_node->indices_, reference_indexer_.samples());
         return;
     }
-    // Visit the child on the query's side first, then the other one only if the buffer's current bound can
-    // still reach it. Same visiting order and same pruning test as the descend-then-climb traversal this
-    // replaces, without the climb: the recursion returns through the call stack instead of through parent
-    // links.
-    const auto closest_child = reference_node->select_closest_child(buffer.centroid_begin(), buffer.centroid_end());
-
+    // Visit the child on the query's side first, then the other one only if the buffer's current bound can still
+    // reach it. The recursion returns through the call stack instead of through parent links.
+    const auto closest_child = reference_node->select_closest_child(buffer.centroid());
     single_tree_traversal(closest_child, buffer);
-
-    // the sibling of the child just visited, not of this node: `select_sibling_node` answers for the node
-    // it is called on
+    // the sibling of the child just visited, not of this node: `select_sibling_node` answers for the node it is
+    // called on
     if (const auto sibling_node = closest_child->select_sibling_node(buffer)) {
         single_tree_traversal(sibling_node, buffer);
     }
@@ -337,12 +270,9 @@ void TreeTraverser<ReferenceIndexer>::descend_children(const QueryNodePtr&     q
 }
 
 template <typename ReferenceIndexer>
-template <typename QueryIndexer, typename EdgesBuffer>
-void TreeTraverser<ReferenceIndexer>::dtt_shortest_edge(const QueryIndexer&                  query_indexer,
-                                                        const std::vector<ReferenceNodePtr>& query_nodes,
+template <typename EdgesBuffer>
+void TreeTraverser<ReferenceIndexer>::dtt_shortest_edge(const std::vector<ReferenceNodePtr>& query_nodes,
                                                         EdgesBuffer&                         edge_buffer) const {
-    common::ignore_parameters(query_indexer);
-
     for (const auto& query_node : query_nodes) {
         dual_tree_traversal_with_core_distances(query_node,
                                                 reference_indexer_.root(),
@@ -357,9 +287,6 @@ template <typename QueryIndexer>
 auto TreeTraverser<ReferenceIndexer>::dtt_shortest_edge(const QueryIndexer&                     query_indexer,
                                                         const datastruct::UnionFind<IndexType>& union_find_const_ref,
                                                         const DataType* squared_core_distances_ptr) const {
-    // using BuffersFeaturesIteratorType = decltype(std::declval<QueryIndexer>().features_range_first(0));
-    // using BufferType                  = buffer::Unsorted<BuffersFeaturesIteratorType>;
-
     auto edge_buffer =
         buffer::make_edge_buffer(query_indexer, reference_indexer_, union_find_const_ref, squared_core_distances_ptr);
 

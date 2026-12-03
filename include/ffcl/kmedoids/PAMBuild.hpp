@@ -1,103 +1,119 @@
 #pragma once
 
-#include "ffcl/common/Utils.hpp"
+#include "ffcl/common/Constraints.hpp"
+#include "ffcl/common/Views.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 #include "ffcl/datastruct/matrix/PairwiseDistanceMatrix.hpp"
+#include "ffcl/kmedoids/PAMUtils.hpp"
 
 #include <algorithm>
+#include <cstddef>
+#include <limits>
+#include <tuple>
 #include <vector>
 
-namespace pam {
+namespace ffcl::pam {
 
-template <typename SamplesIterator>
-std::tuple<typename std::iterator_traits<SamplesIterator>::value_type,
-           std::vector<std::size_t>,
-           std::vector<typename std::iterator_traits<SamplesIterator>::value_type>>
-build(const SamplesIterator& samples_range_first,
-      const SamplesIterator& samples_range_last,
-      std::size_t            n_features,
-      std::size_t            n_medoids) {
-    using DataType = typename std::iterator_traits<SamplesIterator>::value_type;
+namespace detail {
 
-    const std::size_t n_samples = ffcl::common::get_n_samples(samples_range_first, samples_range_last, n_features);
+// PAM's BUILD step: the first medoid minimises the total deviation, every next one is the candidate whose
+// addition reduces it the most. `distance_of(left, right)` measures one pair and `nearest_distances(medoids)`
+// returns every sample's distance to its nearest medoid; the total deviation of the first medoid is given.
+template <typename DataType, typename DistanceOf, typename NearestDistances>
+auto build(std::size_t             n_samples,
+           std::size_t             n_medoids,
+           DataType                total_deviation,
+           std::size_t             first_medoid,
+           const DistanceOf&       distance_of,
+           const NearestDistances& nearest_distances)
+    -> std::tuple<DataType, std::vector<std::size_t>, std::vector<DataType>> {
+    auto medoids_indices = std::vector<std::size_t>(1, first_medoid);
 
-    // the first medoid chosen associated with the current total deviation cost
-    auto [total_deviation, medoid_index_first] =
-        first_medoid_td_index_pair(samples_range_first, samples_range_last, n_features);
-    // Create and put the first chosen medoid index in the medoid indices vector
-    auto medoids_indices = std::vector<std::size_t>(1, medoid_index_first);
+    // the distance from every sample to the first medoid
+    auto sample_to_nearest_medoid_distances = nearest_distances(medoids_indices);
 
-    // initialize the distance from the first medoid to all samples
-    auto sample_to_nearest_medoid_distances = samples_to_nth_nearest_medoid_distances(samples_range_first,
-                                                                                      samples_range_last,
-                                                                                      n_features,
-                                                                                      medoids_indices,
-                                                                                      /*nth_closest*/ 1);
-
-    auto compute_distance = [&](std::size_t left_idx, std::size_t right_idx) -> DataType {
-        return ffcl::common::math::heuristics::auto_distance(samples_range_first + left_idx * n_features,
-                                                             samples_range_first + left_idx * n_features + n_features,
-                                                             samples_range_first + right_idx * n_features,
-                                                             samples_range_first + right_idx * n_features + n_features);
+    const auto is_medoid = [&](std::size_t sample_index) {
+        return std::ranges::find(medoids_indices, sample_index) != medoids_indices.end();
     };
-
     // select the remaining medoids
     for (std::size_t medoid_index = 1; medoid_index < n_medoids; ++medoid_index) {
         // (∆TD*, x∗) ← (∞, null);
-        auto selected_deviation_candidate = ffcl::common::infinity<DataType>();
+        auto selected_deviation_candidate = std::numeric_limits<DataType>::infinity();
         // the index of the next chosen medoid
         std::size_t selected_medoid_index = 0;
         // foreach x_c !∈ {m_1 , ..., m_i}
         for (std::size_t medoid_candidate_idx = 0; medoid_candidate_idx < n_samples; ++medoid_candidate_idx) {
-            // execute only if the current candidate is not already selected as a medoid
-            if (ffcl::common::is_element_not_in(medoids_indices.begin(), medoids_indices.end(), medoid_candidate_idx)) {
-                DataType loss_accumulator = 0;
+            if (is_medoid(medoid_candidate_idx)) {
+                continue;
+            }
+            DataType loss_accumulator = 0;
 
-                // foreach x_o !∈ {m_0, ..., m_i, x c}
-                for (std::size_t other_sample_idx = 0; other_sample_idx < n_samples; ++other_sample_idx) {
-                    if (medoid_candidate_idx != other_sample_idx &&
-                        ffcl::common::is_element_not_in(medoids_indices.begin(),
-                                                        medoids_indices.end(),
-                                                        other_sample_idx)) {
-                        const auto candidate_to_other_distance =
-                            compute_distance(medoid_candidate_idx, other_sample_idx);
+            // foreach x_o !∈ {m_0, ..., m_i, x c}
+            for (std::size_t other_sample_idx = 0; other_sample_idx < n_samples; ++other_sample_idx) {
+                if (medoid_candidate_idx != other_sample_idx && !is_medoid(other_sample_idx)) {
+                    const auto candidate_to_other_distance = distance_of(medoid_candidate_idx, other_sample_idx);
 
-                        if (candidate_to_other_distance < sample_to_nearest_medoid_distances[other_sample_idx]) {
-                            // "-" to accumulate positive loss (acc of reduction of total deviation)
-                            loss_accumulator -=
-                                candidate_to_other_distance - sample_to_nearest_medoid_distances[other_sample_idx];
-                        }
+                    if (candidate_to_other_distance < sample_to_nearest_medoid_distances[other_sample_idx]) {
+                        // "-" to accumulate positive loss (acc of reduction of total deviation)
+                        loss_accumulator -=
+                            candidate_to_other_distance - sample_to_nearest_medoid_distances[other_sample_idx];
                     }
                 }
-                if (loss_accumulator < selected_deviation_candidate) {
-                    selected_deviation_candidate = loss_accumulator;
-                    selected_medoid_index        = medoid_candidate_idx;
-                }
+            }
+            if (loss_accumulator < selected_deviation_candidate) {
+                selected_deviation_candidate = loss_accumulator;
+                selected_medoid_index        = medoid_candidate_idx;
             }
         }
         medoids_indices.emplace_back(selected_medoid_index);
         total_deviation += selected_deviation_candidate;
-        // Update the distances from each non medoid sample to its nearest medoid.
-        // No need to take care about the medoids indices bc they are not swapped.
-        sample_to_nearest_medoid_distances = samples_to_nth_nearest_medoid_distances(samples_range_first,
-                                                                                     samples_range_last,
-                                                                                     n_features,
-                                                                                     medoids_indices,
-                                                                                     /*nth_closest=*/1);
+        // the distances from every sample to its nearest medoid, the new one included
+        sample_to_nearest_medoid_distances = nearest_distances(medoids_indices);
     }
     return {total_deviation, medoids_indices, sample_to_nearest_medoid_distances};
 }
 
-template <typename SamplesIterator>
-std::tuple<typename std::iterator_traits<SamplesIterator>::value_type,
-           std::vector<std::size_t>,
-           std::vector<typename std::iterator_traits<SamplesIterator>::value_type>>
-build(const ffcl::datastruct::PairwiseDistanceMatrix<SamplesIterator>& pairwise_distance_matrix,
-      std::size_t                                                      n_medoids) {
-    return build(std::get<0>(pairwise_distance_matrix),
-                 std::get<1>(pairwise_distance_matrix),
-                 std::get<2>(pairwise_distance_matrix),
-                 n_medoids);
+}  // namespace detail
+
+// From the samples.
+template <floating_samples_view Samples>
+auto build(const Samples& samples, std::size_t n_medoids) {
+    using DataType = feature_type_t<Samples>;
+
+    const auto [total_deviation, first_medoid] = utils::first_medoid_td_index_pair(samples);
+
+    return detail::build<DataType>(
+        ffcl::n_samples(samples),
+        n_medoids,
+        total_deviation,
+        first_medoid,
+        [&](std::size_t left_index, std::size_t right_index) -> DataType {
+            return utils::sample_distance(samples, left_index, right_index);
+        },
+        [&](const std::vector<std::size_t>& medoids) {
+            return utils::samples_to_nth_nearest_medoid_distances(samples, medoids, /*nth_closest=*/1);
+        });
 }
 
-}  // namespace pam
+// From the precomputed distance matrix. The iterator version called `std::get` on the matrix and did not
+// compile.
+template <samples_view Samples>
+auto build(const datastruct::PairwiseDistanceMatrix<Samples>& pairwise_distance_matrix, std::size_t n_medoids) {
+    using DataType = feature_type_t<Samples>;
+
+    const auto [total_deviation, first_medoid] = utils::first_medoid_td_index_pair(pairwise_distance_matrix);
+
+    return detail::build<DataType>(
+        pairwise_distance_matrix.n_rows(),
+        n_medoids,
+        total_deviation,
+        first_medoid,
+        [&](std::size_t left_index, std::size_t right_index) -> DataType {
+            return pairwise_distance_matrix(left_index, right_index);
+        },
+        [&](const std::vector<std::size_t>& medoids) {
+            return utils::samples_to_nth_nearest_medoid_distances(pairwise_distance_matrix, medoids, /*nth_closest=*/1);
+        });
+}
+
+}  // namespace ffcl::pam

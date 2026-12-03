@@ -1,34 +1,31 @@
 #pragma once
 
-#include "ffcl/common/Utils.hpp"
+#include "ffcl/common/Constraints.hpp"
+#include "ffcl/common/Views.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 #include "ffcl/common/math/statistics/Statistics.hpp"
 #include "ffcl/kmeans/KMeansUtils.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <memory>
-#include <tuple>
 #include <vector>
 
 namespace ffcl {
 
-template <typename SamplesIterator>
+// Hamerly's accelerated k-means iteration over a samples view. `Samples` is the view type (floating point
+// features); the centroids are a flat `std::vector`, `n_features` values per centroid, read through a view with
+// the samples' static feature extent.
+template <typename Samples>
 class Hamerly {
   public:
-    static_assert(common::is_iterator<SamplesIterator>::value, "SamplesIterator is not an iterator");
+    static_assert(floating_samples_view<Samples>,
+                  "Hamerly: the samples must be a samples view (rank-2 row-major std::mdspan) of a floating point type.");
 
-    using DataType = typename std::iterator_traits<SamplesIterator>::value_type;
+    using SamplesViewType = Samples;
+    using DataType        = feature_type_t<Samples>;
 
-    static_assert(std::is_trivial_v<DataType>, "DataType must be trivial.");
-
-    // pointers/iterators to the first and last elements of the dataset and the feature size
-    using DatasetDescriptorType = std::tuple<SamplesIterator, SamplesIterator, std::size_t>;
-
-    Hamerly(const DatasetDescriptorType& dataset_descriptor, const std::vector<DataType>& centroids);
-
-    Hamerly(const DatasetDescriptorType& dataset_descriptor,
-            const std::vector<DataType>& centroids,
-            const DataType&              loss);
+    Hamerly(const Samples& samples, const std::vector<DataType>& centroids);
 
     Hamerly(const Hamerly&) = delete;
 
@@ -43,12 +40,7 @@ class Hamerly {
     using ClusterDeltas = kmeans::utils::ChunkedClusterSums<DataType>;
 
     struct Buffers {
-        Buffers(const SamplesIterator&       samples_range_first,
-                const SamplesIterator&       samples_range_last,
-                std::size_t                  n_features,
-                const std::vector<DataType>& centroids);
-
-        Buffers(const DatasetDescriptorType& dataset_descriptor, const std::vector<DataType>& centroids);
+        Buffers(const Samples& samples, const std::vector<DataType>& centroids);
 
         Buffers(const Buffers&) = delete;
 
@@ -75,57 +67,39 @@ class Hamerly {
 
     void apply_cluster_deltas();
 
-    DatasetDescriptorType    dataset_descriptor_;
+    Samples                  samples_;
     std::vector<DataType>    centroids_;
     std::unique_ptr<Buffers> buffers_ptr_;
     DataType                 loss_;
 };
 
-template <typename SamplesIterator>
-Hamerly<SamplesIterator>::Hamerly(const DatasetDescriptorType& dataset_descriptor,
-                                  const std::vector<DataType>& centroids)
-  : dataset_descriptor_{dataset_descriptor}
+template <typename Samples>
+Hamerly<Samples>::Hamerly(const Samples& samples, const std::vector<DataType>& centroids)
+  : samples_{samples}
   , centroids_{centroids}
-  , buffers_ptr_{std::make_unique<Buffers>(dataset_descriptor, centroids_)}
+  , buffers_ptr_{std::make_unique<Buffers>(samples, centroids_)}
   , loss_{} {}
 
-template <typename SamplesIterator>
-Hamerly<SamplesIterator>::Hamerly(const DatasetDescriptorType& dataset_descriptor,
-                                  const std::vector<DataType>& centroids,
-                                  const DataType&              loss)
-  : Hamerly<SamplesIterator>::Hamerly(dataset_descriptor, centroids) {
-    // kept for the callers that pass a loss along; `total_deviation` computes the exact one
-    common::ignore_parameters(loss);
-}
-
-template <typename SamplesIterator>
-auto Hamerly<SamplesIterator>::total_deviation() const {
+template <typename Samples>
+auto Hamerly<Samples>::total_deviation() const {
     // The per-sample values are bounds, not distances: the upper bound is moved by the centroid velocity
     // without ever being recomputed, so a loss accumulated from them drifts away from the true one and the
     // restart driver would compare candidates on different quantities. Sum the exact distance from every
     // sample to the centroid it is assigned to instead. The driver asks once per restart, so this is one
     // distance per sample per fit.
-    const auto [samples_range_first, samples_range_last, n_features] = dataset_descriptor_;
     const auto& assignments = buffers_ptr_->samples_to_nearest_centroid_indices_;
-
-    common::ignore_parameters(samples_range_last);
+    const auto  centroids   = kmeans::utils::centroids_view_for(samples_, centroids_);
 
     auto loss = DataType{};
     for (std::size_t sample_index = 0; sample_index < assignments.size(); ++sample_index) {
-        const auto sample_first = samples_range_first + static_cast<std::ptrdiff_t>(sample_index * n_features);
-        const auto centroid_first =
-            centroids_.begin() + static_cast<std::ptrdiff_t>(assignments[sample_index] * n_features);
-
-        loss += common::math::heuristics::auto_distance(sample_first,
-                                                        sample_first + static_cast<std::ptrdiff_t>(n_features),
-                                                        centroid_first,
-                                                        centroid_first + static_cast<std::ptrdiff_t>(n_features));
+        loss += common::math::heuristics::auto_distance(row(samples_, sample_index),
+                                                        row(centroids, assignments[sample_index]));
     }
     return loss;
 }
 
-template <typename SamplesIterator>
-auto Hamerly<SamplesIterator>::step() {
+template <typename Samples>
+auto Hamerly<Samples>::step() {
     // iterate over all the samples and swap the lower and upper bounds only if necessary
     swap_bounds();
 
@@ -144,8 +118,8 @@ auto Hamerly<SamplesIterator>::step() {
     return centroids_;
 }
 
-template <typename SamplesIterator>
-void Hamerly<SamplesIterator>::swap_bounds() {
+template <typename Samples>
+void Hamerly<Samples>::swap_bounds() {
     auto& samples_to_nearest_centroid_indices          = buffers_ptr_->samples_to_nearest_centroid_indices_;
     auto& samples_to_nearest_centroid_distances        = buffers_ptr_->samples_to_nearest_centroid_distances_;
     auto& samples_to_second_nearest_centroid_distances = buffers_ptr_->samples_to_second_nearest_centroid_distances_;
@@ -154,12 +128,10 @@ void Hamerly<SamplesIterator>::swap_bounds() {
 
     auto& cluster_deltas = buffers_ptr_->cluster_deltas_;
 
-    const auto [samples_range_first, samples_range_last, n_features] = dataset_descriptor_;
-
-    const auto n_centroids = common::get_n_samples(centroids_.begin(), centroids_.end(), n_features);
+    const auto centroids   = kmeans::utils::centroids_view_for(samples_, centroids_);
+    const auto n_centroids = ffcl::n_samples(centroids);
     // only the OpenMP build reads it, in the loop's `if` clause
-    [[maybe_unused]] const auto n_samples =
-        common::get_n_samples(samples_range_first, samples_range_last, n_features);
+    [[maybe_unused]] const auto n_samples_value = ffcl::n_samples(samples_);
 
     cluster_deltas.reset();
 
@@ -168,7 +140,7 @@ void Hamerly<SamplesIterator>::swap_bounds() {
     // loss are not touched here: each chunk records its own deltas and they are applied afterwards in
     // chunk order.
 #if defined(_OPENMP) && THREADS_ENABLED == true
-#pragma omp parallel for schedule(static) if (n_samples >= kmeans::utils::kMinParallelSamples)
+#pragma omp parallel for schedule(static) if (n_samples_value >= kmeans::utils::kMinParallelSamples)
 #endif
     for (std::size_t chunk = 0; chunk < cluster_deltas.n_chunks(); ++chunk) {
         // hoisted: the chunk bounds are a division by the chunk count, and the inner loop would pay it per
@@ -184,15 +156,11 @@ void Hamerly<SamplesIterator>::swap_bounds() {
                          samples_to_second_nearest_centroid_distances[sample_index]);
             // first bound test
             if (samples_to_nearest_centroid_distances[sample_index] > upper_bound_comparison) {
-                const auto sample_first = samples_range_first + static_cast<std::ptrdiff_t>(sample_index * n_features);
-                const auto sample_last  = sample_first + static_cast<std::ptrdiff_t>(n_features);
+                const auto sample = row(samples_, sample_index);
 
                 // tighten upper bound
-                auto upper_bound = common::math::heuristics::auto_distance(
-                    sample_first,
-                    sample_last,
-                    centroids_.begin() + static_cast<std::ptrdiff_t>(assigned_centroid_index * n_features),
-                    centroids_.begin() + static_cast<std::ptrdiff_t>(assigned_centroid_index * n_features + n_features));
+                auto upper_bound =
+                    common::math::heuristics::auto_distance(sample, row(centroids, assigned_centroid_index));
 
                 const auto previous_assigned_centroid_distance = samples_to_nearest_centroid_distances[sample_index];
 
@@ -200,16 +168,12 @@ void Hamerly<SamplesIterator>::swap_bounds() {
 
                 // second bound test
                 if (samples_to_nearest_centroid_distances[sample_index] > upper_bound_comparison) {
-                    auto lower_bound = common::infinity<DataType>();
+                    auto lower_bound = std::numeric_limits<DataType>::infinity();
 
                     for (std::size_t other_centroid_index = 0; other_centroid_index < n_centroids; ++other_centroid_index) {
                         if (other_centroid_index != assigned_centroid_index) {
-                            const auto other_nearest_candidate = common::math::heuristics::auto_distance(
-                                sample_first,
-                                sample_last,
-                                centroids_.begin() + static_cast<std::ptrdiff_t>(other_centroid_index * n_features),
-                                centroids_.begin() +
-                                    static_cast<std::ptrdiff_t>(other_centroid_index * n_features + n_features));
+                            const auto other_nearest_candidate =
+                                common::math::heuristics::auto_distance(sample, row(centroids, other_centroid_index));
 
                             // if another center is closer than the current assignment
                             if (other_nearest_candidate < upper_bound) {
@@ -236,8 +200,8 @@ void Hamerly<SamplesIterator>::swap_bounds() {
 
                         samples_to_nearest_centroid_indices[sample_index] = assigned_centroid_index;
 
-                        cluster_deltas.remove_sample(chunk, previous_assigned_centroid_index, sample_first);
-                        cluster_deltas.add_sample(chunk, assigned_centroid_index, sample_first);
+                        cluster_deltas.remove_sample(chunk, previous_assigned_centroid_index, sample);
+                        cluster_deltas.add_sample(chunk, assigned_centroid_index, sample);
 
                         // update the loss by removing its previous contribution and adding the new one
                         cluster_deltas.add_loss(chunk, upper_bound - previous_assigned_centroid_distance);
@@ -250,9 +214,9 @@ void Hamerly<SamplesIterator>::swap_bounds() {
     apply_cluster_deltas();
 }
 
-template <typename SamplesIterator>
-void Hamerly<SamplesIterator>::apply_cluster_deltas() {
-    const auto n_features  = std::get<2>(dataset_descriptor_);
+template <typename Samples>
+void Hamerly<Samples>::apply_cluster_deltas() {
+    const auto n_features  = ffcl::n_features(samples_);
     const auto n_centroids = centroids_.size() / n_features;
 
     const auto& deltas = buffers_ptr_->cluster_deltas_;
@@ -274,58 +238,50 @@ void Hamerly<SamplesIterator>::apply_cluster_deltas() {
     loss_ += deltas.loss();
 }
 
-template <typename SamplesIterator>
-void Hamerly<SamplesIterator>::update_centroids() {
+template <typename Samples>
+void Hamerly<Samples>::update_centroids() {
     kmeans::utils::update_centroids_from_sums(buffers_ptr_->cluster_sizes_,
                                               buffers_ptr_->cluster_position_sums_,
-                                              std::get<2>(dataset_descriptor_),
+                                              ffcl::n_features(samples_),
                                               centroids_);
 }
 
-template <typename SamplesIterator>
-void Hamerly<SamplesIterator>::update_centroids_velocities(const std::vector<DataType>& previous_centroids) {
-    const std::size_t n_features  = std::get<2>(dataset_descriptor_);
-    const std::size_t n_centroids = common::get_n_samples(centroids_.begin(), centroids_.end(), n_features);
+template <typename Samples>
+void Hamerly<Samples>::update_centroids_velocities(const std::vector<DataType>& previous_centroids) {
+    const auto previous = kmeans::utils::centroids_view_for(samples_, previous_centroids);
+    const auto current  = kmeans::utils::centroids_view_for(samples_, centroids_);
 
     auto& centroid_velocities = buffers_ptr_->centroid_velocities_;
 
     // compute the distances between the non updated and updated centroids
-    for (std::size_t centroid_index = 0; centroid_index < n_centroids; ++centroid_index) {
-        centroid_velocities[centroid_index] = common::math::heuristics::auto_distance(
-            previous_centroids.begin() + centroid_index * n_features,
-            previous_centroids.begin() + centroid_index * n_features + n_features,
-            centroids_.begin() + centroid_index * n_features,
-            centroids_.begin() + centroid_index * n_features + n_features);
+    for (std::size_t centroid_index = 0; centroid_index < ffcl::n_samples(current); ++centroid_index) {
+        centroid_velocities[centroid_index] =
+            common::math::heuristics::auto_distance(row(previous, centroid_index), row(current, centroid_index));
     }
 }
 
-template <typename SamplesIterator>
-void Hamerly<SamplesIterator>::update_bounds() {
+template <typename Samples>
+void Hamerly<Samples>::update_bounds() {
     const auto [furthest_moving_centroid_index, furthest_moving_centroid_distance] =
-        common::math::statistics::get_max_index_value_pair(buffers_ptr_->centroid_velocities_.begin(),
-                                                           buffers_ptr_->centroid_velocities_.end());
+        common::math::statistics::get_max_index_value_pair(buffers_ptr_->centroid_velocities_);
 
-    const auto [second_furthest_moving_centroid_index, second_furthest_moving_centroid_distance] =
-        common::math::statistics::get_second_max_index_value_pair(buffers_ptr_->centroid_velocities_.begin(),
-                                                                  buffers_ptr_->centroid_velocities_.end());
-
-    common::ignore_parameters(second_furthest_moving_centroid_index);
+    // only the distance of the second furthest moving centroid is used
+    [[maybe_unused]] const auto [second_furthest_moving_centroid_index, second_furthest_moving_centroid_distance] =
+        common::math::statistics::get_second_max_index_value_pair(buffers_ptr_->centroid_velocities_);
 
     const auto& samples_to_nearest_centroid_indices    = buffers_ptr_->samples_to_nearest_centroid_indices_;
     auto&       samples_to_nearest_centroid_distances  = buffers_ptr_->samples_to_nearest_centroid_distances_;
     auto&       samples_to_second_nearest_centroid_distances = buffers_ptr_->samples_to_second_nearest_centroid_distances_;
     const auto& centroid_velocities                    = buffers_ptr_->centroid_velocities_;
 
-    const auto n_samples = common::get_n_samples(std::get<0>(dataset_descriptor_),
-                                                 std::get<1>(dataset_descriptor_),
-                                                 std::get<2>(dataset_descriptor_));
+    const auto n_samples_value = ffcl::n_samples(samples_);
 
     // every sample updates only its own two bounds, so the loop needs no accumulation and is parallel
     // over the sample range
 #if defined(_OPENMP) && THREADS_ENABLED == true
-#pragma omp parallel for schedule(static) if (n_samples >= kmeans::utils::kMinParallelSamples)
+#pragma omp parallel for schedule(static) if (n_samples_value >= kmeans::utils::kMinParallelSamples)
 #endif
-    for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
+    for (std::size_t sample_index = 0; sample_index < n_samples_value; ++sample_index) {
         const auto assigned_centroid_index = samples_to_nearest_centroid_indices[sample_index];
         // move the upper bound by the same distance its assigned centroid has moved
         samples_to_nearest_centroid_distances[sample_index] += centroid_velocities[assigned_centroid_index];
@@ -335,16 +291,11 @@ void Hamerly<SamplesIterator>::update_bounds() {
                                                                         : furthest_moving_centroid_distance;
     }
     buffers_ptr_->centroid_to_nearest_centroid_distances_ =
-        kmeans::utils::nearest_neighbor_distances(centroids_.begin(),
-                                                  centroids_.end(),
-                                                  std::get<2>(dataset_descriptor_));
+        kmeans::utils::nearest_neighbor_distances(kmeans::utils::centroids_view_for(samples_, centroids_));
 }
 
-template <typename SamplesIterator>
-Hamerly<SamplesIterator>::Buffers::Buffers(const SamplesIterator&       samples_range_first,
-                                           const SamplesIterator&       samples_range_last,
-                                           std::size_t                  n_features,
-                                           const std::vector<DataType>& centroids)
+template <typename Samples>
+Hamerly<Samples>::Buffers::Buffers(const Samples& samples, const std::vector<DataType>& centroids)
   : samples_to_nearest_centroid_indices_()
   , samples_to_nearest_centroid_distances_()
   , samples_to_second_nearest_centroid_distances_()
@@ -352,16 +303,12 @@ Hamerly<SamplesIterator>::Buffers::Buffers(const SamplesIterator&       samples_
   , cluster_sizes_()
   , cluster_position_sums_()
   , centroid_velocities_()
-  , cluster_deltas_(ffcl::common::get_n_samples(samples_range_first, samples_range_last, n_features),
-                    centroids.size() / n_features,
-                    n_features) {
-    const auto n_centroids = centroids.size() / n_features;
+  , cluster_deltas_(ffcl::n_samples(samples), centroids.size() / ffcl::n_features(samples), ffcl::n_features(samples)) {
+    const auto n_centroids = centroids.size() / ffcl::n_features(samples);
 
     // The second-nearest distances come out of the same pass: a separate search for them was a whole
     // extra pass over every sample and centroid pair, with a square root per pair.
-    kmeans::utils::assign_samples(samples_range_first,
-                                  samples_range_last,
-                                  n_features,
+    kmeans::utils::assign_samples(samples,
                                   centroids,
                                   samples_to_nearest_centroid_indices_,
                                   samples_to_nearest_centroid_distances_,
@@ -372,18 +319,10 @@ Hamerly<SamplesIterator>::Buffers::Buffers(const SamplesIterator&       samples_
     for (std::size_t centroid_index = 0; centroid_index < n_centroids; ++centroid_index) {
         cluster_sizes_[centroid_index] = static_cast<std::size_t>(cluster_deltas_.sizes()[centroid_index]);
     }
-    cluster_position_sums_        = cluster_deltas_.position_sums();
-    centroid_velocities_          = std::vector<DataType>(n_centroids);
+    cluster_position_sums_ = cluster_deltas_.position_sums();
+    centroid_velocities_   = std::vector<DataType>(n_centroids);
     centroid_to_nearest_centroid_distances_ =
-        kmeans::utils::nearest_neighbor_distances(centroids.begin(), centroids.end(), n_features);
+        kmeans::utils::nearest_neighbor_distances(kmeans::utils::centroids_view_for(samples, centroids));
 }
-
-template <typename SamplesIterator>
-Hamerly<SamplesIterator>::Buffers::Buffers(const DatasetDescriptorType& dataset_descriptor,
-                                           const std::vector<DataType>& centroids)
-  : Hamerly<SamplesIterator>::Buffers::Buffers(std::get<0>(dataset_descriptor),
-                                               std::get<1>(dataset_descriptor),
-                                               std::get<2>(dataset_descriptor),
-                                               centroids) {}
 
 }  // namespace ffcl

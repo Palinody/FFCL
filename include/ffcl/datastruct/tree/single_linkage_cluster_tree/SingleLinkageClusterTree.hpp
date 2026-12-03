@@ -1,10 +1,11 @@
 #pragma once
 
+#include "ffcl/common/Constraints.hpp"
 #include "ffcl/common/Json.hpp"
-#include "ffcl/datastruct/tree/LeafVisitor.hpp"
-#include "ffcl/common/Utils.hpp"
+#include "ffcl/common/math/Infinity.hpp"
 #include "ffcl/datastruct/UnionFind.hpp"
 #include "ffcl/datastruct/graph/spanning_tree/MinimumSpanningTree.hpp"
+#include "ffcl/datastruct/tree/LeafVisitor.hpp"
 #include "ffcl/datastruct/tree/single_linkage_cluster_tree/SingleLinkageClusterNode.hpp"
 
 #include <filesystem>
@@ -32,8 +33,9 @@ class SingleLinkageClusterTree {
     using IndexType = Index;
     using ValueType = Value;
 
-    static_assert(std::is_fundamental<IndexType>::value, "IndexType must be a fundamental type.");
-    static_assert(std::is_fundamental<ValueType>::value, "ValueType must be a fundamental type.");
+    static_assert(sample_index<IndexType>, "SingleLinkageClusterTree: IndexType must be an unsigned integral type.");
+    static_assert(floating_feature_value<ValueType>,
+                  "SingleLinkageClusterTree: ValueType must be floating point (levels start at infinity, lambda = 1 / level).");
 
     using MinimumSpanningTreeType = mst::EdgesList<IndexType, ValueType>;
     using UnionFindType           = UnionFind<IndexType>;

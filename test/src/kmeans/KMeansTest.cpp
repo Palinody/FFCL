@@ -5,6 +5,9 @@
 
 #include "base_fixtures/ClusteringFixtures.hpp"
 
+#include "ffcl/common/Views.hpp"
+
+#include <tuple>
 #include <vector>
 
 #if defined(_OPENMP) && THREADS_ENABLED == true
@@ -28,7 +31,7 @@ TEST(KMeansTest, ConvergesToTheTwoSquareCentres) {
     auto kmeans = ffcl::KMeans<dType>(2);
     kmeans.set_options(typename ffcl::KMeans<dType>::Options().n_init(10));
 
-    const auto centroids = kmeans.fit(data.begin(), data.end(), n_features);
+    const auto centroids = kmeans.fit(ffcl::make_samples_view(data, n_features));
 
     ASSERT_EQ(centroids.size(), 4u);  // 2 centroids * 2 features
 
@@ -53,9 +56,9 @@ TEST(KMeansTest, PredictAssignsEachSquareToOneCluster) {
 
     auto kmeans = ffcl::KMeans<dType>(2);
     kmeans.set_options(typename ffcl::KMeans<dType>::Options().n_init(10));
-    kmeans.fit(data.begin(), data.end(), n_features);
+    kmeans.fit(ffcl::make_samples_view(data, n_features));
 
-    const auto predictions = kmeans.predict(data.begin(), data.end(), n_features);
+    const auto predictions = kmeans.predict(ffcl::make_samples_view(data, n_features));
 
     ASSERT_EQ(predictions.size(), 8u);
     EXPECT_EQ(Fixture::count_clusters(predictions, static_cast<std::size_t>(-1)), 2u);
@@ -84,7 +87,7 @@ void expect_both_square_centres_from_every_start() {
                                                               data[second * n_features + 1]};
 
             auto       kmeans    = ffcl::KMeans<dType>(2, initial_centroids);
-            const auto centroids = kmeans.fit<Algorithm>(data.begin(), data.end(), n_features);
+            const auto centroids = kmeans.fit<Algorithm>(ffcl::make_samples_view(data, n_features));
 
             ASSERT_EQ(centroids.size(), 4u);
 
@@ -126,7 +129,7 @@ TEST(KMeansTest, KMeansPlusPlusNeverDrawsTheSameSquareTwice) {
 
     for (std::size_t draw = 0; draw < 200; ++draw) {
         const auto centroids =
-            ffcl::kmeansplusplus::make_centroids(data.begin(), data.end(), n_features, /*n_centroids=*/2);
+            ffcl::kmeansplusplus::make_centroids(ffcl::make_samples_view(data, n_features), /*n_centroids=*/2);
 
         ASSERT_EQ(centroids.size(), 4u);
 
@@ -145,12 +148,12 @@ TEST(KMeansTest, LloydAndHamerlyAgree) {
     const auto  n_features = std::size_t{2};
 
     auto lloyd = ffcl::KMeans<dType>(2);
-    lloyd.fit<ffcl::Lloyd>(data.begin(), data.end(), n_features);
-    const auto lloyd_predictions = lloyd.predict(data.begin(), data.end(), n_features);
+    lloyd.fit<ffcl::Lloyd>(ffcl::make_samples_view(data, n_features));
+    const auto lloyd_predictions = lloyd.predict(ffcl::make_samples_view(data, n_features));
 
     auto hamerly = ffcl::KMeans<dType>(2);
-    hamerly.fit<ffcl::Hamerly>(data.begin(), data.end(), n_features);
-    const auto hamerly_predictions = hamerly.predict(data.begin(), data.end(), n_features);
+    hamerly.fit<ffcl::Hamerly>(ffcl::make_samples_view(data, n_features));
+    const auto hamerly_predictions = hamerly.predict(ffcl::make_samples_view(data, n_features));
 
     ASSERT_EQ(lloyd_predictions.size(), hamerly_predictions.size());
 
@@ -176,17 +179,15 @@ TEST(KMeansTest, ResultDoesNotDependOnTheThreadCount) {
     // a fixed initialisation, so the two runs differ only in the thread count
     const auto initial_centroids = std::vector<dType>{0.0f, 0.0f, 9.0f, 9.0f};
 
-    const auto fit_with_threads = [&](int n_threads) {
+    const auto fit_with_threads = [&]([[maybe_unused]] int n_threads) {
         auto kmeans = ffcl::KMeans<dType>(2, initial_centroids);
         kmeans.set_options(typename ffcl::KMeans<dType>::Options().max_iter(100).tolerance(0.0f).patience(1));
 
 #if defined(_OPENMP) && THREADS_ENABLED == true
         const auto previous_threads = omp_get_max_threads();
         omp_set_num_threads(n_threads);
-#else
-        ffcl::common::ignore_parameters(n_threads);
 #endif
-        const auto centroids = kmeans.fit(data.begin(), data.end(), n_features);
+        const auto centroids = kmeans.fit(ffcl::make_samples_view(data, n_features));
 #if defined(_OPENMP) && THREADS_ENABLED == true
         omp_set_num_threads(previous_threads);
 #endif
@@ -200,6 +201,50 @@ TEST(KMeansTest, ResultDoesNotDependOnTheThreadCount) {
     for (std::size_t index = 0; index < one_thread.size(); ++index) {
         EXPECT_EQ(one_thread[index], many_thread[index]) << "centroid feature " << index;
     }
+}
+
+// A compile-time feature count (and sample count) only changes which distance kernel is selected, not the
+// arithmetic, so a fit from fixed starting centroids gives the same centroids, bit for bit, whatever extents
+// the samples view has.
+template <template <typename> class Algorithm>
+void expect_identical_centroids_for_every_extent() {
+    constexpr std::size_t kNSamples  = 600;
+    constexpr std::size_t kNFeatures = 3;
+
+    auto data = Fixture::uniform_samples(kNSamples, kNFeatures, -5.0F, 5.0F);
+
+    // the first four samples as the starting centroids
+    const auto initial_centroids = std::vector<dType>(data.begin(), data.begin() + 4 * kNFeatures);
+
+    const auto fit = [&](const auto& samples) {
+        auto kmeans = ffcl::KMeans<dType>(4, initial_centroids);
+        kmeans.set_options(typename ffcl::KMeans<dType>::Options().max_iter(100).tolerance(0.0f));
+
+        auto centroids   = kmeans.template fit<Algorithm>(samples);
+        auto predictions = kmeans.predict(samples);
+        auto distances   = kmeans.forward(samples);
+        return std::make_tuple(std::move(centroids), std::move(predictions), std::move(distances));
+    };
+    const auto dynamic_both     = fit(ffcl::make_samples_view(data, kNFeatures));
+    const auto static_features  = fit(ffcl::make_samples_view<kNFeatures>(data));
+    const auto static_both      = fit(ffcl::make_samples_view<kNSamples, kNFeatures>(data));
+
+    static_assert(ffcl::static_n_features_v<decltype(ffcl::make_samples_view<kNFeatures>(data))> == kNFeatures);
+
+    EXPECT_EQ(std::get<0>(dynamic_both), std::get<0>(static_features));
+    EXPECT_EQ(std::get<0>(dynamic_both), std::get<0>(static_both));
+    EXPECT_EQ(std::get<1>(dynamic_both), std::get<1>(static_features));
+    EXPECT_EQ(std::get<1>(dynamic_both), std::get<1>(static_both));
+    EXPECT_EQ(std::get<2>(dynamic_both), std::get<2>(static_features));
+    EXPECT_EQ(std::get<2>(dynamic_both), std::get<2>(static_both));
+}
+
+TEST(KMeansTest, LloydGivesIdenticalCentroidsForEveryExtent) {
+    expect_identical_centroids_for_every_extent<ffcl::Lloyd>();
+}
+
+TEST(KMeansTest, HamerlyGivesIdenticalCentroidsForEveryExtent) {
+    expect_identical_centroids_for_every_extent<ffcl::Hamerly>();
 }
 
 }  // namespace

@@ -1,0 +1,2 @@
+# Empty dependencies file for RangeImageTest.
+# This may be replaced when dependencies are built.

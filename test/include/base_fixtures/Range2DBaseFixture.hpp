@@ -1,17 +1,21 @@
 #pragma once
 
-#include "ffcl/common/Utils.hpp"
+#include "ffcl/common/Views.hpp"
 
 #include "gtest/gtest.h"
 
 #include <algorithm>
-#include <limits>
+#include <cstddef>
+#include <iostream>
+#include <numeric>
 #include <optional>
+#include <random>
+#include <span>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
-#include <iostream>
-#include <random>
-
+// Helpers for the tests that work on a flat row-major dataset of `DataType`.
 template <typename DataType>
 class Range2DBaseFixture : public ::testing::Test {
   protected:
@@ -22,159 +26,96 @@ class Range2DBaseFixture : public ::testing::Test {
         using UniformDistributionType = std::conditional_t<std::is_integral_v<DataType>,
                                                            std::uniform_int_distribution<DataType>,
                                                            std::uniform_real_distribution<DataType>>;
-
-        std::random_device rnd_device;
-        std::mt19937       mersenne_engine{rnd_device()};
-
+        std::random_device      rnd_device;
+        std::mt19937            mersenne_engine{rnd_device()};
         UniformDistributionType dist{lower_bound, upper_bound};
-        auto                    gen = [&dist, &mersenne_engine]() { return dist(mersenne_engine); };
-        std::vector<DataType>   result(n_rows * n_cols);
-        std::generate(result.begin(), result.end(), gen);
+
+        auto result = std::vector<DataType>(n_rows * n_cols);
+        std::ranges::generate(result, [&dist, &mersenne_engine]() { return dist(mersenne_engine); });
         return result;
     }
 
     std::vector<std::size_t> generate_indices(std::size_t n_samples) {
-        std::vector<std::size_t> elements(n_samples);
+        auto elements = std::vector<std::size_t>(n_samples);
         std::iota(elements.begin(), elements.end(), static_cast<std::size_t>(0));
         return elements;
     }
 
     std::vector<DataType> generate_ascending_elements_array(std::size_t n_samples) {
-        std::vector<DataType> elements(n_samples);
+        auto elements = std::vector<DataType>(n_samples);
         std::iota(elements.begin(), elements.end(), static_cast<DataType>(0));
         return elements;
     }
 
     std::vector<DataType> generate_descending_elements_array(std::size_t n_samples) {
-        std::vector<DataType> elements(n_samples);
+        auto elements = std::vector<DataType>(n_samples);
         std::iota(elements.rbegin(), elements.rend(), static_cast<DataType>(0));
         return elements;
     }
 
-    template <typename SamplesIterator>
-    std::pair<SamplesIterator, SamplesIterator> get_range_at_row(SamplesIterator samples_first,
-                                                                 SamplesIterator samples_last,
-                                                                 std::size_t     n_features,
-                                                                 std::size_t     target_row) {
-        ffcl::common::ignore_parameters(samples_last);
-
-        return {samples_first + target_row * n_features, samples_first + target_row * n_features + n_features};
-    }
-
-    template <typename SamplesIterator>
-    std::vector<typename std::iterator_traits<SamplesIterator>::value_type> get_column(SamplesIterator samples_first,
-                                                                                       SamplesIterator samples_last,
-                                                                                       std::size_t     n_features,
-                                                                                       std::size_t     target_column) {
-        const std::size_t n_samples = ffcl::common::get_n_samples(samples_first, samples_last, n_features);
-
-        auto column = std::vector<typename std::iterator_traits<SamplesIterator>::value_type>(n_samples);
-
-        for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
-            column[sample_index] = samples_first[sample_index * n_features + target_column];
+    // Column `target_column` of a samples view.
+    template <ffcl::samples_view Samples>
+    std::vector<ffcl::feature_type_t<Samples>> get_column(const Samples& samples, std::size_t target_column) {
+        auto column = std::vector<ffcl::feature_type_t<Samples>>(ffcl::n_samples(samples));
+        for (std::size_t sample_index = 0; sample_index < column.size(); ++sample_index) {
+            column[sample_index] = ffcl::element(samples, sample_index, target_column);
         }
         return column;
     }
 
-    template <typename SamplesIterator>
-    bool ranges_equality(SamplesIterator samples_first,
-                         SamplesIterator samples_last,
-                         SamplesIterator other_element_first,
-                         SamplesIterator other_element_last) {
-        // If the sizes of the ranges are not equal, they are not equal
-        if (std::distance(samples_first, samples_last) != std::distance(other_element_first, other_element_last)) {
-            return false;
-        }
-        return ffcl::common::are_containers_equal(samples_first, samples_last, other_element_first);
+    // The first position that breaks "everything before the pivot is smaller, everything after is not" along
+    // `feature_index`, with its value; nothing when the partition is correct.
+    template <ffcl::samples_view Samples>
+    std::optional<std::pair<std::size_t, ffcl::feature_type_t<Samples>>> is_pivot_faulty(const Samples& samples,
+                                                                                       std::size_t    pivot_index,
+                                                                                       std::size_t    feature_index) {
+        auto indices = generate_indices(ffcl::n_samples(samples));
+        return is_pivot_faulty(std::span<const std::size_t>(indices), samples, pivot_index, feature_index);
     }
 
-    template <typename SamplesIterator>
-    std::optional<std::pair<std::size_t, typename std::iterator_traits<SamplesIterator>::value_type>> is_pivot_faulty(
-        SamplesIterator samples_first,
-        SamplesIterator samples_last,
-        std::size_t     n_features,
-        std::size_t     pivot_index,
-        std::size_t     feature_index) {
-        const std::size_t n_samples = ffcl::common::get_n_samples(samples_first, samples_last, n_features);
+    // The same through the positions an index span lists. The faulty sample is reported by its sample index.
+    template <ffcl::indices_span Indices, ffcl::samples_view Samples>
+    std::optional<std::pair<std::size_t, ffcl::feature_type_t<Samples>>> is_pivot_faulty(const Indices& indices,
+                                                                                       const Samples& samples,
+                                                                                       std::size_t    pivot_index,
+                                                                                       std::size_t    feature_index) {
+        const std::size_t n_samples = indices.size();
 
         if (pivot_index == 0 && n_samples == 1) {
             return std::nullopt;
         }
-        const auto pivot_value = samples_first[pivot_index * n_features + feature_index];
-        // iterate over the elements before the pivot
+        const auto value_at    = [&](std::size_t position) { return ffcl::element(samples, static_cast<std::size_t>(indices[position]), feature_index); };
+        const auto pivot_value = value_at(pivot_index);
+
         for (std::size_t before_pivot_index = 0; before_pivot_index < pivot_index; ++before_pivot_index) {
-            const auto before_pivot_value = samples_first[before_pivot_index * n_features + feature_index];
-            // the values before the pivot at target_feature_index should be strictly less than the pivot
-            if (before_pivot_value >= pivot_value) {
-                return std::make_optional(std::make_pair(before_pivot_index, before_pivot_value));
+            if (value_at(before_pivot_index) >= pivot_value) {
+                return std::make_pair(static_cast<std::size_t>(indices[before_pivot_index]), value_at(before_pivot_index));
             }
         }
-        // iterate over the elements after the pivot
         for (std::size_t after_pivot_index = pivot_index + 1; after_pivot_index < n_samples; ++after_pivot_index) {
-            const auto after_pivot_value = samples_first[after_pivot_index * n_features + feature_index];
-            // the values after the pivot at feature_index should be greater than or equal to the pivot
-            if (after_pivot_value < pivot_value) {
-                return std::make_optional(std::make_pair(after_pivot_index, after_pivot_value));
+            if (value_at(after_pivot_index) < pivot_value) {
+                return std::make_pair(static_cast<std::size_t>(indices[after_pivot_index]), value_at(after_pivot_index));
             }
         }
         return std::nullopt;
     }
 
-    template <typename IndicesIterator, typename SamplesIterator>
-    std::optional<std::pair<std::size_t, typename std::iterator_traits<SamplesIterator>::value_type>> is_pivot_faulty(
-        IndicesIterator indices_first,
-        IndicesIterator indices_last,
-        SamplesIterator samples_first,
-        SamplesIterator samples_last,
-        std::size_t     n_features,
-        std::size_t     pivot_index,
-        std::size_t     feature_index) {
-        ffcl::common::ignore_parameters(samples_last);
+    // The rows of `data` (row-major, `n_features` columns) in a random order.
+    std::vector<DataType> shuffle_by_row(const std::vector<DataType>& data, std::size_t n_features) {
+        auto indices = generate_indices(data.size() / n_features);
+        std::ranges::shuffle(indices, std::mt19937{std::random_device{}()});
 
-        const std::size_t n_samples = std::distance(indices_first, indices_last);
-
-        if (pivot_index == 0 && n_samples == 1) {
-            return std::nullopt;
+        auto shuffled = std::vector<DataType>();
+        shuffled.reserve(data.size());
+        for (const auto index : indices) {
+            shuffled.insert(shuffled.end(), data.begin() + index * n_features, data.begin() + (index + 1) * n_features);
         }
-        const auto pivot_value = samples_first[indices_first[pivot_index] * n_features + feature_index];
-        // iterate over the elements before the pivot
-        for (std::size_t before_pivot_index = 0; before_pivot_index < pivot_index; ++before_pivot_index) {
-            const auto before_pivot_value =
-                samples_first[indices_first[before_pivot_index] * n_features + feature_index];
-            // the values before the pivot at target_feature_index should be strictly less than the pivot
-            if (before_pivot_value >= pivot_value) {
-                return std::make_optional(std::make_pair(indices_first[before_pivot_index], before_pivot_value));
-            }
-        }
-        // iterate over the elements after the pivot
-        for (std::size_t after_pivot_index = pivot_index + 1; after_pivot_index < n_samples; ++after_pivot_index) {
-            const auto after_pivot_value = samples_first[indices_first[after_pivot_index] * n_features + feature_index];
-            // the values after the pivot at feature_index should be greater than or equal to the pivot
-            if (after_pivot_value < pivot_value) {
-                return std::make_optional(std::make_pair(indices_first[after_pivot_index], after_pivot_value));
-            }
-        }
-        return std::nullopt;
-    }
-
-    template <typename SamplesIterator>
-    std::vector<typename std::iterator_traits<SamplesIterator>::value_type>
-    shuffle_by_row(SamplesIterator samples_first, SamplesIterator samples_last, std::size_t n_features) {
-        const std::size_t n_samples = ffcl::common::get_n_samples(samples_first, samples_last, n_features);
-
-        std::vector<std::size_t> indices(n_samples);
-        std::iota(indices.begin(), indices.end(), static_cast<DataType>(0));
-
-        std::shuffle(indices.begin(), indices.end(), std::mt19937{std::random_device{}()});
-
-        return ffcl::common::remap_ranges_from_indices(indices, std::vector(samples_first, samples_last), n_features);
+        return shuffled;
     }
 
     template <typename Type = DataType>
     void print_data(const std::vector<Type>& data, std::size_t n_features) {
-        const std::size_t n_samples = data.size() / n_features;
-
-        for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
+        for (std::size_t sample_index = 0; sample_index < data.size() / n_features; ++sample_index) {
             for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
                 std::cout << data[sample_index * n_features + feature_index] << " ";
             }

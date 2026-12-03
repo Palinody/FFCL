@@ -1,6 +1,10 @@
 #include <gtest/gtest.h>
 
+#include "ffcl/common/Views.hpp"
 #include "ffcl/search/ClosestPairOfSamples.hpp"
+
+#include <span>
+#include <vector>
 
 #include "base_fixtures/ClusteringFixtures.hpp"
 
@@ -25,20 +29,39 @@ TEST(ClosestPairOfSamplesTest, BruteForceFindsTheShortestCrossEdge) {
     auto query_indices     = Fixture::make_indices(4);  // first square
     auto reference_indices = std::vector<std::size_t>{4, 5, 6, 7};
 
-    const auto edge = ffcl::search::algorithms::simple_dual_set_shortest_edge(query_indices.begin(),
-                                                                            query_indices.end(),
-                                                                            data.begin(),
-                                                                            data.end(),
-                                                                            n_features,
-                                                                            reference_indices.begin(),
-                                                                            reference_indices.end(),
-                                                                            data.begin(),
-                                                                            data.end(),
-                                                                            n_features);
+    const auto samples = ffcl::make_samples_view(data, n_features);
+
+    const auto edge = ffcl::search::algorithms::simple_dual_set_shortest_edge(
+        std::span<const std::size_t>(query_indices), samples, std::span<const std::size_t>(reference_indices), samples);
 
     EXPECT_LT(std::get<0>(edge), 4u) << "the query endpoint must come from the first square";
     EXPECT_GE(std::get<1>(edge), 4u) << "the reference endpoint must come from the second square";
     EXPECT_NEAR(std::get<2>(edge), kClosestCrossSquareDistance, 1e-4);
+}
+
+// A compile-time feature count (and sample count) finds the same edge, bit for bit.
+TEST(ClosestPairOfSamplesTest, StaticExtentsFindTheSameEdge) {
+    auto& data = Fixture::two_blobs();
+
+    auto query_indices     = Fixture::make_indices(4);
+    auto reference_indices = std::vector<std::size_t>{4, 5, 6, 7};
+
+    const auto query_span     = std::span<const std::size_t>(query_indices);
+    const auto reference_span = std::span<const std::size_t>(reference_indices);
+
+    const auto dynamic_samples = ffcl::make_samples_view(data, 2);
+    const auto static_samples  = ffcl::make_samples_view<2>(data);
+    const auto fixed_samples   = ffcl::make_samples_view<8, 2>(data);
+
+    const auto dynamic_edge =
+        ffcl::search::algorithms::simple_dual_set_shortest_edge(query_span, dynamic_samples, reference_span, dynamic_samples);
+    const auto static_edge =
+        ffcl::search::algorithms::simple_dual_set_shortest_edge(query_span, static_samples, reference_span, static_samples);
+    const auto fixed_edge =
+        ffcl::search::algorithms::simple_dual_set_shortest_edge(query_span, fixed_samples, reference_span, fixed_samples);
+
+    EXPECT_EQ(dynamic_edge, static_edge);
+    EXPECT_EQ(dynamic_edge, fixed_edge);
 }
 
 }  // namespace

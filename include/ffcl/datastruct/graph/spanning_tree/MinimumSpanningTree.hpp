@@ -1,6 +1,7 @@
 #pragma once
 
-#include "ffcl/common/Utils.hpp"
+#include "ffcl/common/Constraints.hpp"
+#include "ffcl/common/math/Infinity.hpp"
 
 #include <algorithm>
 #include <tuple>
@@ -21,7 +22,9 @@ constexpr auto make_edge(const Index& index_1, const Index& index_2, const Dista
     return std::make_tuple(index_1, index_2, distance);
 }
 
+// The "no edge yet" marker: its weight is infinity, which only exists for floating point weights.
 template <typename Index, typename Distance>
+    requires floating_feature_value<Distance>
 constexpr auto make_infinity_edge() {
     return make_edge(common::infinity<Index>(), common::infinity<Index>(), common::infinity<Distance>());
 }

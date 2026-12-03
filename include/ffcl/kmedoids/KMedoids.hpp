@@ -1,6 +1,7 @@
 #pragma once
 
-#include "ffcl/common/Utils.hpp"
+#include "ffcl/common/Constraints.hpp"
+#include "ffcl/common/Views.hpp"
 #include "ffcl/common/algorithms/RestartDriver.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 #include "ffcl/common/math/random/Distributions.hpp"
@@ -13,9 +14,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <concepts>
 #include <functional>
 #include <iostream>
-#include <iterator>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -27,7 +28,9 @@ namespace ffcl {
 template <typename Data, bool PrecomputePairwiseDistanceMatrix = true>
 class KMedoids {
   public:
-    static_assert(std::is_trivial_v<Data>, "Data must be trivial.");
+    static_assert(floating_feature_value<Data>,
+                  "KMedoids: the samples must be floating point (a swap is accepted on a negative loss change and the "
+                  "losses start at infinity).");
 
     struct Options {
         Options& max_iter(std::size_t max_iter) {
@@ -76,44 +79,53 @@ class KMedoids {
 
     KMedoids<Data, PrecomputePairwiseDistanceMatrix>& set_options(const Options& options);
 
-    template <template <typename> class KMedoidsAlgorithm, typename SamplesIterator>
-    std::vector<std::size_t> fit(const SamplesIterator& samples_range_first,
-                                 const SamplesIterator& samples_range_last,
-                                 std::size_t            n_features);
+    // Fits the medoids on `samples` (a `floating_samples_view` whose feature type is `Data`) with
+    // `KMedoidsAlgorithm` (`FasterPAM` or `FasterMSC`). The pairwise distance matrix is precomputed when
+    // `PrecomputePairwiseDistanceMatrix` is set.
+    template <template <typename> class KMedoidsAlgorithm, typename Samples>
+        requires floating_samples_view<Samples> && std::same_as<feature_type_t<Samples>, Data>
+    std::vector<std::size_t> fit(const Samples& samples);
 
-    template <typename SamplesIterator>
-    std::vector<std::size_t> fit(const SamplesIterator& samples_range_first,
-                                 const SamplesIterator& samples_range_last,
-                                 std::size_t            n_features);
+    // The same with `FasterPAM`.
+    template <typename Samples>
+        requires floating_samples_view<Samples> && std::same_as<feature_type_t<Samples>, Data>
+    std::vector<std::size_t> fit(const Samples& samples);
 
-    template <template <typename> class KMedoidsAlgorithm, typename SamplesIterator>
-    std::vector<std::size_t> fit(const datastruct::PairwiseDistanceMatrix<SamplesIterator>& pairwise_distance_matrix);
+    // Fits the medoids on a precomputed pairwise distance matrix, which must outlive the call.
+    template <template <typename> class KMedoidsAlgorithm, typename Samples>
+        requires std::same_as<feature_type_t<Samples>, Data>
+    std::vector<std::size_t> fit(const datastruct::PairwiseDistanceMatrix<Samples>& pairwise_distance_matrix);
 
-    template <typename SamplesIterator>
-    std::vector<std::size_t> fit(const datastruct::PairwiseDistanceMatrix<SamplesIterator>& pairwise_distance_matrix);
+    template <typename Samples>
+        requires std::same_as<feature_type_t<Samples>, Data>
+    std::vector<std::size_t> fit(const datastruct::PairwiseDistanceMatrix<Samples>& pairwise_distance_matrix);
 
-    template <typename SamplesIterator>
-    std::vector<Data> forward(const SamplesIterator& samples_range_first,
-                              const SamplesIterator& samples_range_last,
-                              std::size_t            n_features) const;
+    // The distance from every sample to its nearest medoid.
+    template <floating_samples_view Samples>
+    std::vector<Data> forward(const Samples& samples) const;
 
-    template <typename SamplesIterator>
-    std::vector<Data> forward(
-        const datastruct::PairwiseDistanceMatrix<SamplesIterator>& pairwise_distance_matrix) const;
+    template <typename Samples>
+    std::vector<Data> forward(const datastruct::PairwiseDistanceMatrix<Samples>& pairwise_distance_matrix) const;
 
-    template <typename SamplesIterator>
-    std::vector<std::size_t> predict(const SamplesIterator& samples_range_first,
-                                     const SamplesIterator& samples_range_last,
-                                     std::size_t            n_features) const;
+    // The position of every sample's nearest medoid in the medoids vector.
+    template <floating_samples_view Samples>
+    std::vector<std::size_t> predict(const Samples& samples) const;
 
-    template <typename SamplesIterator>
-    std::vector<std::size_t> predict(
-        const datastruct::PairwiseDistanceMatrix<SamplesIterator>& pairwise_distance_matrix) const;
+    template <typename Samples>
+    std::vector<std::size_t> predict(const datastruct::PairwiseDistanceMatrix<Samples>& pairwise_distance_matrix) const;
 
   private:
+    // the initial medoids of every restart
+    auto make_medoids_candidates(std::size_t n_samples) const -> std::vector<std::vector<std::size_t>>;
+
+    // runs the restarts and keeps the medoids of the lowest loss
+    template <typename AlgorithmType, typename MakeAlgorithm>
+    auto run(const std::vector<std::vector<std::size_t>>& medoids_candidates, const MakeAlgorithm& make_algorithm)
+        -> std::vector<std::size_t>;
+
     // number of medoids that a KMedoids instance should handle (could vary)
     std::size_t n_medoids_;
-    // n_medoids_ x n_features_ vectorized matrix (n_medoids_ could vary)
+    // the sample index of every medoid
     std::vector<std::size_t> medoids_;
 
     Options options_;
@@ -150,165 +162,114 @@ KMedoids<Data, PrecomputePairwiseDistanceMatrix>& KMedoids<Data, PrecomputePairw
 }
 
 template <typename Data, bool PrecomputePairwiseDistanceMatrix>
-template <template <typename> class KMedoidsAlgorithm, typename SamplesIterator>
-std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(
-    const SamplesIterator& samples_range_first,
-    const SamplesIterator& samples_range_last,
-    std::size_t            n_features) {
-    using DatasetDescriptorType              = std::tuple<SamplesIterator, SamplesIterator, std::size_t>;
-    DatasetDescriptorType dataset_descriptor = std::make_tuple(samples_range_first, samples_range_last, n_features);
-
-    // contains the medoids indices for each tries which number is defined by options_.n_init_ if medoids_
-    // werent already assigned
+auto KMedoids<Data, PrecomputePairwiseDistanceMatrix>::make_medoids_candidates(std::size_t n_samples) const
+    -> std::vector<std::vector<std::size_t>> {
+    // the given medoids once, or one random draw per restart
+    if (!medoids_.empty()) {
+        return {medoids_};
+    }
     auto medoids_candidates = std::vector<std::vector<std::size_t>>();
 
-    // default initialization of the medoids if not initialized
-    if (medoids_.empty()) {
-        for (std::size_t medoid_index = 0; medoid_index < options_.n_init_; ++medoid_index) {
-            const auto random_medoids = common::math::random::make_n_elements_from_interval<std::size_t>(
-                n_medoids_,
-                {0, common::get_n_samples(samples_range_first, samples_range_last, n_features)});
-
-            // default initialization of the medoids indices if not initialized
-            medoids_candidates.emplace_back(random_medoids);
-        }
-    } else {
-        // if the medoids indices were already assigned, copy them once
-        medoids_candidates.emplace_back(medoids_);
+    for (std::size_t init_index = 0; init_index < options_.n_init_; ++init_index) {
+        medoids_candidates.emplace_back(
+            common::math::random::make_n_elements_from_interval<std::size_t>(n_medoids_, {0, n_samples}));
     }
+    return medoids_candidates;
+}
 
-    // instanciate a pairwise_distance_matrix only if PrecomputePairwiseDistanceMatrix is set to true
-    std::unique_ptr<datastruct::PairwiseDistanceMatrix<SamplesIterator>> pairwise_distance_matrix_ptr;
+template <typename Data, bool PrecomputePairwiseDistanceMatrix>
+template <typename AlgorithmType, typename MakeAlgorithm>
+auto KMedoids<Data, PrecomputePairwiseDistanceMatrix>::run(
+    const std::vector<std::vector<std::size_t>>& medoids_candidates,
+    const MakeAlgorithm&                         make_algorithm) -> std::vector<std::size_t> {
+    const auto restart_options =
+        common::algorithms::RestartOptions{options_.max_iter_, options_.early_stopping_, options_.patience_};
+
+    const auto [best_index, states] = common::algorithms::run_restarts<AlgorithmType, std::vector<std::size_t>>(
+        medoids_candidates.size(),
+        restart_options,
+        [&](const std::size_t index) { return make_algorithm(medoids_candidates[index]); },
+        [](AlgorithmType& algorithm) { return algorithm.step(); },
+        [](AlgorithmType& algorithm) { return algorithm.total_deviation(); },
+        [](const std::vector<std::size_t>& left, const std::vector<std::size_t>& right) { return left == right; });
+
+    medoids_ = states[best_index];
+
+    return medoids_;
+}
+
+template <typename Data, bool PrecomputePairwiseDistanceMatrix>
+template <template <typename> class KMedoidsAlgorithm, typename Samples>
+    requires floating_samples_view<Samples> && std::same_as<feature_type_t<Samples>, Data>
+std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(const Samples& samples) {
+    using AlgorithmType = KMedoidsAlgorithm<Samples>;
+
+    const auto medoids_candidates = make_medoids_candidates(ffcl::n_samples(samples));
 
     if constexpr (PrecomputePairwiseDistanceMatrix) {
-        pairwise_distance_matrix_ptr =
-            std::make_unique<datastruct::PairwiseDistanceMatrix<SamplesIterator>>(dataset_descriptor);
-    }
+        const auto pairwise_distance_matrix = datastruct::PairwiseDistanceMatrix<Samples>(samples);
 
-    using AlgorithmType = KMedoidsAlgorithm<SamplesIterator>;
-
-    const auto restart_options = common::algorithms::RestartOptions{
-        options_.max_iter_, options_.early_stopping_, options_.patience_};
-
-    const auto [best_index, states] =
-        common::algorithms::run_restarts<AlgorithmType, std::vector<std::size_t>>(
-            medoids_candidates.size(),
-            restart_options,
-            [&](const std::size_t index) {
-                if constexpr (PrecomputePairwiseDistanceMatrix) {
-                    return std::make_unique<AlgorithmType>(*pairwise_distance_matrix_ptr, medoids_candidates[index]);
-                } else {
-                    return std::make_unique<AlgorithmType>(dataset_descriptor, medoids_candidates[index]);
-                }
-            },
-            [](AlgorithmType& algorithm) { return algorithm.step(); },
-            [](AlgorithmType& algorithm) { return algorithm.total_deviation(); },
-            [](const std::vector<std::size_t>& left, const std::vector<std::size_t>& right) {
-                return common::are_containers_equal(left, right);
-            });
-
-    medoids_ = states[best_index];
-
-    return medoids_;
-}
-
-template <typename Data, bool PrecomputePairwiseDistanceMatrix>
-template <typename SamplesIterator>
-std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(
-    const SamplesIterator& samples_range_first,
-    const SamplesIterator& samples_range_last,
-    std::size_t            n_features) {
-    // execute fit function with a default PAM algorithm
-    return fit<FasterPAM>(samples_range_first, samples_range_last, n_features);
-}
-
-template <typename Data, bool PrecomputePairwiseDistanceMatrix>
-template <template <typename> class KMedoidsAlgorithm, typename SamplesIterator>
-std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(
-    const datastruct::PairwiseDistanceMatrix<SamplesIterator>& pairwise_distance_matrix) {
-    // contains the medoids indices for each tries which number is defined by options_.n_init_ if medoids_
-    // werent already assigned
-    auto medoids_candidates = std::vector<std::vector<std::size_t>>();
-
-    // default initialization of the medoids if not initialized
-    if (medoids_.empty()) {
-        for (std::size_t medoid_index = 0; medoid_index < options_.n_init_; ++medoid_index) {
-            const auto random_medoids = common::math::random::make_n_elements_from_interval<std::size_t>(
-                n_medoids_, {0, pairwise_distance_matrix.n_rows()});
-
-            // default initialization of the medoids indices if not initialized
-            medoids_candidates.emplace_back(random_medoids);
-        }
+        return run<AlgorithmType>(medoids_candidates, [&](const std::vector<std::size_t>& medoids) {
+            return std::make_unique<AlgorithmType>(pairwise_distance_matrix, medoids);
+        });
     } else {
-        // if the medoids indices were already assigned, copy them once
-        medoids_candidates.emplace_back(medoids_);
+        return run<AlgorithmType>(medoids_candidates, [&](const std::vector<std::size_t>& medoids) {
+            return std::make_unique<AlgorithmType>(samples, medoids);
+        });
     }
-
-    using AlgorithmType = KMedoidsAlgorithm<SamplesIterator>;
-
-    const auto restart_options = common::algorithms::RestartOptions{
-        options_.max_iter_, options_.early_stopping_, options_.patience_};
-
-    const auto [best_index, states] =
-        common::algorithms::run_restarts<AlgorithmType, std::vector<std::size_t>>(
-            medoids_candidates.size(),
-            restart_options,
-            [&](const std::size_t index) {
-                return std::make_unique<AlgorithmType>(pairwise_distance_matrix, medoids_candidates[index]);
-            },
-            [](AlgorithmType& algorithm) { return algorithm.step(); },
-            [](AlgorithmType& algorithm) { return algorithm.total_deviation(); },
-            [](const std::vector<std::size_t>& left, const std::vector<std::size_t>& right) {
-                return common::are_containers_equal(left, right);
-            });
-
-    medoids_ = states[best_index];
-
-    return medoids_;
 }
 
 template <typename Data, bool PrecomputePairwiseDistanceMatrix>
-template <typename SamplesIterator>
+template <typename Samples>
+    requires floating_samples_view<Samples> && std::same_as<feature_type_t<Samples>, Data>
+std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(const Samples& samples) {
+    return fit<FasterPAM>(samples);
+}
+
+template <typename Data, bool PrecomputePairwiseDistanceMatrix>
+template <template <typename> class KMedoidsAlgorithm, typename Samples>
+    requires std::same_as<feature_type_t<Samples>, Data>
 std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(
-    const datastruct::PairwiseDistanceMatrix<SamplesIterator>& pairwise_distance_matrix) {
-    // execute fit function with a default PAM algorithm
+    const datastruct::PairwiseDistanceMatrix<Samples>& pairwise_distance_matrix) {
+    using AlgorithmType = KMedoidsAlgorithm<Samples>;
+
+    return run<AlgorithmType>(make_medoids_candidates(pairwise_distance_matrix.n_rows()),
+                              [&](const std::vector<std::size_t>& medoids) {
+                                  return std::make_unique<AlgorithmType>(pairwise_distance_matrix, medoids);
+                              });
+}
+
+template <typename Data, bool PrecomputePairwiseDistanceMatrix>
+template <typename Samples>
+    requires std::same_as<feature_type_t<Samples>, Data>
+std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(
+    const datastruct::PairwiseDistanceMatrix<Samples>& pairwise_distance_matrix) {
     return fit<FasterPAM>(pairwise_distance_matrix);
 }
 
 template <typename Data, bool PrecomputePairwiseDistanceMatrix>
-template <typename SamplesIterator>
-std::vector<Data> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::forward(const SamplesIterator& samples_range_first,
-                                                                            const SamplesIterator& samples_range_last,
-                                                                            std::size_t            n_features) const {
-    return pam::utils::samples_to_nearest_medoid_distances(samples_range_first,
-                                                           samples_range_last,
-                                                           n_features,
-                                                           medoids_);
+template <floating_samples_view Samples>
+std::vector<Data> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::forward(const Samples& samples) const {
+    return pam::utils::samples_to_nearest_medoid_distances(samples, medoids_);
 }
 
 template <typename Data, bool PrecomputePairwiseDistanceMatrix>
-template <typename SamplesIterator>
+template <typename Samples>
 std::vector<Data> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::forward(
-    const datastruct::PairwiseDistanceMatrix<SamplesIterator>& pairwise_distance_matrix) const {
+    const datastruct::PairwiseDistanceMatrix<Samples>& pairwise_distance_matrix) const {
     return pam::utils::samples_to_nearest_medoid_distances(pairwise_distance_matrix, medoids_);
 }
 
 template <typename Data, bool PrecomputePairwiseDistanceMatrix>
-template <typename SamplesIterator>
-std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::predict(
-    const SamplesIterator& samples_range_first,
-    const SamplesIterator& samples_range_last,
-    std::size_t            n_features) const {
-    return pam::utils::samples_to_nth_nearest_medoid_indices(samples_range_first,
-                                                             samples_range_last,
-                                                             n_features,
-                                                             medoids_);
+template <floating_samples_view Samples>
+std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::predict(const Samples& samples) const {
+    return pam::utils::samples_to_nth_nearest_medoid_indices(samples, medoids_);
 }
 
 template <typename Data, bool PrecomputePairwiseDistanceMatrix>
-template <typename SamplesIterator>
+template <typename Samples>
 std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::predict(
-    const datastruct::PairwiseDistanceMatrix<SamplesIterator>& pairwise_distance_matrix) const {
+    const datastruct::PairwiseDistanceMatrix<Samples>& pairwise_distance_matrix) const {
     return pam::utils::samples_to_nearest_medoid_indices(pairwise_distance_matrix, medoids_);
 }
 

@@ -1,33 +1,24 @@
+#include "ffcl/common/Views.hpp"
+#include "ffcl/datastruct/bounds/Box.hpp"
 #include "ffcl/datastruct/tree/kdtree/KDTreeAlgorithms.hpp"
-#include "ffcl/common/Utils.hpp"
 
 #include "Range2DBaseFixture.hpp"
 
 #include "gtest/gtest.h"
 
 #include <algorithm>
-#include <limits>
-#include <optional>
+#include <cstddef>
+#include <span>
 #include <vector>
-
-#include <iostream>
-#include <random>
-
-#include "ffcl/common/Timer.hpp"
 
 template <typename DataType>
 class KDTreeAlgorithmsTestFixture : public Range2DBaseFixture<DataType> {
   public:
     void SetUp() override {
-        if constexpr (std::is_integral_v<DataType> && std::is_signed_v<DataType>) {
-            lower_bound_ = -1;
-            upper_bound_ = 1;
-
-        } else if constexpr (std::is_integral_v<DataType> && std::is_unsigned_v<DataType>) {
+        if constexpr (std::is_unsigned_v<DataType>) {
             lower_bound_ = 0;
             upper_bound_ = 1;
-
-        } else if constexpr (std::is_floating_point_v<DataType>) {
+        } else {
             lower_bound_ = -1;
             upper_bound_ = 1;
         }
@@ -46,337 +37,135 @@ class KDTreeAlgorithmsTestFixture : public Range2DBaseFixture<DataType> {
     std::size_t n_random_tests_;
 };
 
-// using DataTypes = ::testing::Types<int>;
 using DataTypes = ::testing::Types<int, std::size_t, float, double>;
 TYPED_TEST_SUITE(KDTreeAlgorithmsTestFixture, DataTypes);
 
-// /*
-TYPED_TEST(KDTreeAlgorithmsTestFixture, Make1DBoundingBoxTest) {
-    // the number of times to perform the tests
+// The tight segment of every feature is the column's extent, over every sample or over a selection of them.
+TYPED_TEST(KDTreeAlgorithmsTestFixture, TightSegmentsAndBoxesAreTheColumnExtents) {
     for (std::size_t test_index = 0; test_index < this->n_random_tests_; ++test_index) {
-        // tests on data from 1 to this->max_n_samples_ samples
         for (std::size_t samples = this->min_n_samples_; samples <= this->max_n_samples_; ++samples) {
-            // tests on data from 1 to this->n_features_ features
             for (std::size_t features = 1; features <= this->n_features_; ++features) {
                 const auto data =
                     this->generate_random_uniform_vector(samples, features, this->lower_bound_, this->upper_bound_);
+                const auto view    = ffcl::make_samples_view(data, features);
+                const auto indices = this->generate_indices(samples);
 
-                // test on all the possible feature indices
+                const auto box_from_samples = ffcl::datastruct::bounds::make_tight_bound(view);
+                const auto box_from_indices =
+                    ffcl::datastruct::bounds::make_tight_bound(std::span<const std::size_t>(indices), view);
+
                 for (std::size_t feature_index = 0; feature_index < features; ++feature_index) {
-                    const auto interval =
-                        ffcl::datastruct::make_tight_segment(data.begin(), data.end(), features, feature_index);
+                    const auto column     = this->get_column(view, feature_index);
+                    const auto target_min = *std::ranges::min_element(column);
+                    const auto target_max = *std::ranges::max_element(column);
 
-                    const auto [min, max] = std::make_pair(interval.lower_bound(), interval.upper_bound());
+                    const auto segment = ffcl::datastruct::bounds::make_tight_segment(view, feature_index);
+                    ASSERT_EQ(segment.lower_bound(), target_min);
+                    ASSERT_EQ(segment.upper_bound(), target_max);
 
-                    const auto target_column = this->get_column(data.begin(), data.end(), features, feature_index);
-                    const auto target_min    = *std::min_element(target_column.begin(), target_column.end());
-                    const auto target_max    = *std::max_element(target_column.begin(), target_column.end());
-
-                    ASSERT_TRUE(ffcl::common::equality(min, target_min) && ffcl::common::equality(max, target_max));
+                    ASSERT_EQ(box_from_samples[feature_index], segment);
+                    ASSERT_EQ(box_from_indices[feature_index], segment);
                 }
             }
         }
     }
 }
 
-TYPED_TEST(KDTreeAlgorithmsTestFixture, Make1DBoundingBoxIndexedTest) {
-    // the number of times to perform the tests
+// The median split puts the median of the axis at the pivot, keeps it as the last element of the left side and
+// leaves a valid partition around it.
+TYPED_TEST(KDTreeAlgorithmsTestFixture, QuickselectMedianSplitsAroundTheMedian) {
     for (std::size_t test_index = 0; test_index < this->n_random_tests_; ++test_index) {
-        // tests on data from 1 to this->max_n_samples_ samples
         for (std::size_t samples = this->min_n_samples_; samples <= this->max_n_samples_; ++samples) {
-            // tests on data from 1 to this->n_features_ features
             for (std::size_t features = 1; features <= this->n_features_; ++features) {
-                const auto data =
-                    this->generate_random_uniform_vector(samples, features, this->lower_bound_, this->upper_bound_);
-
-                auto data_indices = this->generate_indices(samples);
-
-                // test on all the possible feature indices
                 for (std::size_t feature_index = 0; feature_index < features; ++feature_index) {
-                    const auto interval = ffcl::datastruct::make_tight_segment(data_indices.begin(),
-                                                                               data_indices.end(),
-                                                                               data.begin(),
-                                                                               data.end(),
-                                                                               features,
-                                                                               feature_index);
-
-                    const auto [min, max] = std::make_pair(interval.lower_bound(), interval.upper_bound());
-
-                    const auto target_column = this->get_column(data.begin(), data.end(), features, feature_index);
-                    const auto target_min    = *std::min_element(target_column.begin(), target_column.end());
-                    const auto target_max    = *std::max_element(target_column.begin(), target_column.end());
-
-                    ASSERT_TRUE(ffcl::common::equality(min, target_min) && ffcl::common::equality(max, target_max));
-                }
-            }
-        }
-    }
-}
-
-TYPED_TEST(KDTreeAlgorithmsTestFixture, MakeKDBoundingBoxTest) {
-    // the number of times to perform the tests
-    for (std::size_t test_index = 0; test_index < this->n_random_tests_; ++test_index) {
-        // tests on data from 1 to this->max_n_samples_ samples
-        for (std::size_t samples = this->min_n_samples_; samples <= this->max_n_samples_; ++samples) {
-            // tests on data from 1 to this->n_features_ features
-            for (std::size_t features = 1; features <= this->n_features_; ++features) {
-                const auto data =
-                    this->generate_random_uniform_vector(samples, features, this->lower_bound_, this->upper_bound_);
-
-                const auto bound = ffcl::datastruct::make_tight_bound(data.begin(), data.end(), features);
-
-                // test on all the possible feature indices
-                for (std::size_t feature_index = 0; feature_index < features; ++feature_index) {
-                    const auto [min, max] = std::make_pair(bound.segment_at(feature_index).lower_bound(),
-                                                           bound.segment_at(feature_index).upper_bound());
-
-                    const auto target_column = this->get_column(data.begin(), data.end(), features, feature_index);
-                    const auto target_min    = *std::min_element(target_column.begin(), target_column.end());
-                    const auto target_max    = *std::max_element(target_column.begin(), target_column.end());
-
-                    ASSERT_TRUE(ffcl::common::equality(min, target_min) && ffcl::common::equality(max, target_max));
-                }
-            }
-        }
-    }
-}
-
-TYPED_TEST(KDTreeAlgorithmsTestFixture, MakeKDBoundingBoxIndexedTest) {
-    // the number of times to perform the tests
-    for (std::size_t test_index = 0; test_index < this->n_random_tests_; ++test_index) {
-        // tests on data from 1 to this->max_n_samples_ samples
-        for (std::size_t samples = this->min_n_samples_; samples <= this->max_n_samples_; ++samples) {
-            // tests on data from 1 to this->n_features_ features
-            for (std::size_t features = 1; features <= this->n_features_; ++features) {
-                const auto data =
-                    this->generate_random_uniform_vector(samples, features, this->lower_bound_, this->upper_bound_);
-
-                auto data_indices = this->generate_indices(samples);
-
-                const auto bound = ffcl::datastruct::make_tight_bound(data_indices.begin(),
-                                                                      data_indices.end(),
-                                                                      data.begin(),
-                                                                      data.end(),
-                                                                      features);
-
-                // test on all the possible feature indices
-                for (std::size_t feature_index = 0; feature_index < features; ++feature_index) {
-                    const auto [min, max] = std::make_pair(bound.segment_at(feature_index).lower_bound(),
-                                                           bound.segment_at(feature_index).upper_bound());
-
-                    const auto target_column = this->get_column(data.begin(), data.end(), features, feature_index);
-                    const auto target_min    = *std::min_element(target_column.begin(), target_column.end());
-                    const auto target_max    = *std::max_element(target_column.begin(), target_column.end());
-
-                    ASSERT_TRUE(ffcl::common::equality(min, target_min) && ffcl::common::equality(max, target_max));
-                }
-            }
-        }
-    }
-}
-
-TYPED_TEST(KDTreeAlgorithmsTestFixture, QuickselectMedianRangeTest) {
-    // the number of times to perform the tests
-    for (std::size_t test_index = 0; test_index < this->n_random_tests_; ++test_index) {
-        // tests on data from 1 to this->max_n_samples_ samples
-        for (std::size_t samples = this->min_n_samples_; samples <= this->max_n_samples_; ++samples) {
-            // tests on data from 1 to this->n_features_ features
-            for (std::size_t features = 1; features <= this->n_features_; ++features) {
-                // nth smallest elements is the median by default
-                const auto kth_smallest_index = (samples - 1) / 2;
-                // test on all the possible feature indices
-                for (std::size_t feature_index = 0; feature_index < features; ++feature_index) {
-                    auto ascending_elements_array = this->generate_ascending_elements_array(samples * features);
+                    const auto ascending = this->generate_ascending_elements_array(samples * features);
+                    const auto shuffled  = this->shuffle_by_row(ascending, features);
+                    const auto view      = ffcl::make_samples_view(shuffled, features);
 
                     auto data_indices = this->generate_indices(samples);
 
-                    auto shuffled_ascending_elements_array = this->shuffle_by_row(ascending_elements_array.begin(),
-                                                                                  ascending_elements_array.end(),
-                                                                                  features);
+                    const auto split = ffcl::datastruct::kdtree::algorithms::quickselect_median(
+                        std::span(data_indices), view, feature_index);
 
-                    const auto [cut_index, left_indexed_range, cut_indexed_range, right_indexed_range] =
-                        ffcl::datastruct::kdtree::algorithms::quickselect_median(
-                            data_indices.begin(),
-                            data_indices.end(),
-                            shuffled_ascending_elements_array.begin(),
-                            shuffled_ascending_elements_array.end(),
-                            features,
-                            feature_index);
+                    // the values are distinct, so the pivot is the median position (left rounding)
+                    const auto median_position = (samples - 1) / 2;
+                    ASSERT_EQ(split.pivot_position, median_position);
+                    ASSERT_EQ(split.pivot.size(), 1u);
+                    ASSERT_EQ(split.left.size(), median_position + 1);
+                    ASSERT_EQ(split.left.back(), split.pivot[0]);
+                    ASSERT_EQ(split.left.size() + split.right.size(), samples);
 
-                    const auto [indexed_cut_range_begin, indexed_cut_range_end] = cut_indexed_range;
-
-                    // the range returned from quickselect should be the same as in the sorted dataset at index
-                    // kth_smallest_index
-                    ASSERT_TRUE(this->ranges_equality(
-                        shuffled_ascending_elements_array.begin() + *indexed_cut_range_begin * features,
-                        shuffled_ascending_elements_array.begin() + *indexed_cut_range_begin * features + features,
-                        ascending_elements_array.begin() + kth_smallest_index * features,
-                        ascending_elements_array.begin() + kth_smallest_index * features + features));
-
-                    // also check that the indices at kth_smallest_index are mapping to the correct range in the
-                    // original dataset
-                    ASSERT_TRUE(this->ranges_equality(
-                        shuffled_ascending_elements_array.begin() + data_indices[kth_smallest_index] * features,
-                        shuffled_ascending_elements_array.begin() + data_indices[kth_smallest_index] * features +
-                            features,
-                        ascending_elements_array.begin() + kth_smallest_index * features,
-                        ascending_elements_array.begin() + kth_smallest_index * features + features));
-
-                    const auto res = this->is_pivot_faulty(data_indices.begin(),
-                                                           data_indices.end(),
-                                                           shuffled_ascending_elements_array.begin(),
-                                                           shuffled_ascending_elements_array.end(),
-                                                           features,
-                                                           kth_smallest_index,
-                                                           feature_index);
-
-                    // print only if this->is_pivot_faulty returned values (meaning that its not valid)
-                    if (res.has_value()) {
-                        printf("------\nShuffled dataset with pivot_index: %ld\n", kth_smallest_index);
-                        this->print_data(shuffled_ascending_elements_array, features);
-
-                        printf("------\nPivot range:\n");
-                        this->print_data(
-                            std::vector(shuffled_ascending_elements_array.begin() + *indexed_cut_range_begin * features,
-                                        shuffled_ascending_elements_array.begin() + *indexed_cut_range_end * features +
-                                            features),
-                            features);
-
-                        printf("---\nRemapped dataset with pivot_index: %ld\n", kth_smallest_index);
-                        const auto remapped_shuffled_ascending_elements_array = ffcl::common::remap_ranges_from_indices(
-                            std::vector(data_indices.begin(), data_indices.end()),
-                            std::vector(shuffled_ascending_elements_array.begin(),
-                                        shuffled_ascending_elements_array.end()),
-                            features);
-
-                        this->print_data(remapped_shuffled_ascending_elements_array, features);
+                    // the pivot sample is the median row of the ascending data
+                    for (std::size_t f = 0; f < features; ++f) {
+                        ASSERT_EQ(ffcl::element(view, static_cast<std::size_t>(split.pivot[0]), f), ascending[median_position * features + f]);
                     }
-                    // the pivot is valid if it didn't return std::nullopt
-                    ASSERT_TRUE(!res.has_value());
+                    ASSERT_FALSE(this->is_pivot_faulty(std::span<const std::size_t>(data_indices),
+                                                       view,
+                                                       split.pivot_position,
+                                                       feature_index)
+                                     .has_value());
                 }
             }
         }
     }
 }
-// */
 
-// /*
-TYPED_TEST(KDTreeAlgorithmsTestFixture, PrintQuickselectMedianRangeTest) {
-    // auto data = std::vector<float>{2, 1, 2, 3, 2, 1, 2, 3, -1, -2, 3, 0, 0, 0, 0, 9, 9, 7};
-    auto data = std::vector<float>{1, 2, 3, -1, 5, -6, -2, 3, 0, 0, 0};
-    // auto data = std::vector<int>{0, 10, -10};
+// The midpoint split keeps the same convention: the pivot is the largest key of the left side and neither side is
+// empty. Every key on the right is strictly greater when the midpoint splits; when it cannot (no extent, or one
+// side would be empty) the rule falls back to the median split, whose right side is only greater or equal.
+TYPED_TEST(KDTreeAlgorithmsTestFixture, MidpointSplitKeepsTheConvention) {
+    for (std::size_t test_index = 0; test_index < this->n_random_tests_; ++test_index) {
+        for (std::size_t samples = 3; samples <= this->max_n_samples_; ++samples) {
+            const auto data   = this->generate_random_uniform_vector(samples, 2, this->lower_bound_, this->upper_bound_);
+            const auto view   = ffcl::make_samples_view(data, 2);
+            auto       indices = this->generate_indices(samples);
 
-    const std::size_t n_samples     = data.size();
-    const std::size_t n_features    = 1;
-    const std::size_t feature_index = 0;
+            const auto split = ffcl::datastruct::kdtree::algorithms::midpoint_range(std::span(indices), view, 0);
 
-    auto data_indices  = this->generate_indices(n_samples);
-    auto shuffled_data = this->shuffle_by_row(data.begin(), data.end(), n_features);
+            ASSERT_FALSE(split.left.empty());
+            ASSERT_EQ(split.left.back(), split.pivot[0]);
+            ASSERT_EQ(split.left.size() + split.right.size(), samples);
 
-    const auto [cut_index, left_indices_range, cut_indices_range, right_indices_range] =
-        ffcl::datastruct::kdtree::algorithms::quickselect_median(data_indices.begin(),
-                                                                 data_indices.end(),
-                                                                 shuffled_data.begin(),
-                                                                 shuffled_data.end(),
-                                                                 n_features,
-                                                                 feature_index);
-
-    std::cout << "data:\n";
-    this->print_data(shuffled_data, n_samples);
-
-    std::cout << "left partition:\n";
-    this->print_data(std::vector(left_indices_range.first, left_indices_range.second),
-                     std::distance(left_indices_range.first, left_indices_range.second));
-
-    std::cout << "cut_index:\n" << cut_index << "\n";
-
-    std::cout << "cut partition:\n";
-    this->print_data(std::vector(cut_indices_range.first, cut_indices_range.second),
-                     std::distance(cut_indices_range.first, cut_indices_range.second));
-
-    std::cout << "right partition:\n";
-    this->print_data(std::vector(right_indices_range.first, right_indices_range.second),
-                     std::distance(right_indices_range.first, right_indices_range.second));
-
-    const auto remapped_shuffled_data =
-        ffcl::common::remap_ranges_from_indices(std::vector(data_indices.begin(), data_indices.end()),
-                                                std::vector(shuffled_data.begin(), shuffled_data.end()),
-                                                n_features);
-    std::cout << "remapped data:\n";
-    this->print_data(remapped_shuffled_data, n_samples);
-
-    const auto optional_fault = this->is_pivot_faulty(data_indices.begin(),
-                                                      data_indices.end(),
-                                                      shuffled_data.begin(),
-                                                      shuffled_data.end(),
-                                                      n_features,
-                                                      cut_index,
-                                                      feature_index);
-
-    if (optional_fault) {
-        std::cout << "pivot was found faulty\n";
-
-    } else {
-        std::cout << "left partition < pivot <= right partition\n";
+            const auto pivot_value = ffcl::element(view, static_cast<std::size_t>(split.pivot[0]), std::size_t{0});
+            for (const auto index : split.left) {
+                ASSERT_LE(ffcl::element(view, static_cast<std::size_t>(index), std::size_t{0}), pivot_value);
+            }
+            for (const auto index : split.right) {
+                ASSERT_GE(ffcl::element(view, static_cast<std::size_t>(index), std::size_t{0}), pivot_value);
+            }
+        }
     }
 }
-// */
 
-// A node holding exactly two samples must pick its split axis from its own two samples. It used to
-// build the bounding box of the whole dataset instead, so every such node scanned every sample and
-// always cut the same axis. Invisible at leaf 40 (those nodes are leaves), but at leaf 1 it made the
-// median build 60 ms instead of 2 ms.
+// A node holding exactly two samples picks its split axis from its own two samples, not from the whole dataset.
 TYPED_TEST(KDTreeAlgorithmsTestFixture, TwoSampleNodeSelectsItsOwnSpreadAxis) {
     using DataType = TypeParam;
 
-    using IndicesIterator = typename std::vector<std::size_t>::iterator;
-    using SamplesIterator = typename std::vector<DataType>::iterator;
-    using BoundType       = ffcl::datastruct::bounds::AABBWithCentroid<
-        ffcl::datastruct::bounds::segment::LowerBoundAndUpperBound<DataType>>;
+    // wide on the first axis, narrow on the second: a box of the whole dataset would answer 0
+    const auto samples = std::vector<DataType>{0, 0, 0, 1, 100, 0, 100, 1};
+    // the node holds the two samples that differ on the second axis only
+    const auto indices = std::vector<std::size_t>{0, 1};
+    const auto mask    = std::vector<std::size_t>{0, 1};
 
-    // The dataset is wide on the first axis and narrow on the second one, so a box built from the
-    // whole dataset always answers 0.
-    auto samples = std::vector<DataType>{0, 0, 0, 1, 100, 0, 100, 1};
-    // The node holds the two samples that differ on the second axis only, so its own box answers 1.
-    auto indices = std::vector<std::size_t>{0, 1};
+    const auto view = ffcl::make_samples_view(samples, 2);
 
-    const auto axis =
-        ffcl::datastruct::kdtree::algorithms::select_largest_variance_axis<IndicesIterator, SamplesIterator, BoundType>(
-            indices.begin(),
-            indices.end(),
-            samples.begin(),
-            samples.end(),
-            /*n_features=*/2,
-            /*n_samples_rate=*/0.1);
-
-    EXPECT_EQ(axis, 1u) << "the axis has to come from the node's two samples, not from the whole dataset";
+    EXPECT_EQ(ffcl::datastruct::kdtree::algorithms::select_largest_variance_axis(
+                  std::span<const std::size_t>(indices), view, /*n_samples_rate=*/0.1),
+              1u);
+    EXPECT_EQ(ffcl::datastruct::kdtree::algorithms::select_largest_variance_axis(
+                  std::span<const std::size_t>(indices), view, /*n_samples_rate=*/0.1, mask),
+              1u);
 }
 
-// Same for the masked overload: the mask restricts the answer to the masked features, but the box it
-// is derived from still has to be the node's own.
-TYPED_TEST(KDTreeAlgorithmsTestFixture, TwoSampleNodeSelectsItsOwnSpreadAxisWithAMask) {
-    using DataType = TypeParam;
+// The longest axis of a box, with and without a mask, on an owning box and on its span view.
+TEST(KDTreeAlgorithmsTest, LongestAxisOfABox) {
+    using Segment  = ffcl::datastruct::bounds::Segment<float>;
+    const auto box = std::array<Segment, 3>{Segment{0, 1}, Segment{0, 5}, Segment{0, 3}};
+    const auto mask = std::vector<std::size_t>{0, 2};
 
-    using IndicesIterator = typename std::vector<std::size_t>::iterator;
-    using SamplesIterator = typename std::vector<DataType>::iterator;
-    using BoundType       = ffcl::datastruct::bounds::AABBWithCentroid<
-        ffcl::datastruct::bounds::segment::LowerBoundAndUpperBound<DataType>>;
-
-    auto samples = std::vector<DataType>{0, 0, 0, 1, 100, 0, 100, 1};
-    auto indices = std::vector<std::size_t>{0, 1};
-    auto mask    = std::vector<std::size_t>{0, 1};
-
-    const auto axis =
-        ffcl::datastruct::kdtree::algorithms::select_largest_variance_axis<IndicesIterator, SamplesIterator, BoundType>(
-            indices.begin(),
-            indices.end(),
-            samples.begin(),
-            samples.end(),
-            /*n_features=*/2,
-            /*n_samples_rate=*/0.1,
-            mask);
-
-    EXPECT_EQ(axis, 1u);
+    EXPECT_EQ(ffcl::datastruct::kdtree::algorithms::select_longest_axis(box), 1u);
+    EXPECT_EQ(ffcl::datastruct::kdtree::algorithms::select_longest_axis(ffcl::datastruct::bounds::BoxView<float, 3>(box)), 1u);
+    EXPECT_EQ(ffcl::datastruct::kdtree::algorithms::select_longest_axis(box, mask), 2u);
 }
 
 int main(int argc, char** argv) {

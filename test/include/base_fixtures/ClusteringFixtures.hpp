@@ -6,6 +6,7 @@
 // result can be verified by hand, so a test failure points at the algorithm rather than at a
 // generated dataset. Anything that needs a real dataset belongs in benchmark/.
 
+#include "ffcl/common/Views.hpp"
 #include "ffcl/datastruct/graph/spanning_tree/MinimumSpanningTree.hpp"
 #include "ffcl/datastruct/tree/kdtree/KDTree.hpp"
 #include "ffcl/dbscan/DBSCAN.hpp"
@@ -14,6 +15,8 @@
 #include <cmath>
 #include <cstddef>
 #include <numeric>
+#include <span>
+#include <type_traits>
 #include <tuple>
 #include <vector>
 
@@ -65,32 +68,34 @@ inline auto make_indices(std::size_t n_samples) -> std::vector<std::size_t> {
     return indices;
 }
 
-// Builds a KDTree over `data`.
+// Builds a KDTree over `data`, viewed as `n_features` columns (or `NFeatures` when it is given at compile time).
 //
-// `data` and `indices` must outlive the returned tree: the tree only rearranges the index range and
-// keeps iterators into both containers. The fixture containers are returned by non-const reference
-// because the KDTree's SamplesIterator has to be the container's own (mutable) iterator.
-template <typename DataType = float>
+// `data` and `indices` must outlive the returned tree: the tree rearranges the index array and views both
+// containers.
+template <std::size_t NFeatures = dynamic_extent, typename DataType = float>
 auto make_kdtree(std::vector<DataType>&    data,
                  std::vector<std::size_t>& indices,
                  std::size_t               n_features,
                  std::size_t               bucket_size = 0) {
-    using IndicesIterator         = typename std::vector<std::size_t>::iterator;
-    using SamplesIterator         = typename std::vector<DataType>::iterator;
-    using IndexerType             = datastruct::KDTree<IndicesIterator, SamplesIterator>;
+    const auto samples = [&] {
+        if constexpr (NFeatures == dynamic_extent) {
+            return make_samples_view(data, n_features);
+        } else {
+            return make_samples_view<NFeatures>(data);
+        }
+    }();
+    using IndicesType             = std::span<std::size_t>;
+    using SamplesType             = std::remove_cvref_t<decltype(samples)>;
+    using IndexerType             = datastruct::KDTree<IndicesType, SamplesType>;
     using OptionsType             = typename IndexerType::Options;
-    using AxisSelectionPolicyType = datastruct::kdtree::policy::HighestVarianceBuild<IndicesIterator, SamplesIterator>;
-    using SplittingRulePolicyType =
-        datastruct::kdtree::policy::QuickselectMedianRange<IndicesIterator, SamplesIterator>;
+    using AxisSelectionPolicyType = datastruct::kdtree::policy::HighestVarianceBuild<IndicesType, SamplesType>;
+    using SplittingRulePolicyType = datastruct::kdtree::policy::QuickselectMedianRange<IndicesType, SamplesType>;
 
     const auto n_samples = indices.size();
 
     return IndexerType(
-        indices.begin(),
-        indices.end(),
-        data.begin(),
-        data.end(),
-        n_features,
+        IndicesType(indices),
+        samples,
         OptionsType()
             .bucket_size(bucket_size != 0 ? bucket_size
                                           : std::max<std::size_t>(1, static_cast<std::size_t>(std::sqrt(n_samples))))

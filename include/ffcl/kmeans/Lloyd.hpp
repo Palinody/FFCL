@@ -1,33 +1,30 @@
 #pragma once
 
-#include "ffcl/common/Utils.hpp"
+#include "ffcl/common/Constraints.hpp"
+#include "ffcl/common/Views.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 #include "ffcl/kmeans/KMeansUtils.hpp"
 
 #include <algorithm>
 #include <memory>
-#include <tuple>
 #include <vector>
 
 namespace ffcl {
 
-template <typename SamplesIterator>
+// Lloyd's k-means iteration over a samples view. `Samples` is the view type (floating point features); the
+// centroids are a flat `std::vector`, `n_features` values per centroid.
+template <typename Samples>
 class Lloyd {
   public:
-    static_assert(common::is_iterator<SamplesIterator>::value, "SamplesIterator is not an iterator");
+    static_assert(floating_samples_view<Samples>,
+                  "Lloyd: the samples must be a samples view (rank-2 row-major std::mdspan) of a floating point type.");
 
-    using DataType = typename std::iterator_traits<SamplesIterator>::value_type;
+    using SamplesViewType = Samples;
+    using DataType        = feature_type_t<Samples>;
 
-    static_assert(std::is_trivial_v<DataType>, "DataType must be trivial.");
+    Lloyd(const Samples& samples, const std::vector<DataType>& centroids);
 
-    // pointers/iterators to the first and last elements of the dataset and the feature size
-    using DatasetDescriptorType = std::tuple<SamplesIterator, SamplesIterator, std::size_t>;
-
-    Lloyd(const DatasetDescriptorType& dataset_descriptor, const std::vector<DataType>& centroids);
-
-    Lloyd(const DatasetDescriptorType& dataset_descriptor,
-          const std::vector<DataType>& centroids,
-          const DataType&              loss);
+    Lloyd(const Samples& samples, const std::vector<DataType>& centroids, const DataType& loss);
 
     Lloyd(const Lloyd&) = delete;
 
@@ -56,40 +53,35 @@ class Lloyd {
 
     void update_centroids();
 
-    DatasetDescriptorType    dataset_descriptor_;
+    Samples                  samples_;
     std::vector<DataType>    centroids_;
     std::unique_ptr<Buffers> buffers_ptr_;
     DataType                 loss_;
 };
 
-template <typename SamplesIterator>
-Lloyd<SamplesIterator>::Lloyd(const DatasetDescriptorType& dataset_descriptor, const std::vector<DataType>& centroids)
-  : dataset_descriptor_{dataset_descriptor}
+template <typename Samples>
+Lloyd<Samples>::Lloyd(const Samples& samples, const std::vector<DataType>& centroids)
+  : samples_{samples}
   , centroids_{centroids}
-  , buffers_ptr_{std::make_unique<Buffers>(
-        common::get_n_samples(std::get<0>(dataset_descriptor), std::get<1>(dataset_descriptor), std::get<2>(dataset_descriptor)),
-        centroids.size() / std::get<2>(dataset_descriptor),
-        std::get<2>(dataset_descriptor))}
+  , buffers_ptr_{std::make_unique<Buffers>(n_samples(samples), centroids.size() / n_features(samples), n_features(samples))}
   , loss_{} {
     // the assignment of the initial centroids, and the loss that comes with it
     assign();
 }
 
-template <typename SamplesIterator>
-Lloyd<SamplesIterator>::Lloyd(const DatasetDescriptorType& dataset_descriptor,
-                              const std::vector<DataType>& centroids,
-                              const DataType&              loss)
-  : Lloyd<SamplesIterator>::Lloyd(dataset_descriptor, centroids) {
+template <typename Samples>
+Lloyd<Samples>::Lloyd(const Samples& samples, const std::vector<DataType>& centroids, const DataType& loss)
+  : Lloyd<Samples>::Lloyd(samples, centroids) {
     loss_ = loss;
 }
 
-template <typename SamplesIterator>
-auto Lloyd<SamplesIterator>::total_deviation() const {
+template <typename Samples>
+auto Lloyd<Samples>::total_deviation() const {
     return loss_;
 }
 
-template <typename SamplesIterator>
-auto Lloyd<SamplesIterator>::step() {
+template <typename Samples>
+auto Lloyd<Samples>::step() {
     // move every centroid to the mean of the samples assigned to it
     update_centroids();
     // reassign against the moved centroids: one pass produces the indices, the distances, the loss and
@@ -98,13 +90,11 @@ auto Lloyd<SamplesIterator>::step() {
     return centroids_;
 }
 
-template <typename SamplesIterator>
-void Lloyd<SamplesIterator>::assign() {
+template <typename Samples>
+void Lloyd<Samples>::assign() {
     auto& cluster_sums = buffers_ptr_->cluster_sums_;
 
-    kmeans::utils::assign_samples(std::get<0>(dataset_descriptor_),
-                                  std::get<1>(dataset_descriptor_),
-                                  std::get<2>(dataset_descriptor_),
+    kmeans::utils::assign_samples(samples_,
                                   centroids_,
                                   buffers_ptr_->samples_to_nearest_centroid_indices_,
                                   buffers_ptr_->samples_to_nearest_centroid_distances_,
@@ -123,16 +113,16 @@ void Lloyd<SamplesIterator>::assign() {
     loss_         = cluster_sums.loss();
 }
 
-template <typename SamplesIterator>
-void Lloyd<SamplesIterator>::update_centroids() {
+template <typename Samples>
+void Lloyd<Samples>::update_centroids() {
     kmeans::utils::update_centroids_from_sums(buffers_ptr_->cluster_sizes_,
                                               buffers_ptr_->cluster_position_sums_,
-                                              std::get<2>(dataset_descriptor_),
+                                              n_features(samples_),
                                               centroids_);
 }
 
-template <typename SamplesIterator>
-Lloyd<SamplesIterator>::Buffers::Buffers(std::size_t n_samples, std::size_t n_centroids, std::size_t n_features)
+template <typename Samples>
+Lloyd<Samples>::Buffers::Buffers(std::size_t n_samples, std::size_t n_centroids, std::size_t n_features)
   : samples_to_nearest_centroid_indices_(n_samples)
   , samples_to_nearest_centroid_distances_(n_samples)
   , cluster_sizes_(n_centroids)

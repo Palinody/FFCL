@@ -1,6 +1,6 @@
 #pragma once
 
-// A sparse grid over a flat sample array.
+// A sparse grid over a samples view.
 //
 // The samples are bucketed into cells whose diagonal is below the radius, so every pair of samples in
 // one cell is a neighbour without a distance computation. Only the occupied cells are stored: a cell is
@@ -11,7 +11,8 @@
 // a bounds check. The memory follows the number of samples, not the size of the bounding box, so the
 // only limit left is that a key has to fit in 64 bits.
 
-#include "ffcl/common/Utils.hpp"
+#include "ffcl/common/Constraints.hpp"
+#include "ffcl/common/Views.hpp"
 
 #include "ffcl/common/algorithms/Sorting.hpp"
 
@@ -22,6 +23,7 @@
 #include <cstdint>
 #include <limits>
 #include <numeric>
+#include <span>
 #include <vector>
 
 namespace ffcl::datastruct::grid {
@@ -32,12 +34,23 @@ namespace ffcl::datastruct::grid {
 // on the tree.
 inline constexpr std::size_t kMaxGridFeatures = 3;
 
-template <typename SamplesIterator, typename DataType>
+// `Samples` is the samples view type. Its feature extent, when static, is carried into `features_of`, so the
+// distances the grid's users compute on two samples are the unrolled kernel of that count.
+template <samples_view Samples>
 class SparseGrid {
   public:
-    static_assert(common::is_random_access_iterator_v<SamplesIterator>,
-                  "SamplesIterator must be a random access iterator");
-    static_assert(std::is_trivial_v<DataType>, "DataType must be trivial.");
+    using SamplesViewType = Samples;
+    using DataType        = feature_type_t<Samples>;
+
+    static_assert(floating_samples_view<Samples>,
+                  "SparseGrid: the samples must be floating point (the cell size is the Euclidean radius over the "
+                  "square root of the feature count).");
+
+    // the view's static feature count, or `dynamic_extent`
+    static constexpr std::size_t kNFeatures = static_n_features_v<Samples>;
+
+    static_assert(kNFeatures == dynamic_extent || kNFeatures <= grid::kMaxGridFeatures,
+                  "SparseGrid: a grid handles at most kMaxGridFeatures (3) features.");
 
     // Cell indices are 32 bits wide, so this is the "no such cell" marker of the neighbour lookups.
     using CellType = std::uint32_t;
@@ -50,14 +63,17 @@ class SparseGrid {
     static constexpr std::size_t kMaxTableCellCount = 1 << 16;
 
     // Bucket the samples. Returns false when the grid cannot be built: no features, more than
-    // `kMaxGridFeatures`, or a padded grid whose keys would not fit in 64 bits.
-    auto build(SamplesIterator samples_range_first,
-               std::size_t      sample_count,
-               std::size_t      n_features,
-               DataType         radius) -> bool;
+    // `kMaxGridFeatures`, or a padded grid whose keys would not fit in 64 bits. The grid keeps a view of the
+    // samples, which must outlive it.
+    auto build(const Samples& samples, DataType radius) -> bool;
 
-    auto features_of(std::size_t sample) const -> SamplesIterator {
-        return samples_first_ + static_cast<std::ptrdiff_t>(sample * dim_);
+    // The features of `sample`, with the feature count fixed to `NFeatures` (the view's own static count by
+    // default; `dynamic_extent` for the run-time count). A caller that has dispatched on the run-time count
+    // passes the count it chose.
+    template <std::size_t NFeatures = kNFeatures>
+    auto features_of(std::size_t sample) const -> std::span<const DataType, NFeatures> {
+        const std::size_t n_features = NFeatures != dynamic_extent ? NFeatures : dim_;
+        return std::span<const DataType, NFeatures>(data_ + sample * n_features, n_features);
     }
 
     auto key_of(std::size_t sample) const -> std::uint64_t;
@@ -152,7 +168,9 @@ class SparseGrid {
     void bucket_samples_by_table();
     void bucket_samples_by_sort();
 
-    SamplesIterator samples_first_{};
+    // The samples' first value. The view itself is not kept: a view with only static extents has no default
+    // constructor, and the grid is built after it is constructed.
+    const DataType* data_      = nullptr;
     std::size_t     n_samples_ = 0;
     std::size_t     dim_       = 0;
     std::size_t     reach_     = 0;
@@ -176,18 +194,19 @@ class SparseGrid {
     std::vector<std::size_t>   sample_cell_;  // cell of every sample
 };
 
-template <typename SamplesIterator, typename DataType>
-auto SparseGrid<SamplesIterator, DataType>::build(const SamplesIterator samples_range_first,
-                                                  const std::size_t      sample_count,
-                                                  const std::size_t      n_features,
-                                                  const DataType         radius) -> bool {
-    if (n_features == 0 || n_features > kMaxGridFeatures) {
-        return false;
-    }
+template <samples_view Samples>
+auto SparseGrid<Samples>::build(const Samples& samples, const DataType radius) -> bool {
+    const auto n_features = ffcl::n_features(samples);
 
-    samples_first_ = samples_range_first;
-    n_samples_     = sample_count;
-    dim_           = n_features;
+    // a static feature extent was checked at compile time
+    if constexpr (kNFeatures == dynamic_extent) {
+        if (n_features == 0 || n_features > kMaxGridFeatures) {
+            return false;
+        }
+    }
+    data_      = samples.data_handle();
+    n_samples_ = ffcl::n_samples(samples);
+    dim_       = n_features;
 
     const auto radius_d  = static_cast<double>(radius);
     const auto radius_sq = radius_d * radius_d;
@@ -254,8 +273,8 @@ auto SparseGrid<SamplesIterator, DataType>::build(const SamplesIterator samples_
     return true;
 }
 
-template <typename SamplesIterator, typename DataType>
-auto SparseGrid<SamplesIterator, DataType>::key_of(const std::size_t sample) const -> std::uint64_t {
+template <samples_view Samples>
+auto SparseGrid<Samples>::key_of(const std::size_t sample) const -> std::uint64_t {
     const auto features = features_of(sample);
 
     auto key = std::uint64_t{0};
@@ -270,8 +289,8 @@ auto SparseGrid<SamplesIterator, DataType>::key_of(const std::size_t sample) con
     return key;
 }
 
-template <typename SamplesIterator, typename DataType>
-auto SparseGrid<SamplesIterator, DataType>::last_axis_gap(const std::uint32_t left,
+template <samples_view Samples>
+auto SparseGrid<Samples>::last_axis_gap(const std::uint32_t left,
                                                           const std::uint32_t right) const -> int {
     const auto difference = static_cast<std::ptrdiff_t>(left) - static_cast<std::ptrdiff_t>(right);
     const auto distance   = difference < 0 ? -difference : difference;
@@ -282,8 +301,8 @@ auto SparseGrid<SamplesIterator, DataType>::last_axis_gap(const std::uint32_t le
     return static_cast<int>(outside * outside);
 }
 
-template <typename SamplesIterator, typename DataType>
-void SparseGrid<SamplesIterator, DataType>::bucket_samples() {
+template <samples_view Samples>
+void SparseGrid<Samples>::bucket_samples() {
     sample_cell_.resize(n_samples_);
     cell_items_.resize(n_samples_);
 
@@ -294,8 +313,8 @@ void SparseGrid<SamplesIterator, DataType>::bucket_samples() {
     }
 }
 
-template <typename SamplesIterator, typename DataType>
-void SparseGrid<SamplesIterator, DataType>::bucket_samples_by_table() {
+template <samples_view Samples>
+void SparseGrid<Samples>::bucket_samples_by_table() {
     // Small grid: one counting pass over every cell of the padded space. The samples of a cell end up
     // contiguous and in index order, and the occupied cells come out sorted by key.
     auto order = std::vector<std::size_t>(n_samples_);
@@ -332,8 +351,8 @@ void SparseGrid<SamplesIterator, DataType>::bucket_samples_by_table() {
     cell_start_.push_back(n_samples_);
 }
 
-template <typename SamplesIterator, typename DataType>
-void SparseGrid<SamplesIterator, DataType>::bucket_samples_by_sort() {
+template <samples_view Samples>
+void SparseGrid<Samples>::bucket_samples_by_sort() {
     // Large grid: a stable radix sort of the samples by key, so the samples of a cell keep their index
     // order.
     auto keys = std::vector<std::uint64_t>(n_samples_);
