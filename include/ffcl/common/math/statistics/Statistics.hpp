@@ -12,7 +12,7 @@ namespace ffcl::common::math::statistics {
 
 // Rescaled to [0, 1] with the closest object at 1. A sequence whose values are all equal is spread evenly
 // instead, since there is no range to scale by.
-template <typename DataType = double, sized_feature_range Range>
+template <feature_value DataType = double, sized_feature_range Range>
 std::vector<DataType> normalize_min_max(const Range& values) {
     const auto [min_it, max_it] = std::ranges::minmax_element(values);
 
@@ -31,7 +31,7 @@ std::vector<DataType> normalize_min_max(const Range& values) {
 }
 
 // Rescaled to sum to one.
-template <typename DataType = double, sized_feature_range Range>
+template <feature_value DataType = double, sized_feature_range Range>
 std::vector<DataType> normalize(const Range& values) {
     const DataType sum = std::accumulate(std::ranges::begin(values),
                                          std::ranges::end(values),

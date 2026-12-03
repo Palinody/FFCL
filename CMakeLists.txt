@@ -36,9 +36,9 @@ if(NOT CMAKE_BUILD_TYPE)
     message("No CMAKE_BUILD_TYPE specified: defaulting to Release")
 endif()
 
-# The library needs C++23: `std::mdspan` and `std::submdspan`-free views arrived in the standard library with
-# GCC 16, and the interfaces are written against them. `std::inplace_vector` is C++26, so the library keeps its
-# own small vector.
+# The library needs C++23. `std::mdspan` arrived in the standard library with GCC 16 (GCC 15 has no <mdspan>
+# header at all), and the interfaces are written against it. `std::submdspan` and `std::inplace_vector` are
+# C++26, so a row is a `std::span` and the library keeps its own small vector.
 set(FFCL_CXX_STANDARD "23" CACHE STRING "C++ standard the library is built with (23 or 26)")
 
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
