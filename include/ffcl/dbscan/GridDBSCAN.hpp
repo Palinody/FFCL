@@ -12,8 +12,9 @@
 // labels them. `build` returns false when the grid path does not apply, which is the caller's signal
 // to use the tree instead.
 
+#include "ffcl/common/Constraints.hpp"
 #include "ffcl/common/Parallel.hpp"
-#include "ffcl/common/Utils.hpp"
+#include "ffcl/common/Views.hpp"
 
 #include "ffcl/common/math/heuristics/Distances.hpp"
 
@@ -36,35 +37,41 @@ inline constexpr std::size_t kMaxGridFeatures = datastruct::grid::kMaxGridFeatur
 // Below this many samples the thread team costs more than the loop it splits.
 inline constexpr std::size_t kMinParallelSamples = 1024;
 
-template <typename LabelType, typename DataType, typename SamplesIterator>
+// `Samples` is the samples view type. With a static feature extent the grid's distance loops are compiled for
+// that count only; with a run-time count `predict` dispatches on it once.
+template <typename LabelType, typename Samples>
 class GridDBSCAN {
   public:
-    using GridType      = datastruct::grid::SparseGrid<SamplesIterator, DataType>;
+    static_assert(cluster_label<LabelType>, "GridDBSCAN: the labels must be of an integral type other than bool.");
+    static_assert(floating_samples_view<Samples>,
+                  "GridDBSCAN: the samples must be a samples view of a floating point type (the grid's cell size "
+                  "assumes Euclidean distances, which integral features do not use).");
+
+    using DataType      = feature_type_t<Samples>;
+    using GridType      = datastruct::grid::SparseGrid<Samples>;
     using AdjacencyType = datastruct::grid::CellAdjacency<GridType>;
 
-    static_assert(std::is_trivial_v<LabelType>, "LabelType must be trivial.");
-    static_assert(std::is_trivial_v<DataType>, "DataType must be trivial.");
-    static_assert(common::is_random_access_iterator_v<SamplesIterator>,
-                  "SamplesIterator must be a random access iterator");
+    // the view's static feature count, or `dynamic_extent`
+    static constexpr std::size_t kNFeatures = static_n_features_v<Samples>;
+
+    static_assert(kNFeatures == dynamic_extent || kNFeatures <= kMaxGridFeatures,
+                  "GridDBSCAN: the grid handles at most kMaxGridFeatures (3) features; use the tree path above.");
 
     GridDBSCAN(std::size_t min_samples, DataType radius);
 
     // Buckets the samples and builds the cell adjacency. Returns false when the grid path does not
     // apply: more than `kMaxGridFeatures` features, a zero radius, or a padded grid whose keys would
-    // not fit in 64 bits.
-    auto build(SamplesIterator samples_range_first, std::size_t n_samples, std::size_t n_features) -> bool;
+    // not fit in 64 bits. The samples must outlive the grid.
+    auto build(const Samples& samples) -> bool;
 
     // Labels the samples of the built grid.
     auto predict() const -> std::vector<LabelType>;
 
   private:
-    auto predict(const GridType& grid, const AdjacencyType& adjacency) const -> std::vector<LabelType>;
-
-    // The three phases that measure distances, with the grid's feature count fixed at compile time.
-    // Choosing it once per run keeps the distance function out of the inner loops; a run-time choice
-    // there becomes a call per pair as soon as the compiler stops inlining it.
+    // The phases below take the grid's feature count as a template argument, chosen once per `predict`,
+    // so every distance in their loops is the fixed-size kernel instead of a choice per pair.
     template <std::size_t NFeatures>
-    auto predict_n(const GridType& grid, const AdjacencyType& adjacency) const -> std::vector<LabelType>;
+    auto predict(const GridType& grid, const AdjacencyType& adjacency) const -> std::vector<LabelType>;
 
     // Squared Euclidean distance between two samples of the grid, in the grid's own feature count.
     template <std::size_t NFeatures>
@@ -130,19 +137,18 @@ class GridDBSCAN {
     DataType      radius_;
 };
 
-template <typename LabelType, typename DataType, typename SamplesIterator>
-GridDBSCAN<LabelType, DataType, SamplesIterator>::GridDBSCAN(const std::size_t min_samples, const DataType radius)
+template <typename LabelType, typename Samples>
+GridDBSCAN<LabelType, Samples>::GridDBSCAN(const std::size_t min_samples, const DataType radius)
   : min_samples_{min_samples}
   , radius_{radius} {}
 
-template <typename LabelType, typename DataType, typename SamplesIterator>
-auto GridDBSCAN<LabelType, DataType, SamplesIterator>::build(const SamplesIterator samples_range_first,
-                                                             const std::size_t      n_samples,
-                                                             const std::size_t      n_features) -> bool {
-    if (n_features == 0 || n_features > kMaxGridFeatures || !(radius_ > static_cast<DataType>(0))) {
+template <typename LabelType, typename Samples>
+auto GridDBSCAN<LabelType, Samples>::build(const Samples& samples) -> bool {
+    // the feature count is checked by the grid (at compile time for a static extent)
+    if (!(radius_ > static_cast<DataType>(0))) {
         return false;
     }
-    if (!grid_.build(samples_range_first, n_samples, n_features, radius_)) {
+    if (!grid_.build(samples, radius_)) {
         return false;
     }
     const auto stencil = datastruct::grid::CellStencil(
@@ -152,33 +158,24 @@ auto GridDBSCAN<LabelType, DataType, SamplesIterator>::build(const SamplesIterat
     return true;
 }
 
-template <typename LabelType, typename DataType, typename SamplesIterator>
-auto GridDBSCAN<LabelType, DataType, SamplesIterator>::predict() const -> std::vector<LabelType> {
-    return predict(grid_, adjacency_);
+template <typename LabelType, typename Samples>
+auto GridDBSCAN<LabelType, Samples>::predict() const -> std::vector<LabelType> {
+    // One dispatch per prediction, none for a static feature extent. `build` only accepts one to
+    // `kMaxGridFeatures` features, so the other branches of the dispatch are only reached by a grid that was
+    // never built, which holds no sample: they take the one-feature path, as they always did.
+    return dispatch_n_features<kNFeatures>(grid_.dim(), [this]<std::size_t NFeatures>() -> std::vector<LabelType> {
+        if constexpr (NFeatures != dynamic_extent && NFeatures >= 1 && NFeatures <= kMaxGridFeatures) {
+            return predict<NFeatures>(grid_, adjacency_);
+        } else {
+            return predict<1>(grid_, adjacency_);
+        }
+    });
 }
 
-template <typename LabelType, typename DataType, typename SamplesIterator>
-auto GridDBSCAN<LabelType, DataType, SamplesIterator>::predict(const GridType&      grid,
-                                                               const AdjacencyType& adjacency) const
-    -> std::vector<LabelType> {
-    // The feature count is fixed for the whole run, so the distance function is chosen once here.
-    switch (grid.dim()) {
-        case 1:
-            return predict_n<1>(grid, adjacency);
-        case 2:
-            return predict_n<2>(grid, adjacency);
-        case 3:
-            return predict_n<3>(grid, adjacency);
-        default:
-            break;
-    }
-    return predict_n<0>(grid, adjacency);
-}
-
-template <typename LabelType, typename DataType, typename SamplesIterator>
+template <typename LabelType, typename Samples>
 template <std::size_t NFeatures>
-auto GridDBSCAN<LabelType, DataType, SamplesIterator>::predict_n(const GridType&      grid,
-                                                                 const AdjacencyType& adjacency) const
+auto GridDBSCAN<LabelType, Samples>::predict(const GridType&      grid,
+                                                               const AdjacencyType& adjacency) const
     -> std::vector<LabelType> {
     const std::size_t n_samples = grid.n_samples();
     const std::size_t n_cells   = grid.size();
@@ -206,34 +203,28 @@ auto GridDBSCAN<LabelType, DataType, SamplesIterator>::predict_n(const GridType&
     number_components(grid, core, union_find, component_label);
 
     label_core_samples(grid, core, union_find, component_label, core_label, cell_min_label, predictions);
-    label_border_samples<NFeatures>(
-        grid, adjacency, core, cell_has_core_nearby, core_label, cell_min_label, predictions);
+    label_border_samples<NFeatures>(grid, adjacency, core, cell_has_core_nearby, core_label, cell_min_label, predictions);
 
     return predictions;
 }
 
-template <typename LabelType, typename DataType, typename SamplesIterator>
+template <typename LabelType, typename Samples>
 template <std::size_t NFeatures>
-auto GridDBSCAN<LabelType, DataType, SamplesIterator>::squared_distance(const GridType&   grid,
+auto GridDBSCAN<LabelType, Samples>::squared_distance(const GridType&   grid,
                                                                         const std::size_t left_index,
                                                                         const std::size_t right_index) const
     -> DataType {
-    // The library's distance. It is the same one the balls, KMeans and the tree DBSCAN use, so the grid
-    // and the tree agree on what a neighbour is for every feature type.
-    const auto left  = grid.features_of(left_index);
-    const auto right = grid.features_of(right_index);
-
-    if constexpr (NFeatures == 0) {
-        return common::math::heuristics::squared_auto_distance(left, left + grid.dim(), right, right + grid.dim());
-
-    } else {
-        return common::math::heuristics::squared_auto_distance_n<NFeatures, DataType>(left, right);
-    }
+    // The library's distance for a fixed feature count: the same kernel `squared_auto_distance` reaches
+    // for one to three features, so the grid and the tree agree on what a neighbour is for every feature
+    // type. With the count fixed, the compiler no longer has to inline a choice per pair, which g++ 11
+    // stopped doing when unrelated code in the same file changed (2-D DBSCAN up to 25% slower).
+    return common::math::heuristics::squared_auto_distance(grid.template features_of<NFeatures>(left_index),
+                                                           grid.template features_of<NFeatures>(right_index));
 }
 
-template <typename LabelType, typename DataType, typename SamplesIterator>
+template <typename LabelType, typename Samples>
 template <std::size_t NFeatures>
-auto GridDBSCAN<LabelType, DataType, SamplesIterator>::mark_core_samples(const GridType&      grid,
+auto GridDBSCAN<LabelType, Samples>::mark_core_samples(const GridType&      grid,
                                                                          const AdjacencyType& adjacency,
                                                                          std::vector<char>&   core,
                                                                          std::vector<char>&   cell_is_dense) const
@@ -328,8 +319,8 @@ auto GridDBSCAN<LabelType, DataType, SamplesIterator>::mark_core_samples(const G
     return use_bounds;
 }
 
-template <typename LabelType, typename DataType, typename SamplesIterator>
-void GridDBSCAN<LabelType, DataType, SamplesIterator>::mark_core_cells(const GridType&           grid,
+template <typename LabelType, typename Samples>
+void GridDBSCAN<LabelType, Samples>::mark_core_cells(const GridType&           grid,
                                                                        const std::vector<char>&  core,
                                                                        std::vector<char>&        cell_has_core) const {
     for (std::size_t sample_index = 0; sample_index < grid.n_samples(); ++sample_index) {
@@ -339,8 +330,8 @@ void GridDBSCAN<LabelType, DataType, SamplesIterator>::mark_core_cells(const Gri
     }
 }
 
-template <typename LabelType, typename DataType, typename SamplesIterator>
-void GridDBSCAN<LabelType, DataType, SamplesIterator>::mark_cells_near_core(const GridType&          grid,
+template <typename LabelType, typename Samples>
+void GridDBSCAN<LabelType, Samples>::mark_cells_near_core(const GridType&          grid,
                                                                             const AdjacencyType&     adjacency,
                                                                             const std::vector<char>& cell_has_core,
                                                                             const bool               use_bounds,
@@ -361,9 +352,9 @@ void GridDBSCAN<LabelType, DataType, SamplesIterator>::mark_cells_near_core(cons
     }
 }
 
-template <typename LabelType, typename DataType, typename SamplesIterator>
+template <typename LabelType, typename Samples>
 template <std::size_t NFeatures>
-void GridDBSCAN<LabelType, DataType, SamplesIterator>::connect_core_cells(
+void GridDBSCAN<LabelType, Samples>::connect_core_cells(
     const GridType&                              grid,
     const AdjacencyType&                         adjacency,
     const std::vector<char>&                     core,
@@ -415,8 +406,8 @@ void GridDBSCAN<LabelType, DataType, SamplesIterator>::connect_core_cells(
     });
 }
 
-template <typename LabelType, typename DataType, typename SamplesIterator>
-void GridDBSCAN<LabelType, DataType, SamplesIterator>::number_components(
+template <typename LabelType, typename Samples>
+void GridDBSCAN<LabelType, Samples>::number_components(
     const GridType&                                   grid,
     const std::vector<char>&                          core,
     const datastruct::ConcurrentUnionFind<LabelType>& union_find,
@@ -434,8 +425,8 @@ void GridDBSCAN<LabelType, DataType, SamplesIterator>::number_components(
     }
 }
 
-template <typename LabelType, typename DataType, typename SamplesIterator>
-void GridDBSCAN<LabelType, DataType, SamplesIterator>::label_core_samples(
+template <typename LabelType, typename Samples>
+void GridDBSCAN<LabelType, Samples>::label_core_samples(
     const GridType&                                   grid,
     const std::vector<char>&                          core,
     const datastruct::ConcurrentUnionFind<LabelType>& union_find,
@@ -463,9 +454,9 @@ void GridDBSCAN<LabelType, DataType, SamplesIterator>::label_core_samples(
     }
 }
 
-template <typename LabelType, typename DataType, typename SamplesIterator>
+template <typename LabelType, typename Samples>
 template <std::size_t NFeatures>
-void GridDBSCAN<LabelType, DataType, SamplesIterator>::label_border_samples(
+void GridDBSCAN<LabelType, Samples>::label_border_samples(
     const GridType&               grid,
     const AdjacencyType&          adjacency,
     const std::vector<char>&      core,

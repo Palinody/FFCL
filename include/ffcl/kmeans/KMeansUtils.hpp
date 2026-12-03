@@ -1,15 +1,16 @@
 #pragma once
 
-#include "ffcl/common/Utils.hpp"
-#include "ffcl/common/math/statistics/Statistics.hpp"
+#include "ffcl/common/Constraints.hpp"
 #include "ffcl/common/Parallel.hpp"
-#include "ffcl/common/algorithms/NthNearest.hpp"
+#include "ffcl/common/Views.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
+#include "ffcl/common/math/statistics/Statistics.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <limits>
-#include <tuple>
+#include <ranges>
 #include <utility>
 #include <vector>
 
@@ -17,95 +18,73 @@
 #include <omp.h>
 #endif
 
-namespace kmeans::utils {
+namespace ffcl::kmeans::utils {
 
 // Below this many samples the thread team costs more than the loop it splits.
 inline constexpr std::size_t kMinParallelSamples = 1024;
 
-// The nearest-centroid search compares squared distances so that no square root is taken per candidate.
-// The metric follows the feature type, the same way `common::math::heuristics::auto_distance` does:
-// Euclidean for floating point features, Manhattan for integral ones. A Manhattan distance is already
-// its own comparison value, so it is compared and accumulated as it is.
-template <typename SamplesIterator, typename CentroidsIterator>
-auto comparison_distance(const SamplesIterator&  sample_first,
-                         const SamplesIterator&  sample_last,
-                         const CentroidsIterator& centroid_first,
-                         const CentroidsIterator& centroid_last)
-    -> typename std::iterator_traits<SamplesIterator>::value_type {
-    using ValueType = typename std::iterator_traits<SamplesIterator>::value_type;
-
-    if constexpr (std::is_floating_point_v<ValueType>) {
-        return ffcl::common::math::heuristics::squared_euclidean_distance(
-            sample_first, sample_last, centroid_first, centroid_last);
+// The centroids are owned as one flat `std::vector`, `n_features` values per centroid, and read through a
+// samples view with the same static feature extent as the samples they are compared with. A row of either view
+// is then a `std::span<const T, NFeatures>`, so a compile-time feature count picks the unrolled distance kernel.
+template <std::size_t NFeatures, typename DataType>
+auto centroids_view(const std::vector<DataType>& centroids, std::size_t n_features) {
+    if constexpr (NFeatures == dynamic_extent) {
+        return make_samples_view(centroids, n_features);
     } else {
-        return ffcl::common::math::heuristics::auto_distance(
-            sample_first, sample_last, centroid_first, centroid_last);
+        return make_samples_view<NFeatures>(centroids);
     }
+}
+
+// The centroids view that matches the samples view `Samples`.
+template <floating_samples_view Samples>
+auto centroids_view_for(const Samples& samples, const std::vector<feature_type_t<Samples>>& centroids) {
+    return centroids_view<static_n_features_v<Samples>>(centroids, n_features(samples));
+}
+
+// The nearest-centroid search compares squared distances so that no square root is taken per candidate.
+template <typename Sample, typename Centroid>
+auto comparison_distance(const Sample& sample, const Centroid& centroid) {
+    return ffcl::common::math::heuristics::squared_euclidean_distance(sample, centroid);
 }
 
 // The value a sample contributes to the loss, from the value its nearest-centroid search compared.
 template <typename ValueType>
 auto loss_from_comparison(const ValueType& comparison_value) -> ValueType {
-    if constexpr (std::is_floating_point_v<ValueType>) {
-        return std::sqrt(comparison_value);
-    } else {
-        return comparison_value;
-    }
+    return std::sqrt(comparison_value);
 }
 
-// The two nearest centroids of one sample: the index of the nearest, the distance to it (which is also
-// the sample's contribution to the loss) and the distance to the second nearest.
-//
-// Both distances come out of the same pass over the centroids, and only the two square roots at the end
-// are taken. The square root keeps the order, so the second value is the one a separate second-nearest
-// search would have found, ties included.
-template <typename SamplesIterator, typename CentroidsIterator>
-auto nearest_two_centroids(const SamplesIterator&   sample_first,
-                           const SamplesIterator&   sample_last,
-                           const CentroidsIterator& centroids_first,
-                           std::size_t              n_centroids,
-                           std::size_t              n_features)
-    -> std::tuple<std::size_t,
-                  typename std::iterator_traits<SamplesIterator>::value_type,
-                  typename std::iterator_traits<SamplesIterator>::value_type> {
-    using ValueType = typename std::iterator_traits<SamplesIterator>::value_type;
+// Index of the nearest centroid of one sample and the distance to it, which is also the sample's contribution
+// to the loss. `second_nearest_distance`, when given, receives the distance to the second nearest centroid (the
+// largest value when there is no second centroid).
+template <typename Sample, floating_samples_view Centroids>
+auto nearest_centroid(const Sample&                     sample,
+                      const Centroids&                  centroids,
+                      feature_type_t<Centroids>* second_nearest_distance = nullptr)
+    -> std::pair<std::size_t, feature_type_t<Centroids>> {
+    using ValueType = feature_type_t<Centroids>;
 
-    auto        min_comparison    = std::numeric_limits<ValueType>::max();
-    auto        second_comparison = std::numeric_limits<ValueType>::max();
-    std::size_t min_index         = 0;
+    auto        min_comparison        = std::numeric_limits<ValueType>::max();
+    auto        second_min_comparison = std::numeric_limits<ValueType>::max();
+    std::size_t min_index             = 0;
 
-    for (std::size_t centroid_index = 0; centroid_index < n_centroids; ++centroid_index) {
-        const auto centroid_range_first = centroids_first + static_cast<std::ptrdiff_t>(centroid_index * n_features);
-
-        const auto candidate = comparison_distance(
-            sample_first, sample_last, centroid_range_first, centroid_range_first + static_cast<std::ptrdiff_t>(n_features));
+    for (std::size_t centroid_index = 0; centroid_index < n_samples(centroids); ++centroid_index) {
+        const auto candidate = comparison_distance(sample, row(centroids, centroid_index));
 
         if (candidate < min_comparison) {
-            second_comparison = min_comparison;
-            min_comparison    = candidate;
-            min_index         = centroid_index;
+            second_min_comparison = min_comparison;
+            min_comparison        = candidate;
+            min_index             = centroid_index;
 
-        } else if (candidate < second_comparison) {
-            second_comparison = candidate;
+        } else if (candidate < second_min_comparison) {
+            second_min_comparison = candidate;
         }
     }
-    return {min_index, loss_from_comparison(min_comparison), loss_from_comparison(second_comparison)};
-}
-
-// Index of the nearest centroid of one sample and the distance to it, which is also the sample's
-// contribution to the loss.
-template <typename SamplesIterator, typename CentroidsIterator>
-auto nearest_centroid(const SamplesIterator&   sample_first,
-                      const SamplesIterator&   sample_last,
-                      const CentroidsIterator& centroids_first,
-                      std::size_t              n_centroids,
-                      std::size_t              n_features) -> std::pair<std::size_t, typename std::iterator_traits<SamplesIterator>::value_type> {
-    const auto [min_index, min_distance, second_distance] =
-        nearest_two_centroids(sample_first, sample_last, centroids_first, n_centroids, n_features);
-
-    ffcl::common::ignore_parameters(second_distance);
-
-    return {min_index, min_distance};
+    if (second_nearest_distance) {
+        *second_nearest_distance = second_min_comparison < std::numeric_limits<ValueType>::max()
+                                       ? loss_from_comparison(second_min_comparison)
+                                       : std::numeric_limits<ValueType>::max();
+    }
+    return {min_index, loss_from_comparison(min_comparison)};
 }
 
 // Move every centroid to the mean of the samples assigned to it. An empty cluster keeps its centroid
@@ -181,29 +160,26 @@ class ChunkedClusterSums {
         std::fill(losses_.begin(), losses_.end(), DataType{});
     }
 
-    template <typename SamplesIterator>
-    void add_sample(std::size_t chunk, std::size_t centroid, const SamplesIterator& sample_first) {
-        static_assert(ffcl::common::is_iterator<SamplesIterator>::value, "SamplesIterator is not an iterator");
-
+    // `sample` is one sample's features (a row of the samples view).
+    template <typename Sample>
+    void add_sample(std::size_t chunk, std::size_t centroid, const Sample& sample) {
         ++sizes_[chunk * n_centroids_ + centroid];
 
         auto* position_sum = position_sums_.data() + (chunk * n_centroids_ + centroid) * n_features_;
 
         for (std::size_t feature_index = 0; feature_index < n_features_; ++feature_index) {
-            position_sum[feature_index] += static_cast<DataType>(sample_first[feature_index]);
+            position_sum[feature_index] += static_cast<DataType>(sample[feature_index]);
         }
     }
 
-    template <typename SamplesIterator>
-    void remove_sample(std::size_t chunk, std::size_t centroid, const SamplesIterator& sample_first) {
-        static_assert(ffcl::common::is_iterator<SamplesIterator>::value, "SamplesIterator is not an iterator");
-
+    template <typename Sample>
+    void remove_sample(std::size_t chunk, std::size_t centroid, const Sample& sample) {
         --sizes_[chunk * n_centroids_ + centroid];
 
         auto* position_sum = position_sums_.data() + (chunk * n_centroids_ + centroid) * n_features_;
 
         for (std::size_t feature_index = 0; feature_index < n_features_; ++feature_index) {
-            position_sum[feature_index] -= static_cast<DataType>(sample_first[feature_index]);
+            position_sum[feature_index] -= static_cast<DataType>(sample[feature_index]);
         }
     }
 
@@ -268,221 +244,176 @@ class ChunkedClusterSums {
     DataType                    merged_loss_;
 };
 
-// One pass over the samples that assigns each of them to its nearest centroid and accumulates, per
-// chunk, the cluster sizes, the cluster position sums and the loss. It replaces the three passes the
-// assignment used to take (indices, then distances, then the cluster sums).
+// One pass over the samples that assigns each of them to its nearest centroid and accumulates, per chunk, the
+// cluster sizes, the cluster position sums and the loss. It replaces the three passes the assignment used to take
+// (indices, then distances, then the cluster sums).
 //
-// `second_nearest_centroid_distances` is optional: Hamerly's bounds need the distance to the second
-// nearest centroid, and taking it from this same pass saves a whole extra pass over the samples.
-template <typename SamplesIterator>
-void assign_samples(const SamplesIterator&                                                        samples_range_first,
-                    const SamplesIterator&                                                        samples_range_last,
-                    std::size_t                                                                   n_features,
-                    const std::vector<typename std::iterator_traits<SamplesIterator>::value_type>& centroids,
-                    std::vector<std::size_t>&                                                     nearest_centroid_indices,
-                    std::vector<typename std::iterator_traits<SamplesIterator>::value_type>&
-                        nearest_centroid_distances,
-                    ChunkedClusterSums<typename std::iterator_traits<SamplesIterator>::value_type>& cluster_sums,
-                    std::vector<typename std::iterator_traits<SamplesIterator>::value_type>*
-                        second_nearest_centroid_distances = nullptr) {
-    const std::size_t n_samples   = ffcl::common::get_n_samples(samples_range_first, samples_range_last, n_features);
-    const std::size_t n_centroids = centroids.size() / n_features;
+// Hamerly's first assignment also needs every sample's second nearest centroid distance. The pass already
+// compares the sample with every centroid, so `second_nearest_centroid_distances`, when given, receives the second
+// smallest value found on the way instead of a second pass over all the pairs.
+template <floating_samples_view Samples>
+void assign_samples(const Samples&                                 samples,
+                    const std::vector<feature_type_t<Samples>>&    centroids,
+                    std::vector<std::size_t>&                      nearest_centroid_indices,
+                    std::vector<feature_type_t<Samples>>&          nearest_centroid_distances,
+                    ChunkedClusterSums<feature_type_t<Samples>>&   cluster_sums,
+                    std::vector<feature_type_t<Samples>>*          second_nearest_centroid_distances = nullptr) {
+    const std::size_t n_samples_value = n_samples(samples);
+    const auto        centroids_rows  = centroids_view_for(samples, centroids);
 
-    nearest_centroid_indices.resize(n_samples);
-    nearest_centroid_distances.resize(n_samples);
+    nearest_centroid_indices.resize(n_samples_value);
+    nearest_centroid_distances.resize(n_samples_value);
 
     if (second_nearest_centroid_distances) {
-        second_nearest_centroid_distances->resize(n_samples);
+        second_nearest_centroid_distances->resize(n_samples_value);
     }
     cluster_sums.reset();
 
 #if defined(_OPENMP) && THREADS_ENABLED == true
-#pragma omp parallel for schedule(static) if (n_samples >= kMinParallelSamples)
+#pragma omp parallel for schedule(static) if (n_samples_value >= kMinParallelSamples)
 #endif
     for (std::size_t chunk = 0; chunk < cluster_sums.n_chunks(); ++chunk) {
-        // hoisted: the chunk bounds are a division by the chunk count, and the inner loop would pay it per
-        // sample
+        // hoisted: the chunk bounds are a division by the chunk count, and the inner loop would pay it per sample
         const auto chunk_begin = cluster_sums.chunk_begin(chunk);
         const auto chunk_end   = cluster_sums.chunk_end(chunk);
 
         for (std::size_t sample_index = chunk_begin; sample_index < chunk_end; ++sample_index) {
-            const auto sample_first = samples_range_first + static_cast<std::ptrdiff_t>(sample_index * n_features);
+            const auto sample = row(samples, sample_index);
 
-            const auto [centroid_index, distance, second_distance] =
-                nearest_two_centroids(sample_first,
-                                      sample_first + static_cast<std::ptrdiff_t>(n_features),
-                                      centroids.begin(),
-                                      n_centroids,
-                                      n_features);
+            const auto [centroid_index, distance] =
+                second_nearest_centroid_distances
+                    ? nearest_centroid(sample, centroids_rows, &(*second_nearest_centroid_distances)[sample_index])
+                    : nearest_centroid(sample, centroids_rows);
 
             nearest_centroid_indices[sample_index]   = centroid_index;
             nearest_centroid_distances[sample_index] = distance;
 
-            if (second_nearest_centroid_distances) {
-                (*second_nearest_centroid_distances)[sample_index] = second_distance;
-            }
-
-            cluster_sums.add_sample(chunk, centroid_index, sample_first);
+            cluster_sums.add_sample(chunk, centroid_index, sample);
             cluster_sums.add_loss(chunk, distance);
         }
     }
     cluster_sums.merge();
 }
 
-template <typename SamplesIterator>
-std::vector<std::size_t> samples_to_nearest_centroid_indices(
-    const SamplesIterator&                                                         samples_range_first,
-    const SamplesIterator&                                                         samples_range_last,
-    std::size_t                                                                    n_features,
-    const std::vector<typename std::iterator_traits<SamplesIterator>::value_type>& centroids) {
-    const std::size_t n_samples   = ffcl::common::get_n_samples(samples_range_first, samples_range_last, n_features);
-    const std::size_t n_centroids = centroids.size() / n_features;
+template <floating_samples_view Samples>
+std::vector<std::size_t> samples_to_nearest_centroid_indices(const Samples&                              samples,
+                                                             const std::vector<feature_type_t<Samples>>& centroids) {
+    const std::size_t n_samples_value = n_samples(samples);
+    const auto        centroids_rows  = centroids_view_for(samples, centroids);
 
-    // contains the indices from each sample to the nearest centroid
-    auto nearest_centroid_indices = std::vector<std::size_t>(n_samples);
+    auto nearest_centroid_indices = std::vector<std::size_t>(n_samples_value);
 
 #if defined(_OPENMP) && THREADS_ENABLED == true
-#pragma omp parallel for schedule(static) if (n_samples >= kMinParallelSamples)
+#pragma omp parallel for schedule(static) if (n_samples_value >= kMinParallelSamples)
 #endif
-    for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
-        const auto sample_first = samples_range_first + static_cast<std::ptrdiff_t>(sample_index * n_features);
-
-        nearest_centroid_indices[sample_index] =
-            nearest_centroid(sample_first,
-                             sample_first + static_cast<std::ptrdiff_t>(n_features),
-                             centroids.begin(),
-                             n_centroids,
-                             n_features)
-                .first;
+    for (std::size_t sample_index = 0; sample_index < n_samples_value; ++sample_index) {
+        nearest_centroid_indices[sample_index] = nearest_centroid(row(samples, sample_index), centroids_rows).first;
     }
     return nearest_centroid_indices;
 }
 
-template <typename SamplesIterator>
-std::vector<typename std::iterator_traits<SamplesIterator>::value_type> samples_to_nearest_centroid_distances(
-    const SamplesIterator&                                                         samples_range_first,
-    const SamplesIterator&                                                         samples_range_last,
-    std::size_t                                                                    n_features,
-    const std::vector<typename std::iterator_traits<SamplesIterator>::value_type>& centroids) {
-    using DataType = typename std::iterator_traits<SamplesIterator>::value_type;
+template <floating_samples_view Samples>
+std::vector<feature_type_t<Samples>> samples_to_nearest_centroid_distances(
+    const Samples&                              samples,
+    const std::vector<feature_type_t<Samples>>& centroids) {
+    const std::size_t n_samples_value = n_samples(samples);
+    const auto        centroids_rows  = centroids_view_for(samples, centroids);
 
-    const std::size_t n_samples   = ffcl::common::get_n_samples(samples_range_first, samples_range_last, n_features);
-    const std::size_t n_centroids = centroids.size() / n_features;
-
-    // contains the distances from each sample to the nearest centroid
-    auto nearest_centroid_distances = std::vector<DataType>(n_samples);
+    auto nearest_centroid_distances = std::vector<feature_type_t<Samples>>(n_samples_value);
 
 #if defined(_OPENMP) && THREADS_ENABLED == true
-#pragma omp parallel for schedule(static) if (n_samples >= kMinParallelSamples)
+#pragma omp parallel for schedule(static) if (n_samples_value >= kMinParallelSamples)
 #endif
-    for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
-        const auto sample_first = samples_range_first + static_cast<std::ptrdiff_t>(sample_index * n_features);
-
-        nearest_centroid_distances[sample_index] =
-            nearest_centroid(sample_first,
-                             sample_first + static_cast<std::ptrdiff_t>(n_features),
-                             centroids.begin(),
-                             n_centroids,
-                             n_features)
-                .second;
+    for (std::size_t sample_index = 0; sample_index < n_samples_value; ++sample_index) {
+        nearest_centroid_distances[sample_index] = nearest_centroid(row(samples, sample_index), centroids_rows).second;
     }
     return nearest_centroid_distances;
 }
 
-template <typename SamplesIterator>
-std::vector<typename std::iterator_traits<SamplesIterator>::value_type> samples_to_second_nearest_centroid_distances(
-    const SamplesIterator&                                                         samples_range_first,
-    const SamplesIterator&                                                         samples_range_last,
-    std::size_t                                                                    n_features,
-    const std::vector<typename std::iterator_traits<SamplesIterator>::value_type>& centroids) {
-    using DataType = typename std::iterator_traits<SamplesIterator>::value_type;
+template <floating_samples_view Samples>
+std::vector<feature_type_t<Samples>> samples_to_second_nearest_centroid_distances(
+    const Samples&                              samples,
+    const std::vector<feature_type_t<Samples>>& centroids) {
+    using DataType = feature_type_t<Samples>;
 
-    const std::size_t n_samples   = ffcl::common::get_n_samples(samples_range_first, samples_range_last, n_features);
-    const std::size_t n_centroids = centroids.size() / n_features;
+    const std::size_t n_samples_value = n_samples(samples);
+    const auto        centroids_rows  = centroids_view_for(samples, centroids);
 
-    auto second_nearest_centroid_distances = std::vector<DataType>(n_samples);
+    auto second_nearest_centroid_distances = std::vector<DataType>(n_samples_value);
 
-    ffcl::common::parallel_for_indices(n_samples, kMinParallelSamples, [&](const std::size_t sample_index) {
-        const auto sample_first = samples_range_first + static_cast<std::ptrdiff_t>(sample_index * n_features);
+    ffcl::common::parallel_for_indices(n_samples_value, kMinParallelSamples, [&](const std::size_t sample_index) {
+        const auto sample = row(samples, sample_index);
 
-        second_nearest_centroid_distances[sample_index] =
-            ffcl::common::algorithms::nth_nearest_reference<2>(
-                n_centroids,
-                [&](std::size_t centroid_index) {
-                    const auto centroid_first =
-                        centroids.begin() + static_cast<std::ptrdiff_t>(centroid_index * n_features);
-                    return ffcl::common::math::heuristics::auto_distance(
-                        sample_first,
-                        sample_first + static_cast<std::ptrdiff_t>(n_features),
-                        centroid_first,
-                        centroid_first + static_cast<std::ptrdiff_t>(n_features));
-                })
-                .distance;
+        // The two smallest squared distances, then one square root. The root is monotone, so the root of the
+        // second smallest squared distance is the second smallest distance, ties included; taking it per centroid
+        // cost a root for every pair.
+        auto smallest        = std::numeric_limits<DataType>::max();
+        auto second_smallest = std::numeric_limits<DataType>::max();
+
+        for (std::size_t centroid_index = 0; centroid_index < n_samples(centroids_rows); ++centroid_index) {
+            const auto comparison = comparison_distance(sample, row(centroids_rows, centroid_index));
+
+            if (comparison < smallest) {
+                second_smallest = smallest;
+                smallest        = comparison;
+
+            } else if (comparison < second_smallest) {
+                second_smallest = comparison;
+            }
+        }
+        // with a single centroid there is no second one, and the largest value stands for it
+        second_nearest_centroid_distances[sample_index] = second_smallest < std::numeric_limits<DataType>::max()
+                                                              ? loss_from_comparison(second_smallest)
+                                                              : std::numeric_limits<DataType>::max();
     });
     return second_nearest_centroid_distances;
 }
 
-template <typename IndicesIterator>
-std::vector<std::size_t> compute_cluster_sizes(const IndicesIterator& samples_to_nearest_centroid_indices_first,
-                                               const IndicesIterator& samples_to_nearest_centroid_indices_last,
-                                               std::size_t            n_centroids) {
-    static_assert(std::is_integral_v<typename std::iterator_traits<IndicesIterator>::value_type>,
-                  "Input elements type should be integral.");
-
-    return ffcl::common::math::statistics::label_histogram(
-        samples_to_nearest_centroid_indices_first, samples_to_nearest_centroid_indices_last, n_centroids);
+// The number of samples assigned to every centroid.
+template <std::ranges::forward_range Indices>
+    requires std::integral<std::ranges::range_value_t<Indices>>
+std::vector<std::size_t> compute_cluster_sizes(const Indices& samples_to_nearest_centroid_indices, std::size_t n_centroids) {
+    return ffcl::common::math::statistics::label_histogram(samples_to_nearest_centroid_indices, n_centroids);
 }
 
-template <typename SamplesIterator, typename IndicesIterator>
-std::vector<typename std::iterator_traits<SamplesIterator>::value_type> compute_cluster_positions_sum(
-    const SamplesIterator& samples_range_first,
-    const SamplesIterator& samples_range_last,
-    std::size_t            n_features,
-    const IndicesIterator& samples_to_nearest_centroid_indices_first,
-    std::size_t            n_centroids) {
-    static_assert(std::is_integral_v<typename std::iterator_traits<IndicesIterator>::value_type>,
-                  "Input elements type should be integral.");
+// The sum of the features of the samples assigned to every centroid, `n_features` values per centroid.
+template <floating_samples_view Samples, std::ranges::random_access_range Indices>
+    requires std::integral<std::ranges::range_value_t<Indices>>
+std::vector<feature_type_t<Samples>> compute_cluster_positions_sum(const Samples& samples,
+                                                                   const Indices& samples_to_nearest_centroid_indices,
+                                                                   std::size_t    n_centroids) {
+    const auto n_features_value = n_features(samples);
 
-    const std::size_t n_samples = ffcl::common::get_n_samples(samples_range_first, samples_range_last, n_features);
+    auto cluster_positions_sum = std::vector<feature_type_t<Samples>>(n_centroids * n_features_value);
 
-    // accumulate the positions of each sample in each cluster
-    auto cluster_positions_sum =
-        std::vector<typename std::iterator_traits<SamplesIterator>::value_type>(n_centroids * n_features);
+    for (std::size_t sample_index = 0; sample_index < n_samples(samples); ++sample_index) {
+        const auto  assigned_centroid_index = static_cast<std::size_t>(samples_to_nearest_centroid_indices[sample_index]);
+        const auto  sample                  = row(samples, sample_index);
+        auto* const position_sum            = cluster_positions_sum.data() + assigned_centroid_index * n_features_value;
 
-    for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
-        const auto assigned_centroid_index = samples_to_nearest_centroid_indices_first[sample_index];
-
-        std::transform(cluster_positions_sum.begin() + assigned_centroid_index * n_features,
-                       cluster_positions_sum.begin() + assigned_centroid_index * n_features + n_features,
-                       samples_range_first + sample_index * n_features,
-                       cluster_positions_sum.begin() + assigned_centroid_index * n_features,
-                       std::plus<>());
+        for (std::size_t feature_index = 0; feature_index < n_features_value; ++feature_index) {
+            position_sum[feature_index] += sample[feature_index];
+        }
     }
     return cluster_positions_sum;
 }
 
-template <typename SamplesIterator>
-std::vector<typename std::iterator_traits<SamplesIterator>::value_type> nearest_neighbor_distances(
-    const SamplesIterator& data_first,
-    const SamplesIterator& data_last,
-    std::size_t            n_features) {
-    using DataType = typename std::iterator_traits<SamplesIterator>::value_type;
+// The distance from every sample to its nearest other sample (infinity for a single sample).
+template <floating_samples_view Samples>
+std::vector<feature_type_t<Samples>> nearest_neighbor_distances(const Samples& samples) {
+    using DataType = feature_type_t<Samples>;
 
-    const std::size_t n_rows = ffcl::common::get_n_samples(data_first, data_last, n_features);
+    const std::size_t n_rows = n_samples(samples);
 
-    // contains the distances from each data d_i to its nearest data d_j with i != j
     auto neighbor_distances = std::vector<DataType>(n_rows);
 
     for (std::size_t row_index = 0; row_index < n_rows; ++row_index) {
-        auto min_distance = ffcl::common::infinity<DataType>();
+        auto min_distance = std::numeric_limits<DataType>::infinity();
 
         for (std::size_t other_row_index = 0; other_row_index < n_rows; ++other_row_index) {
             if (row_index != other_row_index) {
-                const auto nearest_candidate = ffcl::common::math::heuristics::auto_distance(
-                    data_first + row_index * n_features,
-                    data_first + row_index * n_features + n_features,
-                    data_first + other_row_index * n_features,
-                    data_first + other_row_index * n_features + n_features);
+                const auto nearest_candidate =
+                    ffcl::common::math::heuristics::auto_distance(row(samples, row_index), row(samples, other_row_index));
 
                 if (nearest_candidate < min_distance) {
                     min_distance = nearest_candidate;
@@ -494,4 +425,4 @@ std::vector<typename std::iterator_traits<SamplesIterator>::value_type> nearest_
     return neighbor_distances;
 }
 
-}  // namespace kmeans::utils
+}  // namespace ffcl::kmeans::utils

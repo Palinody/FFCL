@@ -1,6 +1,7 @@
 #pragma once
 
-#include "ffcl/common/Utils.hpp"
+#include "ffcl/common/Constraints.hpp"
+#include "ffcl/common/Views.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 #include "ffcl/common/math/random/Distributions.hpp"
 #include "ffcl/common/math/random/Sampling.hpp"
@@ -10,7 +11,6 @@
 #include <cmath>
 #include <functional>
 #include <iostream>
-#include <iterator>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -50,102 +50,52 @@ auto draw_weighted_index(const std::vector<DataType>& weights) -> std::size_t {
     return weights.size() - 1;
 }
 
-/**
- * @brief Initializes the first centroid randomly and then weights subsequent centroids based on the distance to all
- * previous centroids, has the advantage of being more likely to find a better overall solution. By ensuring that each
- * subsequent centroid is well-separated from all previous centroids, this version of kmeans++ can help to avoid local
- * minima and improve the quality of the final clustering result.
- *
- * However, the disadvantage of this approach is that it can be computationally expensive, especially for larger
- * datasets or higher-dimensional data. Since each new centroid must be evaluated with respect to all previous
- * centroids, the algorithm may slow down significantly as the number of clusters increases or the dataset size grows.
- *
- * @tparam SamplesIterator
- * @param samples_range_first
- * @param samples_range_last
- * @param n_features
- * @param n_centroids
- * @return std::vector<typename std::iterator_traits<SamplesIterator>::value_type>
- */
-template <typename SamplesIterator>
-auto make_centroids(const SamplesIterator& samples_range_first,
-                    const SamplesIterator& samples_range_last,
-                    std::size_t            n_features,
-                    std::size_t            n_centroids)
-    -> std::vector<typename std::iterator_traits<SamplesIterator>::value_type> {
-    static_assert(std::is_trivial_v<typename std::iterator_traits<SamplesIterator>::value_type>,
-                  "Data must be trivial.");
-
-    auto centroids = common::math::random::select_random_sample(samples_range_first, samples_range_last, n_features);
+// k-means++ (Arthur and Vassilvitskii): the first centroid is a random sample, every next one is drawn with
+// probability proportional to the squared distance from each sample to its nearest centroid already chosen.
+// Returns the `n_centroids` centroids one after the other, `n_features` values each.
+template <floating_samples_view Samples>
+auto make_centroids(const Samples& samples, std::size_t n_centroids) -> std::vector<feature_type_t<Samples>> {
+    auto centroids = common::math::random::select_random_sample(samples);
 
     for (std::size_t centroid_index = 1; centroid_index < n_centroids; ++centroid_index) {
         // recompute the distances from each sample to its closest centroid
-        auto nearest_centroid_distances = kmeans::utils::samples_to_nearest_centroid_distances(samples_range_first,
-                                                                                               samples_range_last,
-                                                                                               n_features,
-                                                                                               centroids);
-        // k-means++ draws the next centroid with probability proportional to the *squared* distance to the
-        // nearest centroid already chosen (Arthur and Vassilvitskii). With plain distances the draw is
-        // biased towards the near samples, and the second centroid landed in the same square 5.1% of the
-        // time on the two-square fixture instead of 0.36%. A sample at distance zero has weight zero and is
-        // never drawn, so a centroid is never chosen twice.
+        auto nearest_centroid_distances = kmeans::utils::samples_to_nearest_centroid_distances(samples, centroids);
+        // k-means++ draws the next centroid with probability proportional to the *squared* distance to the nearest
+        // centroid already chosen. With plain distances the draw is biased towards the near samples, and the
+        // second centroid landed in the same square 5.1% of the time on the two-square fixture instead of 0.36%.
+        // A sample at distance zero has weight zero and is never drawn, so a centroid is never chosen twice.
         auto squared_distances = nearest_centroid_distances;
-        std::transform(squared_distances.begin(),
-                       squared_distances.end(),
-                       squared_distances.begin(),
-                       [](const auto& distance) { return distance * distance; });
-
+        std::ranges::transform(squared_distances, squared_distances.begin(), [](const auto& distance) {
+            return distance * distance;
+        });
         // draw the next centroid with probability proportional to the squared distance
         const auto random_index = draw_weighted_index(squared_distances);
 
-        centroids.insert(centroids.end(),
-                         samples_range_first + random_index * n_features,
-                         samples_range_first + random_index * n_features + n_features);
+        const auto sample = row(samples, random_index);
+        centroids.insert(centroids.end(), sample.begin(), sample.end());
     }
     return centroids;
 }
 
-/**
- * @brief The second version of kmeans++, which weights subsequent centroids based only on the distance to the previous
- * centroid, can be faster since it only requires evaluating the distance to a single previous centroid for each new
- * centroid.
- *
- * However, this approach may be more prone to getting stuck in local minima, since it does not take into
- * account the overall distribution of centroids.
- *
- * @tparam SamplesIterator
- * @param samples_range_first
- * @param samples_range_last
- * @param n_features
- * @param n_centroids
- * @return std::vector<typename std::iterator_traits<SamplesIterator>::value_type>
- */
-template <typename SamplesIterator>
-auto make_centroids_from_previous_centroid(const SamplesIterator& samples_range_first,
-                                           const SamplesIterator& samples_range_last,
-                                           std::size_t            n_features,
-                                           std::size_t            n_centroids)
-    -> std::vector<typename std::iterator_traits<SamplesIterator>::value_type> {
-    static_assert(std::is_trivial_v<typename std::iterator_traits<SamplesIterator>::value_type>,
-                  "Data must be trivial.");
-
-    auto previous_centroid =
-        common::math::random::select_random_sample(samples_range_first, samples_range_last, n_features);
+// A cheaper variant that weights every next centroid by the distance to the previous centroid only. It can be
+// faster, since it compares every sample with a single centroid, but it does not account for the overall
+// distribution of the centroids already chosen.
+template <floating_samples_view Samples>
+auto make_centroids_from_previous_centroid(const Samples& samples, std::size_t n_centroids)
+    -> std::vector<feature_type_t<Samples>> {
+    auto previous_centroid = common::math::random::select_random_sample(samples);
 
     auto centroids = previous_centroid;
 
     for (std::size_t centroid_index = 1; centroid_index < n_centroids; ++centroid_index) {
         // recompute the distances from each sample to the previous centroid
-        auto previous_centroid_distances = kmeans::utils::samples_to_nearest_centroid_distances(samples_range_first,
-                                                                                                samples_range_last,
-                                                                                                n_features,
-                                                                                                previous_centroid);
+        auto previous_centroid_distances =
+            kmeans::utils::samples_to_nearest_centroid_distances(samples, previous_centroid);
         // draw the next centroid with probability proportional to the distance
         const auto random_index = draw_weighted_index(previous_centroid_distances);
 
-        std::copy(samples_range_first + random_index * n_features,
-                  samples_range_first + random_index * n_features + n_features,
-                  previous_centroid.begin());
+        const auto sample = row(samples, random_index);
+        std::ranges::copy(sample, previous_centroid.begin());
 
         centroids.insert(centroids.end(), previous_centroid.begin(), previous_centroid.end());
     }

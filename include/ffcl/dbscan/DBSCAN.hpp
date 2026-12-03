@@ -1,7 +1,8 @@
 #pragma once
 
+#include "ffcl/common/Constraints.hpp"
 #include "ffcl/common/Parallel.hpp"
-#include "ffcl/common/Utils.hpp"
+#include "ffcl/common/Views.hpp"
 
 #include "ffcl/common/math/heuristics/Distances.hpp"
 
@@ -24,6 +25,7 @@
 #include <memory>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -31,18 +33,27 @@
 
 namespace ffcl {
 
+// DBSCAN over an indexer (a `KDTree`) or directly over a samples view. Up to `dbscan::kMaxGridFeatures`
+// features the clustering runs on a sparse grid and the indexer is not needed; above that it runs on the tree.
 template <typename Indexer>
 class DBSCAN {
   public:
     using LabelType = typename Indexer::IndexType;
     using DataType  = typename Indexer::DataType;
 
-    using SamplesIteratorType = typename Indexer::SamplesIteratorType;
+    using SamplesViewType = typename Indexer::SamplesViewType;
 
-    static_assert(std::is_trivial_v<LabelType>, "LabelType must be trivial.");
-    static_assert(std::is_trivial_v<DataType>, "DataType must be trivial.");
-    static_assert(common::is_random_access_iterator_v<SamplesIteratorType>,
-                  "SamplesIteratorType must be a random access iterator");
+    // the samples' static feature count, or `dynamic_extent`
+    static constexpr std::size_t kNFeatures = static_n_features_v<SamplesViewType>;
+
+    static_assert(size_index<LabelType>,
+                  "DBSCAN: the indexer's index type must be std::size_t (it is also the label type, and the "
+                  "samples-first entry point builds the indexer over a std::vector of it).");
+    static_assert(floating_feature_value<DataType>,
+                  "DBSCAN: the samples must be floating point (the radius is a real number and the grid assumes "
+                  "Euclidean distances).");
+    static_assert(floating_samples_view<SamplesViewType>,
+                  "DBSCAN: the indexer's samples must be a samples view (rank-2 row-major std::mdspan).");
 
     struct Options {
         Options() = default;
@@ -93,23 +104,20 @@ class DBSCAN {
     auto predict(Indexer&& indexer) const;
 
     /**
-     * @brief Predicts the cluster label of every sample of a flat sample array.
+     * @brief Predicts the cluster label of every sample of a samples view.
      *
      * The same clustering as `predict(Indexer&&)`, but the indexer is built here and only when it is
      * needed: the grid path works on the samples directly, so a caller that has no other use for the
-     * tree does not pay for building it. The tree is built for more than `kMaxGridFeatures` features,
-     * for a radius of zero, and for a grid whose keys would not fit in 64 bits.
+     * tree does not pay for building it. The tree is built for more than `kMaxGridFeatures` features
+     * (decided at compile time for a static feature extent), for a radius of zero, and for a grid whose
+     * keys would not fit in 64 bits.
      *
-     * @param samples_range_first first element of the flat, row-major sample array
-     * @param samples_range_last one past the last element of the sample array
-     * @param n_features number of features per sample
+     * @param samples the samples, viewed with the indexer's samples view type
      * @param indexer_options options of the indexer built for the tree path
      * @return auto std::vector<LabelType> with one label per sample
      */
-    auto predict(SamplesIteratorType               samples_range_first,
-                 SamplesIteratorType               samples_range_last,
-                 std::size_t                       n_features,
-                 const typename Indexer::Options&  indexer_options = typename Indexer::Options()) const
+    auto predict(const SamplesViewType&           samples,
+                 const typename Indexer::Options& indexer_options = typename Indexer::Options()) const
         -> std::vector<LabelType>;
 
   private:
@@ -122,10 +130,8 @@ class DBSCAN {
 
     // The dispatch: the grid path for up to `dbscan::kMaxGridFeatures` features and a non-zero radius,
     // nothing for anything else and for a grid whose keys would not fit in 64 bits, so the caller falls
-    // back to the tree.
-    auto predict_grid(SamplesIteratorType samples_range_first,
-                      std::size_t        n_samples,
-                      std::size_t        n_features) const -> std::optional<std::vector<LabelType>>;
+    // back to the tree. A static feature extent above the limit discards the grid path at compile time.
+    auto predict_grid(const SamplesViewType& samples) const -> std::optional<std::vector<LabelType>>;
 
     // The tree path: the three parallel phases when several threads are available, the frontier
     // expansion otherwise.
@@ -148,13 +154,12 @@ class DBSCAN {
     // `squared_radius` is a double on purpose: the radius buffer of the single-threaded path compares the
     // squared distance against a double too, so both paths classify a sample exactly on the boundary the
     // same way.
-    template <typename QueryIterator, typename Visitor>
-    static bool visit_within_radius(const Indexer&       indexer,
-                                    const NodePtr&       node,
-                                    const QueryIterator& query_first,
-                                    const QueryIterator& query_last,
-                                    const double&        squared_radius,
-                                    Visitor&&            visitor);
+    template <typename Query, typename Visitor>
+    static bool visit_within_radius(const Indexer&  indexer,
+                                    const NodePtr&  node,
+                                    const Query&    query,
+                                    const double&   squared_radius,
+                                    Visitor&&       visitor);
 
     template <typename NeighborsIndices, typename VisitedIndices, typename Predictions>
     void predict_inner(NeighborsIndices&                neighbors_indices,
@@ -182,47 +187,43 @@ DBSCAN<Indexer>& DBSCAN<Indexer>::set_options(const Options& options) {
 }
 
 template <typename Indexer>
-auto DBSCAN<Indexer>::predict_grid(const SamplesIteratorType samples_range_first,
-                                   const std::size_t        n_samples,
-                                   const std::size_t        n_features) const -> std::optional<std::vector<LabelType>> {
-    auto grid_dbscan =
-        dbscan::GridDBSCAN<LabelType, DataType, SamplesIteratorType>(options_.min_samples_, options_.radius_);
-    if (!grid_dbscan.build(samples_range_first, n_samples, n_features)) {
+auto DBSCAN<Indexer>::predict_grid(const SamplesViewType& samples) const -> std::optional<std::vector<LabelType>> {
+    if constexpr (kNFeatures != dynamic_extent && kNFeatures > dbscan::kMaxGridFeatures) {
+        // too many features for the grid, known at compile time: the grid is not even instantiated
         return std::nullopt;
+    } else {
+        auto grid_dbscan = dbscan::GridDBSCAN<LabelType, SamplesViewType>(options_.min_samples_, options_.radius_);
+        if (!grid_dbscan.build(samples)) {
+            return std::nullopt;
+        }
+        return grid_dbscan.predict();
     }
-    return grid_dbscan.predict();
 }
 
 template <typename Indexer>
 auto DBSCAN<Indexer>::predict(Indexer&& indexer) const {
     const auto searcher = search::Searcher(std::forward<Indexer>(indexer));
 
-    const std::size_t n_samples  = searcher.n_samples();
-    const std::size_t n_features = searcher.n_features();
-
-    if (n_samples == 0) {
+    if (searcher.n_samples() == 0) {
         return std::vector<LabelType>{};
     }
-
-    // The indexer already holds the flat sample array, so the grid only needs its first element.
-    if (auto grid_predictions = predict_grid(searcher.features_range_first(0), n_samples, n_features)) {
+    // the indexer already holds the samples view, so the grid reads the same samples
+    if (auto grid_predictions = predict_grid(searcher.samples())) {
         return std::move(*grid_predictions);
     }
     return predict_tree(searcher);
 }
 
 template <typename Indexer>
-auto DBSCAN<Indexer>::predict(const SamplesIteratorType          samples_range_first,
-                              const SamplesIteratorType          samples_range_last,
-                              const std::size_t                  n_features,
-                              const typename Indexer::Options&   indexer_options) const -> std::vector<LabelType> {
-    const std::size_t n_samples = common::get_n_samples(samples_range_first, samples_range_last, n_features);
+auto DBSCAN<Indexer>::predict(const SamplesViewType&           samples,
+                              const typename Indexer::Options& indexer_options) const -> std::vector<LabelType> {
+    const std::size_t n_samples = ffcl::n_samples(samples);
 
     if (n_samples == 0) {
         return std::vector<LabelType>{};
     }
 
-    if (auto grid_predictions = predict_grid(samples_range_first, n_samples, n_features)) {
+    if (auto grid_predictions = predict_grid(samples)) {
         return std::move(*grid_predictions);
     }
 
@@ -230,8 +231,9 @@ auto DBSCAN<Indexer>::predict(const SamplesIteratorType          samples_range_f
     auto indices = std::vector<LabelType>(n_samples);
     std::iota(indices.begin(), indices.end(), static_cast<LabelType>(0));
 
-    auto indexer =
-        Indexer(indices.begin(), indices.end(), samples_range_first, samples_range_last, n_features, indexer_options);
+    using IndicesType = typename Indexer::IndicesType;
+
+    auto indexer = Indexer(IndicesType(indices), samples, indexer_options);
 
     return predict_tree(search::Searcher(std::move(indexer)));
 }
@@ -270,9 +272,7 @@ auto DBSCAN<Indexer>::predict_frontier(const search::Searcher<Indexer>& searcher
             // mark the current sample index as visited
             visited_indices[entry_point_candidate_index] = true;
             // we construct a ball (in hyperspace) object that will be used to query nearby samples
-            auto ball_view = datastruct::bounds::BallView(searcher.features_range_first(entry_point_candidate_index),
-                                                          searcher.features_range_last(entry_point_candidate_index),
-                                                          options_.radius_);
+            auto ball_view = datastruct::bounds::Ball(searcher.features(entry_point_candidate_index), options_.radius_);
             // the ball view object is passed to a buffer that's used by the searcher to query and accumulate the
             // nearby objects
             auto nn_buffer_query = searcher(search::buffer::Unsorted(std::move(ball_view)));
@@ -307,29 +307,25 @@ auto DBSCAN<Indexer>::predict_frontier(const search::Searcher<Indexer>& searcher
 }
 
 template <typename Indexer>
-template <typename QueryIterator, typename Visitor>
-bool DBSCAN<Indexer>::visit_within_radius(const Indexer&       indexer,
-                                          const NodePtr&       node,
-                                          const QueryIterator& query_first,
-                                          const QueryIterator& query_last,
-                                          const double&        squared_radius,
-                                          Visitor&&            visitor) {
+template <typename Query, typename Visitor>
+bool DBSCAN<Indexer>::visit_within_radius(const Indexer& indexer,
+                                          const NodePtr& node,
+                                          const Query&   query,
+                                          const double&  squared_radius,
+                                          Visitor&&      visitor) {
     // every sample of the node is at least this far away: nothing of it is strictly within the radius
-    if (!(static_cast<double>(datastruct::bounds::squared_min_distance(query_first, query_last, node->bound_)) <
-          squared_radius)) {
+    if (!(static_cast<double>(datastruct::bounds::squared_min_distance(query, node->bound_)) < squared_radius)) {
         return false;
     }
     if (node->is_leaf()) {
-        const auto n_features = indexer.n_features();
-
-        for (auto index_it = node->indices_range_.first(); index_it != node->indices_range_.last(); ++index_it) {
-            const auto sample_first = indexer.begin() + static_cast<std::ptrdiff_t>(*index_it * n_features);
-
-            const auto squared_distance = common::math::heuristics::squared_auto_distance(
-                query_first, query_last, sample_first, sample_first + n_features);
+        // The query and the rows share the samples view's feature extent: with a static one every distance is
+        // the unrolled kernel of that count, with a run-time one the kernel is chosen per distance, as before.
+        for (const auto index : node->indices_) {
+            const auto squared_distance =
+                common::math::heuristics::squared_auto_distance(query, indexer.features(static_cast<std::size_t>(index)));
 
             if (static_cast<double>(squared_distance) < squared_radius &&
-                visitor(static_cast<std::size_t>(*index_it))) {
+                visitor(static_cast<std::size_t>(index))) {
                 return true;
             }
         }
@@ -338,26 +334,24 @@ bool DBSCAN<Indexer>::visit_within_radius(const Indexer&       indexer,
     // the child on the query's side of the cut first, so the visitors that stop early finish sooner
     const auto axis       = static_cast<std::size_t>(node->cut_axis_feature_index_);
     const auto split      = node->cut_value_;
-    const bool go_left    = query_first[axis] < split;
+    const bool go_left    = query[axis] < split;
     const auto near_child = go_left ? node->left_ : node->right_;
     const auto far_child  = go_left ? node->right_ : node->left_;
 
-    return visit_within_radius(indexer, near_child, query_first, query_last, squared_radius, visitor) ||
-           visit_within_radius(indexer, far_child, query_first, query_last, squared_radius, visitor);
+    return visit_within_radius(indexer, near_child, query, squared_radius, visitor) ||
+           visit_within_radius(indexer, far_child, query, squared_radius, visitor);
 }
 
 template <typename Indexer>
 auto DBSCAN<Indexer>::predict_tree_phases(const search::Searcher<Indexer>& searcher) const -> std::vector<LabelType> {
-    const std::size_t n_samples      = searcher.n_samples();
+    const std::size_t n_samples = searcher.n_samples();
     // the same expression the radius buffer builds, so both paths compare against the same value
     const double squared_radius =
         static_cast<double>(options_.radius_) * static_cast<double>(options_.radius_);
     const std::size_t core_threshold = options_.min_samples_ + 1;
 
-    const auto&       indexer = searcher.indexer();
-    const auto        root    = indexer.root();
-    const auto        n_features = indexer.n_features();
-    const auto        samples_first = indexer.begin();
+    const auto& indexer = searcher.indexer();
+    const auto  root    = indexer.root();
 
     // The samples are visited in tree order, leaf after leaf: consecutive queries are spatially close and
     // walk the same nodes, which stay in cache. No phase depends on the visiting order. Internal nodes own
@@ -367,10 +361,6 @@ auto DBSCAN<Indexer>::predict_tree_phases(const search::Searcher<Indexer>& searc
     const auto sample_at  = [&tree_order](std::size_t order_index) {
         return tree_order.empty() ? order_index : static_cast<std::size_t>(tree_order[order_index]);
     };
-    const auto query_first = [&](std::size_t sample_index) {
-        return samples_first + static_cast<std::ptrdiff_t>(sample_index * n_features);
-    };
-    const auto query_last = [&](std::size_t sample_index) { return query_first(sample_index) + n_features; };
 
     // --- phase 1: core samples ---------------------------------------------------------------------
     // Every sample counts its own neighbourhood and writes only its own flag. The walk stops as soon as
@@ -383,8 +373,7 @@ auto DBSCAN<Indexer>::predict_tree_phases(const search::Searcher<Indexer>& searc
 
         visit_within_radius(indexer,
                             root,
-                            query_first(sample_index),
-                            query_last(sample_index),
+                            indexer.features(sample_index),
                             squared_radius,
                             [&n_neighbours, core_threshold](std::size_t) {
                                 return ++n_neighbours >= core_threshold;
@@ -407,8 +396,7 @@ auto DBSCAN<Indexer>::predict_tree_phases(const search::Searcher<Indexer>& searc
         }
         visit_within_radius(indexer,
                             root,
-                            query_first(sample_index),
-                            query_last(sample_index),
+                            indexer.features(sample_index),
                             squared_radius,
                             [&](std::size_t neighbour_index) {
                                 if (neighbour_index < sample_index && core[neighbour_index]) {
@@ -451,8 +439,7 @@ auto DBSCAN<Indexer>::predict_tree_phases(const search::Searcher<Indexer>& searc
 
         visit_within_radius(indexer,
                             root,
-                            query_first(sample_index),
-                            query_last(sample_index),
+                            indexer.features(sample_index),
                             squared_radius,
                             [&](std::size_t neighbour_index) {
                                 if (!core[neighbour_index]) {
@@ -490,9 +477,7 @@ void DBSCAN<Indexer>::predict_inner(NeighborsIndices&                neighbors_i
         // every sample in the frontier is queued but not queried yet, except the entry point, which
         // was queried to open this cluster
         if (neighbor_index != entry_point_index) {
-            auto ball_view = datastruct::bounds::BallView(searcher.features_range_first(neighbor_index),
-                                                          searcher.features_range_last(neighbor_index),
-                                                          options_.radius_);
+            auto ball_view = datastruct::bounds::Ball(searcher.features(neighbor_index), options_.radius_);
 
             auto inner_neighbors_buffer = searcher(search::buffer::Unsorted(std::move(ball_view)));
 

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ffcl/common/Constraints.hpp"
+#include "ffcl/common/Views.hpp"
 #include "ffcl/datastruct/graph/spanning_tree/BoruvkasAlgorithm.hpp"
 #include "ffcl/datastruct/tree/condensed_cluster_tree/CondensedClusterTree.hpp"
 #include "ffcl/datastruct/tree/single_linkage_cluster_tree/SingleLinkageClusterTree.hpp"
@@ -22,8 +24,12 @@ class HDBSCAN {
     using IndexType = typename Indexer::IndexType;
     using ValueType = typename Indexer::DataType;
 
-    static_assert(std::is_trivial_v<IndexType>, "IndexType must be trivial.");
-    static_assert(std::is_trivial_v<ValueType>, "ValueType must be trivial.");
+    static_assert(size_index<IndexType>, "HDBSCAN: the indexer's index type must be std::size_t.");
+    static_assert(floating_feature_value<ValueType>,
+                  "HDBSCAN: the samples must be floating point (mutual reachability distances, an infinity marker).");
+    static_assert(floating_samples_view<typename Indexer::SamplesViewType>,
+                  "HDBSCAN: the indexer's samples must be a samples view (rank-2 row-major std::mdspan) of a floating "
+                  "point type.");
 
     struct Options {
         Options() = default;
