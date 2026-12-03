@@ -1,6 +1,7 @@
 #pragma once
 
-#include "ffcl/common/Utils.hpp"
+#include "ffcl/common/Constraints.hpp"
+#include "ffcl/common/math/Arithmetic.hpp"
 #include "ffcl/datastruct/tree/LeafVisitor.hpp"
 #include "ffcl/datastruct/tree/condensed_cluster_tree/CondensedClusterNode.hpp"
 #include "ffcl/datastruct/tree/kdtree/KDTree.hpp"
@@ -21,8 +22,9 @@ class CondensedClusterTree {
     using IndexType = Index;
     using ValueType = Value;
 
-    static_assert(std::is_fundamental<IndexType>::value, "IndexType must be a fundamental type.");
-    static_assert(std::is_fundamental<ValueType>::value, "ValueType must be a fundamental type.");
+    static_assert(sample_index<IndexType>, "CondensedClusterTree: IndexType must be an unsigned integral type.");
+    static_assert(floating_feature_value<ValueType>,
+                  "CondensedClusterTree: ValueType must be floating point (levels start at infinity, lambda = 1 / level).");
 
     using CondensedClusterNodeType = CondensedClusterNode<IndexType, ValueType>;
     using CondensedClusterNodePtr  = typename CondensedClusterNodeType::NodePtr;

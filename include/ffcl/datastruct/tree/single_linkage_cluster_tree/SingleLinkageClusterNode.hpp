@@ -1,6 +1,6 @@
 #pragma once
 
-#include "ffcl/common/Utils.hpp"
+#include "ffcl/common/Constraints.hpp"
 
 #include <cstdio>
 #include <memory>
@@ -15,8 +15,9 @@ struct SingleLinkageClusterNode {
     using IndexType = Index;
     using ValueType = Value;
 
-    static_assert(std::is_fundamental<IndexType>::value, "IndexType must be a fundamental type.");
-    static_assert(std::is_fundamental<ValueType>::value, "ValueType must be a fundamental type.");
+    static_assert(sample_index<IndexType>, "SingleLinkageClusterNode: IndexType must be an unsigned integral type.");
+    static_assert(floating_feature_value<ValueType>,
+                  "SingleLinkageClusterNode: ValueType must be floating point (levels start at infinity, lambda = 1 / level).");
 
     using NodeType = SingleLinkageClusterNode<IndexType, ValueType>;
     // The nodes are owned by their SingleLinkageClusterTree, in one contiguous array, and link to each other
