@@ -21,6 +21,7 @@
 #include <concepts>
 #include <cstddef>
 #include <iterator>
+#include <ranges>
 #include <type_traits>
 
 namespace ffcl {
@@ -54,17 +55,9 @@ concept size_index = std::same_as<std::remove_cv_t<T>, std::size_t>;
 template <typename T>
 concept cluster_label = std::integral<std::remove_cv_t<T>> && !std::same_as<std::remove_cv_t<T>, bool>;
 
-// A value a squared distance or a sum of them can be formed in: arithmetic, not `bool`.
-template <typename T>
-concept distance_value = feature_value<T>;
-
 // ---------------------------------------------------------------------------------------------------------------
 // Iterators over the caller's buffers
 // ---------------------------------------------------------------------------------------------------------------
-
-// The value type an iterator or a range yields, without the reference and the cv qualifiers.
-template <typename T>
-using value_type_t = std::remove_cv_t<std::remove_reference_t<std::iter_reference_t<T>>>;
 
 // Samples are a flat row-major buffer reached through a random access iterator. Every distance kernel
 // indexes `first[sample * n_features + feature]`, so random access is the requirement, not just iteration.
