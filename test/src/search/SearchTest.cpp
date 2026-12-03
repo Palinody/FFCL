@@ -188,4 +188,42 @@ TEST(SearchTest, IntegerFeaturesAreRankedByTheSquaredManhattanDistance) {
     EXPECT_EQ(distances[2], 4);
 }
 
+// An unbounded (radius) buffer takes its capacity sentinel from `common::infinity<IndexType>()`. For
+// the integral index type that used to be 0, so the buffer accepted exactly one sample and every
+// radius query returned the query itself.
+TEST(SearchTest, IntegerFeaturesRadiusSearchKeepsEverySampleInsideTheBall) {
+    using IntegerType     = std::int32_t;
+    using IntegerIterator = std::vector<IntegerType>::iterator;
+
+    // a 4x4 unit grid, two features
+    auto data = std::vector<IntegerType>{};
+    for (IntegerType y = 0; y < 4; ++y) {
+        for (IntegerType x = 0; x < 4; ++x) {
+            data.push_back(x);
+            data.push_back(y);
+        }
+    }
+    const auto n_features = std::size_t{2};
+    auto       indices    = Fixture::make_indices(data.size() / n_features);
+
+    auto tree = Fixture::make_kdtree(data, indices, n_features);
+
+    auto searcher = ffcl::search::Searcher<decltype(tree)>(std::move(tree));
+
+    // the radius is an integer like the features, so it is the Manhattan radius: (0,0), (1,0) and (0,1)
+    constexpr auto kRadius = IntegerType{2};
+
+    auto ball_view = ffcl::datastruct::bounds::BallView(searcher.features_range_first(0),
+                                                        searcher.features_range_last(0),
+                                                        kRadius);
+
+    using BallViewType = ffcl::datastruct::bounds::BallView<IntegerIterator>;
+
+    auto buffer = searcher(ffcl::search::buffer::Unsorted<IntegerIterator, BallViewType>(std::move(ball_view)));
+
+    EXPECT_EQ(buffer.size(), 3u);
+    EXPECT_EQ(buffer.closest_index(), 0u);
+    EXPECT_EQ(buffer.closest_distance(), 0);
+}
+
 }  // namespace

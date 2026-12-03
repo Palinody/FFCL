@@ -32,7 +32,6 @@
 
 #include <filesystem>
 #include <fstream>
-#include <limits>
 #include <vector>
 
 namespace ffcl::datastruct {
@@ -69,10 +68,8 @@ class KDTree {
 
     struct Options {
         Options()
-          : bucket_size_{40}  // `infinity` is 0 for integer types, which used to make a default-constructed tree a
-                              // single leaf and every query a brute-force scan. Keep `infinity` itself as the sentinel
-                              // other code expects and use the largest depth here instead.
-          , max_depth_{std::numeric_limits<std::size_t>::max()}
+          : bucket_size_{40}
+          , max_depth_{common::infinity<std::size_t>()}
           , axis_selection_policy_ptr_{std::make_shared<
                 kdtree::policy::HighestVarianceBuild<IndicesIteratorType, SamplesIteratorType, BoundType>>()}
           , splitting_rule_policy_ptr_{

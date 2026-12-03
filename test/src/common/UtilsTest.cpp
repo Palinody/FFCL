@@ -15,11 +15,13 @@ TEST(FunctionTest, IgnoreParametersTest) {
 }
 
 TEST(FunctionTest, InfinityTest) {
-    // Test for integer type
-    ASSERT_EQ(ffcl::common::infinity<int>(), std::numeric_limits<int>::infinity());
+    // For an integral type the largest value is the marker: `numeric_limits<T>::infinity()` is 0 there.
+    ASSERT_EQ(ffcl::common::infinity<int>(), std::numeric_limits<int>::max());
+    ASSERT_EQ(ffcl::common::infinity<std::size_t>(), std::numeric_limits<std::size_t>::max());
 
     // Test for floating point type
     ASSERT_EQ(ffcl::common::infinity<double>(), std::numeric_limits<double>::infinity());
+    ASSERT_EQ(ffcl::common::infinity<float>(), std::numeric_limits<float>::infinity());
 }
 
 TEST(FunctionTest, AbsTest) {
