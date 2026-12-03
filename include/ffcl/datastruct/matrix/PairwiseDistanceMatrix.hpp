@@ -1,16 +1,15 @@
 #pragma once
 
-#include "ffcl/common/Utils.hpp"
+#include "ffcl/common/Constraints.hpp"
+#include "ffcl/common/Views.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 
 #include <algorithm>
-#include <cstddef>  // std::size_t
-#include <memory>
-#include <stdexcept>
-#include <vector>
-
-#include <iomanip>  // std::setw, std::fixed
+#include <cstddef>
+#include <iomanip>
 #include <iostream>
+#include "ffcl/common/Mdspan.hpp"
+#include <vector>
 
 #if defined(_OPENMP) && THREADS_ENABLED == true
 #include <omp.h>
@@ -18,117 +17,88 @@
 
 namespace ffcl::datastruct {
 
-// A full, symmetric n x n distance matrix.
-//
-// It is square rather than triangular because the k-medoids swap loop reads one candidate's distances to
-// every sample. In a triangular matrix that is a row for the samples before the candidate and a column
-// for the ones after it, and a column read touches a new page almost every entry. Square, the whole row is
-// contiguous. Memory is the same as the two triangles the callers used to keep: one square matrix instead
-// of one copy of each half.
-//
-// The entries are filled block by block, so the transposed write stays inside a cache-resident tile.
-template <typename SamplesIterator>
+// The distance between every pair of samples of a samples view, computed once and stored as a square row-major
+// matrix. `Samples` is the view type it was built from: the k-medoids algorithms are templated on it, so a
+// matrix and the samples it describes always agree on the feature type.
+template <samples_view Samples>
 class PairwiseDistanceMatrix {
   public:
-    static_assert(common::is_iterator<SamplesIterator>::value, "SamplesIterator is not an iterator");
+    using SamplesViewType = Samples;
+    using ValueType       = feature_type_t<Samples>;
+    using MatrixViewType  = std::mdspan<const ValueType, std::dextents<std::size_t, 2>>;
 
-    using ValueType = typename std::iterator_traits<SamplesIterator>::value_type;
+    explicit PairwiseDistanceMatrix(const Samples& samples);
 
-    static_assert(std::is_trivial_v<ValueType>, "ValueType must be trivial.");
-
-    using DatasetDescriptorType = std::tuple<SamplesIterator, SamplesIterator, std::size_t>;
-
-    // Side of the square tile the matrix is filled in.
-    static constexpr std::size_t kBlockSize = 64;
-
-    PairwiseDistanceMatrix(const SamplesIterator& samples_range_first,
-                           const SamplesIterator& samples_range_last,
-                           std::size_t            n_features);
-
-    PairwiseDistanceMatrix(const DatasetDescriptorType& dataset_descriptor);
-
-    auto operator()(std::size_t row_index, std::size_t column_index) const;
-
-    // First entry of a row. The row is contiguous, so a caller that walks one candidate against every
-    // sample reads a straight line of memory.
-    auto row(std::size_t row_index) const -> const ValueType*;
+    auto operator()(std::size_t row_index, std::size_t column_index) const -> ValueType {
+        return data_[row_index * n_samples_ + column_index];
+    }
 
     std::size_t n_rows() const {
         return n_samples_;
     }
 
     std::size_t n_columns() const {
-        return this->n_rows();
+        return n_samples_;
+    }
+
+    // One sample's distances to every sample, contiguous.
+    const ValueType* row_data(std::size_t row_index) const {
+        return data_.data() + row_index * n_samples_;
+    }
+
+    // The whole matrix as a read-only `std::mdspan`.
+    auto view() const -> MatrixViewType {
+        return MatrixViewType(data_.data(), n_samples_, n_samples_);
     }
 
   private:
-    auto compute_pairwise_distances(const SamplesIterator& samples_range_first,
-                                    const SamplesIterator& samples_range_last,
-                                    std::size_t            n_features);
+    static auto compute_pairwise_distances(const Samples& samples) -> std::vector<ValueType>;
 
-    auto compute_pairwise_distances(const DatasetDescriptorType& dataset_descriptor);
-
-    std::size_t n_samples_;
-
+    std::size_t            n_samples_;
     std::vector<ValueType> data_;
 };
 
-template <typename SamplesIterator>
-PairwiseDistanceMatrix<SamplesIterator>::PairwiseDistanceMatrix(const SamplesIterator& samples_range_first,
-                                                                const SamplesIterator& samples_range_last,
-                                                                std::size_t            n_features)
-  : n_samples_{common::get_n_samples(samples_range_first, samples_range_last, n_features)}
-  , data_{compute_pairwise_distances(samples_range_first, samples_range_last, n_features)} {}
+template <samples_view Samples>
+PairwiseDistanceMatrix(const Samples&) -> PairwiseDistanceMatrix<Samples>;
 
-template <typename SamplesIterator>
-PairwiseDistanceMatrix<SamplesIterator>::PairwiseDistanceMatrix(const DatasetDescriptorType& dataset_descriptor)
-  : n_samples_{common::get_n_samples(std::get<0>(dataset_descriptor),
-                                     std::get<1>(dataset_descriptor),
-                                     std::get<2>(dataset_descriptor))}
-  , data_{compute_pairwise_distances(dataset_descriptor)} {}
+template <samples_view Samples>
+PairwiseDistanceMatrix<Samples>::PairwiseDistanceMatrix(const Samples& samples)
+  : n_samples_{ffcl::n_samples(samples)}
+  , data_{compute_pairwise_distances(samples)} {}
 
-template <typename SamplesIterator>
-auto PairwiseDistanceMatrix<SamplesIterator>::operator()(std::size_t row_index, std::size_t column_index) const {
-    return data_[row_index * n_samples_ + column_index];
-}
+template <samples_view Samples>
+auto PairwiseDistanceMatrix<Samples>::compute_pairwise_distances(const Samples& samples) -> std::vector<ValueType> {
+    const std::size_t n_samples = ffcl::n_samples(samples);
 
-template <typename SamplesIterator>
-auto PairwiseDistanceMatrix<SamplesIterator>::row(std::size_t row_index) const -> const ValueType* {
-    return data_.data() + row_index * n_samples_;
-}
+    // The full square matrix, row major: the k-medoids swap loops read one candidate's distances to every
+    // sample, and with a lower triangle only half of that row was contiguous; the other half was a column read
+    // with a stride of the row index, so a new page every read past a thousand samples.
+    //
+    // Each distance is still computed once, as the lower-triangle entry (row > column) with the same
+    // expression, and written to both halves. The matrix is filled tile by tile so that the mirrored writes,
+    // which go down a column, stay within a few cache lines.
+    auto distance_matrix = std::vector<ValueType>(n_samples * n_samples);
 
-template <typename SamplesIterator>
-auto PairwiseDistanceMatrix<SamplesIterator>::compute_pairwise_distances(const SamplesIterator& samples_range_first,
-                                                                         const SamplesIterator& samples_range_last,
-                                                                         std::size_t            n_features) {
-    const std::size_t n_samples = common::get_n_samples(samples_range_first, samples_range_last, n_features);
+    constexpr std::size_t kTileSize = 64;
 
-    // The diagonal stays zero, which is what the value initialisation writes.
-    auto distance_matrix = std::vector<ValueType>(n_samples * n_samples, ValueType{});
+    const std::size_t n_tiles = (n_samples + kTileSize - 1) / kTileSize;
 
-    const std::size_t n_blocks = (n_samples + kBlockSize - 1) / kBlockSize;
-
-    // Every entry is computed once and written to both halves. A block writes the tiles below and on the
-    // diagonal only, so no two threads ever write the same entry.
+    // Every tile row writes its own rows and the matching columns of the upper triangle, which no other tile
+    // row writes, so the tile rows are independent.
 #if defined(_OPENMP) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(dynamic, 1)
 #endif
-    for (std::size_t row_block = 0; row_block < n_blocks; ++row_block) {
-        const std::size_t row_begin = row_block * kBlockSize;
-        const std::size_t row_end   = std::min(n_samples, row_begin + kBlockSize);
+    for (std::size_t row_tile = 0; row_tile < n_tiles; ++row_tile) {
+        const std::size_t row_first = row_tile * kTileSize;
+        const std::size_t row_last  = std::min(row_first + kTileSize, n_samples);
 
-        for (std::size_t column_block = 0; column_block <= row_block; ++column_block) {
-            const std::size_t column_begin = column_block * kBlockSize;
-            const std::size_t column_end   = std::min(n_samples, column_begin + kBlockSize);
+        for (std::size_t column_first = 0; column_first < row_last; column_first += kTileSize) {
+            for (std::size_t row_index = std::max<std::size_t>(row_first, 1); row_index < row_last; ++row_index) {
+                const std::size_t column_last = std::min(column_first + kTileSize, row_index);
 
-            for (std::size_t row_index = row_begin; row_index < row_end; ++row_index) {
-                for (std::size_t column_index = column_begin; column_index < column_end && column_index < row_index;
-                     ++column_index) {
-                    const auto distance = common::math::heuristics::auto_distance(
-                        samples_range_first + row_index * n_features,
-                        samples_range_first + row_index * n_features + n_features,
-                        samples_range_first + column_index * n_features,
-                        samples_range_first + column_index * n_features + n_features);
+                for (std::size_t column_index = column_first; column_index < column_last; ++column_index) {
+                    const auto distance =
+                        common::math::heuristics::auto_distance(row(samples, row_index), row(samples, column_index));
 
                     distance_matrix[row_index * n_samples + column_index] = distance;
                     distance_matrix[column_index * n_samples + row_index] = distance;
@@ -139,14 +109,6 @@ auto PairwiseDistanceMatrix<SamplesIterator>::compute_pairwise_distances(const S
     return distance_matrix;
 }
 
-template <typename SamplesIterator>
-auto PairwiseDistanceMatrix<SamplesIterator>::compute_pairwise_distances(
-    const DatasetDescriptorType& dataset_descriptor) {
-    return compute_pairwise_distances(std::get<0>(dataset_descriptor),
-                                      std::get<1>(dataset_descriptor),
-                                      std::get<2>(dataset_descriptor));
-}
-
 template <typename Matrix>
 void print_matrix(const Matrix& matrix) {
     static constexpr std::size_t integral_cout_width = 3;
@@ -154,7 +116,6 @@ void print_matrix(const Matrix& matrix) {
 
     for (std::size_t row_index = 0; row_index < matrix.n_rows(); ++row_index) {
         for (std::size_t column_index = 0; column_index < matrix.n_columns(); ++column_index) {
-            // Set the output format
             std::cout << std::setw(integral_cout_width + decimal_cout_width + 1) << std::fixed
                       << std::setprecision(decimal_cout_width) << matrix(row_index, column_index) << " ";
         }

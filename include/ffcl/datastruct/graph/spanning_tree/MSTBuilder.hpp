@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ffcl/common/Constraints.hpp"
 #include "ffcl/datastruct/UnionFind.hpp"
 #include "ffcl/datastruct/graph/spanning_tree/MinimumSpanningTree.hpp"
 
@@ -15,6 +16,9 @@ class MSTBuilder {
   public:
     using RepresentativeType = Representative;
     using DistanceType       = Distance;
+
+    static_assert(sample_index<RepresentativeType>, "MSTBuilder: the representatives must be unsigned integral.");
+    static_assert(floating_feature_value<DistanceType>, "MSTBuilder: the edge weights must be floating point.");
 
     using UnionFindType = datastruct::UnionFind<RepresentativeType>;
 

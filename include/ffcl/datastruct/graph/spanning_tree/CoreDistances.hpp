@@ -1,10 +1,11 @@
 #pragma once
 
+#include "ffcl/common/Constraints.hpp"
 #include "ffcl/search/Search.hpp"
 #include "ffcl/search/buffer/Unsorted.hpp"
 
 #include <algorithm>
-#include <memory>
+#include <cstddef>
 #include <vector>
 
 #if defined(_OPENMP) && THREADS_ENABLED == true
@@ -13,55 +14,10 @@
 
 namespace ffcl::datastruct::mst {
 
+// The core distance of every sample, indexed by sample. A plain `std::vector`: the former `CoreDistancesArray`
+// (a `std::unique_ptr<Value[]>` with a size) only re-implemented it.
 template <typename Value>
-class CoreDistancesArray {
-  public:
-    CoreDistancesArray(std::size_t size) noexcept;
-
-    Value& operator[](std::size_t index);
-
-    const Value& operator[](std::size_t index) const;
-
-    auto data() -> Value*;
-
-    auto data() const -> const Value*;
-
-    auto size() const -> std::size_t;
-
-  private:
-    std::unique_ptr<Value[]> data_;
-    std::size_t              size_;
-};
-
-template <typename Value>
-CoreDistancesArray<Value>::CoreDistancesArray(std::size_t size) noexcept
-  : data_{std::make_unique<Value[]>(size)}
-  , size_{size} {}
-
-template <typename Value>
-Value& CoreDistancesArray<Value>::operator[](std::size_t index) {
-    return data_[index];
-}
-
-template <typename Value>
-const Value& CoreDistancesArray<Value>::operator[](std::size_t index) const {
-    return data_[index];
-}
-
-template <typename Value>
-auto CoreDistancesArray<Value>::data() -> Value* {
-    return data_.get();
-}
-
-template <typename Value>
-auto CoreDistancesArray<Value>::data() const -> const Value* {
-    return data_.get();
-}
-
-template <typename Value>
-auto CoreDistancesArray<Value>::size() const -> std::size_t {
-    return size_;
-}
+using CoreDistances = std::vector<Value>;
 
 // Core distance of every sample: the distance to its k-th nearest neighbour. The sample itself is one of the
 // k candidates, so `k_nearest_neighbors = k` yields the distance to the (k-1)-th other sample.
@@ -69,12 +25,21 @@ auto CoreDistancesArray<Value>::size() const -> std::size_t {
 // The kNN queries are independent and are parallelised when the library is compiled with
 // `-DTHREADS_ENABLED=true` (same convention as `datastruct::PairwiseDistanceMatrix`).
 template <typename Indexer>
-auto make_static_core_distances(const search::Searcher<Indexer>&   searcher,
-                                const typename Indexer::IndexType& k_nearest_neighbors)
-    -> CoreDistancesArray<typename Indexer::DataType> {
+auto make_static_core_distances(const search::Searcher<Indexer>&     searcher,
+                                const typename Indexer::IndexType&   k_nearest_neighbors,
+                                std::vector<typename Indexer::IndexType>* neighbours = nullptr)
+    -> CoreDistances<typename Indexer::DataType> {
     using DataType = typename Indexer::DataType;
 
-    auto core_distances = CoreDistancesArray<DataType>(searcher.n_samples());
+    static_assert(floating_feature_value<DataType>, "core distances: the samples must be floating point.");
+
+    auto core_distances = CoreDistances<DataType>(searcher.n_samples());
+
+    // `neighbours`, when given, receives the k neighbours of every sample, k slots per sample (a slot the
+    // query left empty holds the sample itself).
+    if (neighbours) {
+        neighbours->assign(searcher.n_samples() * k_nearest_neighbors, 0);
+    }
 
     // Query the samples in tree order rather than in index order. The datasets are shuffled, so in index
     // order consecutive queries jump across the tree; the leaves are contiguous in the index array, so in
@@ -90,21 +55,32 @@ auto make_static_core_distances(const search::Searcher<Indexer>&   searcher,
     for (std::size_t query_index = 0; query_index < n_queries; ++query_index) {
         const auto sample_index = static_cast<std::size_t>(index_range[query_index]);
 
-        auto nn_buffer_query = search::buffer::Unsorted(searcher.features_range_first(sample_index),
-                                                        searcher.features_range_last(sample_index),
-                                                        k_nearest_neighbors);
+        auto nn_buffer_query =
+            search::buffer::Unsorted(searcher.features(sample_index), static_cast<std::size_t>(k_nearest_neighbors));
 
-        core_distances[sample_index] = searcher(std::move(nn_buffer_query)).furthest_distance();
+        const auto nn_buffer = searcher(std::move(nn_buffer_query));
+
+        core_distances[sample_index] = nn_buffer.furthest_distance();
+
+        if (neighbours) {
+            const auto& indices = nn_buffer.indices_const_ref();
+
+            for (std::size_t slot = 0; slot < k_nearest_neighbors; ++slot) {
+                (*neighbours)[sample_index * k_nearest_neighbors + slot] =
+                    slot < indices.size() ? indices[slot] : static_cast<typename Indexer::IndexType>(sample_index);
+            }
+        }
     }
     return core_distances;
 }
 
 // Same as above but returns the squared core distances, which is what the squared-distance Boruvka pass needs.
 template <typename Indexer>
-auto make_squared_core_distances(const search::Searcher<Indexer>&   searcher,
-                                 const typename Indexer::IndexType& k_nearest_neighbors)
-    -> CoreDistancesArray<typename Indexer::DataType> {
-    auto core_distances = make_static_core_distances(searcher, k_nearest_neighbors);
+auto make_squared_core_distances(const search::Searcher<Indexer>&     searcher,
+                                 const typename Indexer::IndexType&   k_nearest_neighbors,
+                                 std::vector<typename Indexer::IndexType>* neighbours = nullptr)
+    -> CoreDistances<typename Indexer::DataType> {
+    auto core_distances = make_static_core_distances(searcher, k_nearest_neighbors, neighbours);
 
     for (std::size_t sample_index = 0; sample_index < core_distances.size(); ++sample_index) {
         core_distances[sample_index] *= core_distances[sample_index];
@@ -121,11 +97,11 @@ struct SquaredCoreDistanceNeighborhood {
     using IndexType = typename Indexer::IndexType;
 
     SquaredCoreDistanceNeighborhood(std::size_t n_samples, std::size_t neighbors_per_sample)
-      : squared_core_distances{n_samples}
+      : squared_core_distances(n_samples)
       , neighbors(n_samples * neighbors_per_sample)
       , n_neighbors{neighbors_per_sample} {}
 
-    CoreDistancesArray<DataType> squared_core_distances;
+    CoreDistances<DataType> squared_core_distances;
     // The `n_neighbors` nearest samples of every sample, the sample itself included.
     std::vector<IndexType> neighbors;
     std::size_t            n_neighbors;
@@ -154,9 +130,7 @@ auto make_squared_core_distance_neighborhood(const search::Searcher<Indexer>&   
     for (std::size_t query_position = 0; query_position < n_queries; ++query_position) {
         const auto sample_index = static_cast<std::size_t>(index_range[query_position]);
 
-        auto buffer = search::buffer::Unsorted(searcher.features_range_first(sample_index),
-                                               searcher.features_range_last(sample_index),
-                                               n_neighbors);
+        auto buffer = search::buffer::Unsorted(searcher.features(sample_index), n_neighbors);
         auto result = searcher(std::move(buffer));
 
         // the buffer ranks by squared distance, so the furthest of the kept neighbours is the k-th one.
