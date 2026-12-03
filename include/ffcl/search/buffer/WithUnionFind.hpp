@@ -1,61 +1,53 @@
 #pragma once
 
+#include "ffcl/common/math/heuristics/Distances.hpp"
+#include "ffcl/datastruct/UnionFind.hpp"
+#include "ffcl/datastruct/bounds/Ball.hpp"
 #include "ffcl/search/buffer/StaticBuffer.hpp"
 
-#include "ffcl/common/Utils.hpp"
-
-#include "ffcl/datastruct/UnionFind.hpp"
-
-#include <algorithm>
-#include <optional>
-#include <vector>
+#include <cstddef>
+#include <span>
 
 namespace ffcl::search::buffer {
 
-template <typename DistancesIterator, typename Bound = datastruct::bounds::UnboundedBallView<DistancesIterator>>
-class WithUnionFind : public StaticBuffer<WithUnionFind<DistancesIterator, Bound>> {
+// The nearest samples of a query that belong to another component than the query's: the single-tree Boruvka
+// step. Candidates are ranked by their Euclidean distance, or by their mutual reachability distance when core
+// distances are set.
+template <datastruct::bounds::query_bound Bound>
+class WithUnionFind : public StaticBuffer<WithUnionFind<Bound>> {
   public:
+    using BaseType  = StaticBuffer<WithUnionFind<Bound>>;
     using BoundType = Bound;
+    using IndexType = typename BaseType::IndexType;
 
-    using IndexType    = std::size_t;
-    using DistanceType = typename std::iterator_traits<DistancesIterator>::value_type;
+    using DistanceType = typename BaseType::DistanceType;
 
-    using IndicesType   = datastruct::SmallVector<IndexType, kInlineBufferCapacity>;
-    using DistancesType = datastruct::SmallVector<DistanceType, kInlineBufferCapacity>;
+    using UnionFindType = datastruct::UnionFind<IndexType>;
 
-    using IndicesIteratorType   = typename IndicesType::iterator;
-    using DistancesIteratorType = DistancesIterator;
-
-    using UnionFindConstReference = const datastruct::UnionFind<IndexType>&;
-
-    WithUnionFind(BoundType&&             bound,
-                  UnionFindConstReference union_find_const_ref,
-                  const IndexType&        query_representative,
-                  const IndexType&        max_capacity = common::infinity<IndexType>())
-      : StaticBuffer<WithUnionFind<DistancesIterator, BoundType>>(std::forward<BoundType>(bound), max_capacity)
-      , union_find_const_ref_{union_find_const_ref}
+    WithUnionFind(BoundType            bound,
+                  const UnionFindType& union_find,
+                  const IndexType&     query_representative,
+                  IndexType            max_capacity = kUnlimitedCapacity)
+      : BaseType(bound, max_capacity)
+      , union_find_ptr_{&union_find}
       , query_representative_{query_representative} {}
 
-    WithUnionFind(const DistancesIterator& centroid_features_query_first,
-                  const DistancesIterator& centroid_features_query_last,
-                  UnionFindConstReference  union_find_const_ref,
-                  const IndexType&         query_representative,
-                  const IndexType&         max_capacity = common::infinity<IndexType>())
-      : WithUnionFind(BoundType(centroid_features_query_first, centroid_features_query_last),
-                      union_find_const_ref,
-                      query_representative,
-                      max_capacity) {}
+    // a query without a bound
+    WithUnionFind(typename BoundType::CentroidType query,
+                  const UnionFindType&             union_find,
+                  const IndexType&                 query_representative,
+                  IndexType                        max_capacity = kUnlimitedCapacity)
+        requires std::constructible_from<BoundType, typename BoundType::CentroidType>
+      : WithUnionFind(BoundType(query), union_find, query_representative, max_capacity) {}
 
-    // Optional mutual reachability support: when core distances are provided, the buffered distance is the
-    // mutual reachability distance `max(d(query, candidate), core(query), core(candidate))` instead of the raw
-    // distance. This is what HDBSCAN* needs; plain Boruvka leaves it unset and keeps the raw distance.
+    // Rank the candidates by their mutual reachability distance: the largest of their distance to the query and
+    // the two core distances.
     void set_core_distances(const DistanceType* core_distances, const IndexType& query_index) {
         core_distances_ptr_ = core_distances;
         query_index_        = query_index;
     }
 
-    // Optional precomputed representative per sample. The union-find does not change during a Boruvka step,
-    // so the path-compression walk of `find()` does not have to be repeated for every candidate.
+    // The component of every sample, looked up once per Boruvka step instead of once per candidate.
     void set_representatives(const IndexType* representatives) {
         representatives_ptr_ = representatives;
     }
@@ -68,12 +60,9 @@ class WithUnionFind : public StaticBuffer<WithUnionFind<DistancesIterator, Bound
     }
 
     auto candidate_representative(const IndexType& index_candidate) const -> IndexType {
-        return representatives_ptr_ ? representatives_ptr_[static_cast<std::size_t>(index_candidate)]
-                                    : union_find_const_ref_.find(index_candidate);
+        return representatives_ptr_ ? representatives_ptr_[index_candidate] : union_find_ptr_->find(index_candidate);
     }
 
-    // Every candidate's mutual reachability distance is at least the query's own core distance, so a
-    // full buffer holding a candidate at that distance cannot be improved.
     auto distance_floor() const -> DistanceType {
         return core_distances_ptr_ ? core_distances_ptr_[query_index_] : DistanceType{};
     }
@@ -84,94 +73,50 @@ class WithUnionFind : public StaticBuffer<WithUnionFind<DistancesIterator, Bound
             return distance_candidate;
         }
         return common::math::heuristics::mutual_reachability_distance(
-            distance_candidate,
-            core_distances_ptr_[query_index_],
-            core_distances_ptr_[static_cast<std::size_t>(index_candidate)]);
+            distance_candidate, core_distances_ptr_[query_index_], core_distances_ptr_[index_candidate]);
     }
 
-    // `squared_distance_candidate` is what the bound reported: the squared distance to the query.
     void update_impl(const IndexType& index_candidate, const DistanceType& squared_distance_candidate) {
-        const auto candidate_representative = this->candidate_representative(index_candidate);
-
-        // consider an update only if the candidate is not in the same component as the representative of the component
-        const bool not_in_same_component = query_representative_ != candidate_representative;
-
-        if (!not_in_same_component) {
+        // a candidate of the query's own component cannot be an edge of the spanning tree
+        if (query_representative_ == candidate_representative(index_candidate)) {
             return;
         }
-        // This buffer ranks by the mutual reachability distance, which is Euclidean, so the candidate
-        // distance is needed before the admission test can run.
         const auto candidate_distance = common::math::heuristics::distance_from_squared(squared_distance_candidate);
 
-        if (!core_distances_ptr_) {
-            this->try_update_static_buffers(index_candidate, candidate_distance);
-            return;
-        }
-        this->try_update_static_buffers(index_candidate,
-                                        mutual_reachability_distance(index_candidate, candidate_distance));
+        this->try_update_static_buffers(index_candidate, mutual_reachability_distance(index_candidate, candidate_distance));
     }
 
-    template <typename OtherIndicesIterator, typename OtherSamplesIterator>
-    void partial_search_impl(const OtherIndicesIterator& indices_range_first,
-                             const OtherIndicesIterator& indices_range_last,
-                             const OtherSamplesIterator& samples_range_first,
-                             const OtherSamplesIterator& samples_range_last,
-                             std::size_t                 n_features) {
-        ffcl::common::ignore_parameters(samples_range_last);
-
-        this->scan_indices(indices_range_first, indices_range_last, samples_range_first, n_features);
-    }
-
-    template <typename OtherIndicesIterator, typename OtherSamplesIterator, typename OptionalType>
-    void partial_search_impl(const OtherIndicesIterator&  indices_range_first,
-                             const OtherIndicesIterator&  indices_range_last,
-                             const OtherSamplesIterator&  samples_range_first,
-                             const OtherSamplesIterator&  samples_range_last,
-                             std::size_t                  n_features,
-                             std::optional<OptionalType>& candidates_component_membership) {
-        ffcl::common::ignore_parameters(samples_range_last);
-
-        this->scan_indices(indices_range_first,
-                           indices_range_last,
-                           samples_range_first,
-                           n_features,
-                           candidates_component_membership);
+    template <indices_span Indices, samples_view Samples>
+    void partial_search_impl(const Indices& indices, const Samples& samples) {
+        this->scan_indices(indices, samples);
     }
 
   private:
-    UnionFindConstReference union_find_const_ref_;
-    IndexType               query_representative_;
-    // Optional core distances (indexed by sample) used to compute mutual reachability distances.
+    const UnionFindType* union_find_ptr_;
+    IndexType            query_representative_;
+
     const DistanceType* core_distances_ptr_ = nullptr;
     IndexType           query_index_        = 0;
-    // Optional precomputed union-find representatives (see `set_representatives`).
+
     const IndexType* representatives_ptr_ = nullptr;
 };
 
-// Declare and define a static_base_traits specialization for WithUnionFind:
-template <typename DistancesIterator, typename Bound>
-struct static_base_traits<WithUnionFind<DistancesIterator, Bound>>
-  : static_base_traits_defaults<WithUnionFind<DistancesIterator, Bound>,
-                                Bound,
-                                DistancesIterator,
-                                /*RanksBySquaredDistance=*/false,
-                                /*HoistsFeatureDispatch=*/false> {};
+template <typename Bound>
+struct static_base_traits<WithUnionFind<Bound>>
+  : static_base_traits_defaults<Bound, /*RanksBySquaredDistance=*/false, /*HoistsFeatureDispatch=*/false> {};
 
-template <typename Bound, typename UnionFindConstReference, typename Index>
-WithUnionFind(Bound&&, UnionFindConstReference, const Index&) -> WithUnionFind<typename Bound::IteratorType, Bound>;
+template <typename T, std::size_t N, typename UnionFind, typename Index>
+WithUnionFind(std::span<T, N>, const UnionFind&, Index)
+    -> WithUnionFind<datastruct::bounds::UnboundedBall<std::remove_cv_t<T>, N>>;
 
-template <typename DistancesIterator, typename UnionFindConstReference, typename Index>
-WithUnionFind(const DistancesIterator&, const DistancesIterator&, UnionFindConstReference, const Index&)
-    -> WithUnionFind<DistancesIterator, datastruct::bounds::UnboundedBallView<DistancesIterator>>;
+template <typename T, std::size_t N, typename UnionFind, typename Index>
+WithUnionFind(std::span<T, N>, const UnionFind&, Index, Index)
+    -> WithUnionFind<datastruct::bounds::UnboundedBall<std::remove_cv_t<T>, N>>;
 
-// ---
+template <datastruct::bounds::query_bound Bound, typename UnionFind, typename Index>
+WithUnionFind(Bound, const UnionFind&, Index) -> WithUnionFind<Bound>;
 
-template <typename Bound, typename UnionFindConstReference, typename Index>
-WithUnionFind(Bound&&, UnionFindConstReference, const Index&, const Index&)
-    -> WithUnionFind<typename Bound::IteratorType, Bound>;
-
-template <typename DistancesIterator, typename UnionFindConstReference, typename Index>
-WithUnionFind(const DistancesIterator&, const DistancesIterator&, UnionFindConstReference, const Index&, const Index&)
-    -> WithUnionFind<DistancesIterator, datastruct::bounds::UnboundedBallView<DistancesIterator>>;
+template <datastruct::bounds::query_bound Bound, typename UnionFind, typename Index>
+WithUnionFind(Bound, const UnionFind&, Index, Index) -> WithUnionFind<Bound>;
 
 }  // namespace ffcl::search::buffer

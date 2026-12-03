@@ -1,58 +1,45 @@
 #pragma once
 
-#include "ffcl/common/Utils.hpp"
-
+#include "ffcl/common/Views.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
+#include "ffcl/datastruct/graph/spanning_tree/MinimumSpanningTree.hpp"
 
-#include "ffcl/datastruct/tree/kdtree/KDTree.hpp"
-
-#include "ffcl/search/Search.hpp"
-
-#include "ffcl/datastruct/graph/spanning_tree/MinimumSpanningTree.hpp"  // for Edge, make_edge
-
-#include <iterator>
+#include <cstddef>
 #include <tuple>
-#include <unordered_map>
+#include <type_traits>
 
 namespace ffcl::search::algorithms {
 
-template <typename IndicesIterator,
-          typename SamplesIterator,
-          typename OtherIndicesIterator,
-          typename OtherSamplesIterator>
-auto simple_dual_set_shortest_edge(
-    const IndicesIterator&                                                                   indices_range_first,
-    const IndicesIterator&                                                                   indices_range_last,
-    const SamplesIterator&                                                                   samples_range_first,
-    const SamplesIterator&                                                                   samples_range_last,
-    std::size_t                                                                              n_features,
-    const OtherIndicesIterator&                                                              other_indices_range_first,
-    const OtherIndicesIterator&                                                              other_indices_range_last,
-    const OtherSamplesIterator&                                                              other_samples_range_first,
-    const OtherSamplesIterator&                                                              other_samples_range_last,
-    std::size_t                                                                              other_n_features,
-    const datastruct::mst::Edge<typename std::iterator_traits<IndicesIterator>::value_type,
-                                typename std::iterator_traits<SamplesIterator>::value_type>& initial_shortest_edge =
-        datastruct::mst::make_edge(common::infinity<typename std::iterator_traits<IndicesIterator>::value_type>(),
-                                   common::infinity<typename std::iterator_traits<IndicesIterator>::value_type>(),
-                                   common::infinity<typename std::iterator_traits<SamplesIterator>::value_type>()))
-    -> datastruct::mst::Edge<typename std::iterator_traits<IndicesIterator>::value_type,
-                             typename std::iterator_traits<SamplesIterator>::value_type> {
-    common::ignore_parameters(samples_range_last, other_samples_range_last);
+// The shortest edge between a sample `indices` lists in `samples` and a sample `other_indices` lists in
+// `other_samples`, by brute force. Pairs at distance zero (a sample with itself, duplicates) are ignored, and the
+// search starts from `initial_shortest_edge` (an infinite edge by default).
+template <indices_span Indices,
+          floating_samples_view Samples,
+          indices_span OtherIndices,
+          floating_samples_view OtherSamples,
+          typename IndexType = std::remove_cv_t<typename Indices::element_type>,
+          typename DataType  = feature_type_t<Samples>>
+auto simple_dual_set_shortest_edge(const Indices&      indices,
+                                   const Samples&      samples,
+                                   const OtherIndices& other_indices,
+                                   const OtherSamples& other_samples,
+                                   const datastruct::mst::Edge<IndexType, DataType>& initial_shortest_edge =
+                                       datastruct::mst::make_infinity_edge<IndexType, DataType>())
+    -> datastruct::mst::Edge<IndexType, DataType> {
+    static_assert(std::same_as<feature_type_t<OtherSamples>, DataType>,
+                  "simple_dual_set_shortest_edge: both sample sets must hold the same feature type.");
 
     auto shortest_edge = initial_shortest_edge;
 
-    for (auto index_it = indices_range_first; index_it != indices_range_last; ++index_it) {
-        for (auto other_index_it = other_indices_range_first; other_index_it != other_indices_range_last;
-             ++other_index_it) {
+    for (const auto index : indices) {
+        for (const auto other_index : other_indices) {
             const auto samples_distance = common::math::heuristics::auto_distance(
-                samples_range_first + (*index_it) * n_features,
-                samples_range_first + (*index_it) * n_features + n_features,
-                other_samples_range_first + (*other_index_it) * other_n_features,
-                other_samples_range_first + (*other_index_it) * other_n_features + other_n_features);
+                row(samples, static_cast<std::size_t>(index)), row(other_samples, static_cast<std::size_t>(other_index)));
 
             if (samples_distance > 0 && samples_distance < std::get<2>(shortest_edge)) {
-                shortest_edge = datastruct::mst::make_edge(*index_it, *other_index_it, samples_distance);
+                shortest_edge = datastruct::mst::make_edge(static_cast<IndexType>(index),
+                                                           static_cast<IndexType>(other_index),
+                                                           samples_distance);
             }
         }
     }

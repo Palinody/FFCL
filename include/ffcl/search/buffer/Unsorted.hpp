@@ -1,93 +1,69 @@
 #pragma once
 
+#include "ffcl/datastruct/bounds/Ball.hpp"
 #include "ffcl/search/buffer/StaticBuffer.hpp"
 
-#include "ffcl/datastruct/bounds/StaticBoundWithCentroid.hpp"
-
-#include "ffcl/datastruct/bounds/UnboundedBall.hpp"  // default bound
-
-#include "ffcl/common/Utils.hpp"
-
+#include <cstddef>
 #include <optional>
-#include <vector>
+#include <span>
 
 namespace ffcl::search::buffer {
 
-template <typename DistancesIterator, typename Bound = datastruct::bounds::UnboundedBallView<DistancesIterator>>
-class Unsorted : public StaticBuffer<Unsorted<DistancesIterator, Bound>> {
+// The k nearest neighbours of a query, in no particular order.
+//
+//     auto buffer = Unsorted(row(samples, query_index), k);                     // no bound
+//     auto buffer = Unsorted(datastruct::bounds::Ball(row(samples, q), r), k);  // inside a radius
+template <datastruct::bounds::query_bound Bound>
+class Unsorted : public StaticBuffer<Unsorted<Bound>> {
   public:
+    using BaseType  = StaticBuffer<Unsorted<Bound>>;
     using BoundType = Bound;
+    using IndexType = typename BaseType::IndexType;
 
-    using IndexType    = std::size_t;
-    using DistanceType = typename std::iterator_traits<DistancesIterator>::value_type;
+    using DistanceType = typename BaseType::DistanceType;
 
-    using IndicesType   = datastruct::SmallVector<IndexType, kInlineBufferCapacity>;
-    using DistancesType = datastruct::SmallVector<DistanceType, kInlineBufferCapacity>;
+    explicit Unsorted(BoundType bound, IndexType max_capacity = kUnlimitedCapacity)
+      : BaseType(bound, max_capacity) {}
 
-    using IndicesIteratorType   = typename IndicesType::iterator;
-    using DistancesIteratorType = DistancesIterator;
+    // a query without a bound
+    explicit Unsorted(typename BoundType::CentroidType query, IndexType max_capacity = kUnlimitedCapacity)
+        requires std::constructible_from<BoundType, typename BoundType::CentroidType>
+      : Unsorted(BoundType(query), max_capacity) {}
 
-    explicit Unsorted(BoundType&& bound, const IndexType& max_capacity = common::infinity<IndexType>())
-      : StaticBuffer<Unsorted<DistancesIteratorType, BoundType>>(std::forward<BoundType>(bound), max_capacity) {}
-
-    explicit Unsorted(const DistancesIteratorType& centroid_features_query_first,
-                      const DistancesIteratorType& centroid_features_query_last,
-                      const IndexType&             max_capacity = common::infinity<IndexType>())
-      : Unsorted{BoundType{centroid_features_query_first, centroid_features_query_last}, max_capacity} {}
-
-    // `squared_distance_candidate` is what the bound reported: the squared distance to the query.
     void update_impl(const IndexType& index_candidate, const DistanceType& squared_distance_candidate) {
         this->try_update_static_buffers(index_candidate, squared_distance_candidate);
     }
 
-    template <typename OtherIndicesIterator, typename OtherSamplesIterator>
-    void partial_search_impl(const OtherIndicesIterator& indices_range_first,
-                             const OtherIndicesIterator& indices_range_last,
-                             const OtherSamplesIterator& samples_range_first,
-                             const OtherSamplesIterator& samples_range_last,
-                             std::size_t                 n_features) {
-        common::ignore_parameters(samples_range_last);
-
-        this->scan_indices(indices_range_first, indices_range_last, samples_range_first, n_features);
+    template <typename OptionalType>
+    void update_impl(const IndexType& index_candidate, const DistanceType& squared_distance_candidate, std::optional<OptionalType>&) {
+        update_impl(index_candidate, squared_distance_candidate);
     }
 
-    // This buffer carries no per-node cache, so the optional-argument form is the plain one.
-    template <typename OtherIndicesIterator, typename OtherSamplesIterator, typename OptionalType>
-    void partial_search_impl(const OtherIndicesIterator& indices_range_first,
-                             const OtherIndicesIterator& indices_range_last,
-                             const OtherSamplesIterator& samples_range_first,
-                             const OtherSamplesIterator& samples_range_last,
-                             std::size_t                 n_features,
-                             std::optional<OptionalType>&) {
-        partial_search_impl(indices_range_first,
-                            indices_range_last,
-                            samples_range_first,
-                            samples_range_last,
-                            n_features);
+    template <indices_span Indices, samples_view Samples>
+    void partial_search_impl(const Indices& indices, const Samples& samples) {
+        this->scan_indices(indices, samples);
     }
 
-  private:
+    template <indices_span Indices, samples_view Samples, typename OptionalType>
+    void partial_search_impl(const Indices& indices, const Samples& samples, std::optional<OptionalType>&) {
+        partial_search_impl(indices, samples);
+    }
 };
 
-// Declare and define a static_base_traits specialization for Unsorted:
-template <typename DistancesIterator, typename Bound>
-struct static_base_traits<Unsorted<DistancesIterator, Bound>>
-  : static_base_traits_defaults<Unsorted<DistancesIterator, Bound>, Bound, DistancesIterator, /*RanksBySquaredDistance=*/true> {};
-
 template <typename Bound>
-Unsorted(Bound&&) -> Unsorted<typename Bound::IteratorType, Bound>;
+struct static_base_traits<Unsorted<Bound>>
+  : static_base_traits_defaults<Bound, /*RanksBySquaredDistance=*/true> {};
 
-template <typename DistancesIteratorType>
-Unsorted(const DistancesIteratorType&, const DistancesIteratorType&)
-    -> Unsorted<DistancesIteratorType, datastruct::bounds::UnboundedBallView<DistancesIteratorType>>;
+template <typename T, std::size_t N>
+Unsorted(std::span<T, N>) -> Unsorted<datastruct::bounds::UnboundedBall<std::remove_cv_t<T>, N>>;
 
-// ---
+template <typename T, std::size_t N, typename Index>
+Unsorted(std::span<T, N>, Index) -> Unsorted<datastruct::bounds::UnboundedBall<std::remove_cv_t<T>, N>>;
 
-template <typename Bound, typename Index>
-Unsorted(Bound&&, const Index&) -> Unsorted<typename Bound::IteratorType, Bound>;
+template <datastruct::bounds::query_bound Bound>
+Unsorted(Bound) -> Unsorted<Bound>;
 
-template <typename DistancesIteratorType, typename Index>
-Unsorted(const DistancesIteratorType&, const DistancesIteratorType&, const Index&)
-    -> Unsorted<DistancesIteratorType, datastruct::bounds::UnboundedBallView<DistancesIteratorType>>;
+template <datastruct::bounds::query_bound Bound, typename Index>
+Unsorted(Bound, Index) -> Unsorted<Bound>;
 
 }  // namespace ffcl::search::buffer
