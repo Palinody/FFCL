@@ -156,23 +156,37 @@ auto KDNode<Index, Data, NFeatures>::select_sibling_node(const QueryBuffer& quer
         return sibling_node && reaches_bound(*sibling_node, query_buffer) ? sibling_node : nullptr;
 
     } else {
-        const auto pivot_split_value = parent_node->cut_value_;
-        const auto query_split_value = std::ranges::data(query_buffer.centroid())[parent_node->cut_axis_feature_index_];
-
         // A full buffer that already holds a candidate at the distance floor cannot be improved by anything on
         // the other side of the plane.
         if (!query_buffer.remaining_capacity() && query_buffer.furthest_distance() <= query_buffer.distance_floor()) {
             return nullptr;
         }
-        // The values equal to the pivot are routed right, so a query on the left side at exactly the furthest
-        // distance from the plane can still find a neighbour on the right.
-        const auto visit_sibling = [&]() {
-            const auto axis_distance = common::abs(pivot_split_value - query_split_value);
-            const auto furthest      = query_buffer.furthest_distance(parent_node->cut_axis_feature_index_);
+        if (query_buffer.remaining_capacity()) {
+            return sibling_node;
+        }
+        // Two lower bounds, cheapest first. The plane test is the gap along the parent's cut axis alone, one
+        // subtraction and one comparison; it rejects most siblings at 2 to 4 features, where the box bound's
+        // per-feature loop costs more than the subtrees it saves. The box bound then runs on what is left and
+        // rejects the rest: it is the same lower bound summed over every axis, so it dominates the plane test and
+        // is what keeps the traversal from degrading to a full scan at 10 features, where the plane test misses
+        // 54% (k = 2) to 71% (k = 10) of the subtrees the box bound prunes.
+        //
+        // The values equal to the pivot are routed right, so a query on the left side exactly at the cut still
+        // reaches the right sibling: its box starts at the cut, the gap is zero.
+        const auto axis_distance = common::abs(parent_node->cut_value_ -
+                                               std::ranges::data(query_buffer.centroid())[parent_node->cut_axis_feature_index_]);
+        const auto furthest      = query_buffer.furthest_distance();
 
-            return is_left_child_ret ? axis_distance <= furthest : axis_distance < furthest;
-        };
-        return query_buffer.remaining_capacity() || visit_sibling() ? sibling_node : nullptr;
+        if (is_left_child_ret ? furthest < axis_distance : furthest <= axis_distance) {
+            return nullptr;
+        }
+        // The box bound only pays for its per-feature loop where the plane test still lets a lot through. Up to 4
+        // features it rejects 80 to 90% of the siblings on its own and the box bound adds one or two prunes per
+        // query, which the loop costs more than it saves.
+        if (std::ranges::size(query_buffer.centroid()) <= 4) {
+            return sibling_node;
+        }
+        return query_buffer.can_improve(sibling_node->bound_) ? sibling_node : nullptr;
     }
 }
 

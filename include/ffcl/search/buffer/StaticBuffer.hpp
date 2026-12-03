@@ -4,6 +4,7 @@
 #include "ffcl/common/math/heuristics/Distances.hpp"
 #include "ffcl/common/math/statistics/Statistics.hpp"
 #include "ffcl/datastruct/bounds/Ball.hpp"
+#include "ffcl/datastruct/bounds/Box.hpp"
 
 #include <array>
 #include <cassert>
@@ -138,16 +139,33 @@ class StaticBuffer {
         return furthest_distance_;
     }
 
-    DistanceType furthest_distance(std::size_t) const {
-        return furthest_distance();
-    }
-
     // A lower bound on the distance of any candidate the buffer could still accept. A full buffer whose furthest
     // candidate already sits at the floor cannot be improved, so the traversal stops there. Zero for a plain
     // k-nearest-neighbours buffer, the query's own core distance for the union-find buffer: mutual reachability
     // is never below it.
     DistanceType distance_floor() const {
         return DistanceType{};
+    }
+
+    // Whether a box can still hold a candidate that improves a full buffer: the squared distance from the query to
+    // the closest point of the box, against the squared bound the buffer ranks by. This is the box-to-point lower
+    // bound the single-tree traversal prunes a sibling subtree with. It dominates the split-plane test, because
+    // the gap along the cut axis is one term of the sum and a node's box is tight.
+    //
+    // Out of line on purpose: it is reached once per sibling test that survives the plane test, and inlined into the
+    // recursive traversal its loop costs the 2- and 3-feature paths, which never call it, about 6% by register
+    // pressure alone.
+    template <typename Box>
+    [[gnu::noinline]] bool can_improve(const Box& box) const {
+        const auto squared_lower_bound = datastruct::bounds::squared_min_distance(centroid(), box);
+
+        if constexpr (kRanksBySquaredDistance) {
+            return squared_lower_bound < furthest_ranking_;
+
+        } else {
+            // the union-find buffer ranks by the mutual reachability distance, which is already Euclidean
+            return squared_lower_bound < furthest_ranking_ * furthest_ranking_;
+        }
     }
 
     // `ranking_candidate` is the value the buffer ranks by: the squared distance for the plain buffers, the

@@ -173,15 +173,18 @@ TEST(ViewsTest, DispatchChoosesTheSameKernel) {
     ffcl::dispatch_n_features<kNFeatures>(kNFeatures, [&]<std::size_t NFeatures>() { static_count = NFeatures; });
     EXPECT_EQ(static_count, kNFeatures);
 
-    // A run-time count is dispatched through the short comparison chain, and an unrolled count is chosen.
-    for (const auto n_features : {std::size_t{1}, std::size_t{2}, std::size_t{3}, std::size_t{4}}) {
+    // A run-time count is dispatched through the comparison chain, and a count the chain covers is chosen.
+    for (std::size_t n_features = 1; n_features <= 16; ++n_features) {
         auto dispatched = std::size_t{0};
         ffcl::dispatch_n_features<ffcl::dynamic_extent>(
             n_features, [&]<std::size_t NFeatures>() { dispatched = NFeatures; });
         EXPECT_EQ(dispatched, n_features);
     }
-    auto generic = std::size_t{0};
-    ffcl::dispatch_n_features<ffcl::dynamic_extent>(
-        std::size_t{7}, [&]<std::size_t NFeatures>() { generic = NFeatures; });
-    EXPECT_EQ(generic, ffcl::dynamic_extent);
+    // Above the chain the run-time kernel is the fallback.
+    for (const auto n_features : {std::size_t{0}, std::size_t{17}, std::size_t{64}}) {
+        auto generic = std::size_t{0};
+        ffcl::dispatch_n_features<ffcl::dynamic_extent>(
+            n_features, [&]<std::size_t NFeatures>() { generic = NFeatures; });
+        EXPECT_EQ(generic, ffcl::dynamic_extent);
+    }
 }

@@ -237,6 +237,12 @@ constexpr auto make_samples_view(Range&& values) {
 // scan, a base case of the dual-tree traversal, a grid's distance loops) call it once and then run with a
 // fixed kernel, so a dataset whose feature count is only known at run time costs one comparison chain per
 // loop instead of one per distance.
+//
+// The chain runs to 16 features because falling through to `dynamic_extent` is not a neutral fallback: the
+// leaf scan's fast path needs a compile-time count to hoist the query into registers and to call the
+// pointer kernel, so a 10-feature dataset used to pay a span construction and a second dispatch per
+// candidate. Ten features cost seven comparisons here, once per leaf. Above 16 the run-time kernel is
+// still the right trade.
 template <std::size_t StaticNFeatures, typename Function>
 constexpr decltype(auto) dispatch_n_features(std::size_t n_features, Function&& function) {
     if constexpr (StaticNFeatures != dynamic_extent) {
@@ -253,6 +259,42 @@ constexpr decltype(auto) dispatch_n_features(std::size_t n_features, Function&& 
         }
         if (n_features == 1) {
             return std::forward<Function>(function).template operator()<1>();
+        }
+        if (n_features == 10) {
+            return std::forward<Function>(function).template operator()<10>();
+        }
+        if (n_features == 5) {
+            return std::forward<Function>(function).template operator()<5>();
+        }
+        if (n_features == 6) {
+            return std::forward<Function>(function).template operator()<6>();
+        }
+        if (n_features == 7) {
+            return std::forward<Function>(function).template operator()<7>();
+        }
+        if (n_features == 8) {
+            return std::forward<Function>(function).template operator()<8>();
+        }
+        if (n_features == 9) {
+            return std::forward<Function>(function).template operator()<9>();
+        }
+        if (n_features == 11) {
+            return std::forward<Function>(function).template operator()<11>();
+        }
+        if (n_features == 12) {
+            return std::forward<Function>(function).template operator()<12>();
+        }
+        if (n_features == 13) {
+            return std::forward<Function>(function).template operator()<13>();
+        }
+        if (n_features == 14) {
+            return std::forward<Function>(function).template operator()<14>();
+        }
+        if (n_features == 15) {
+            return std::forward<Function>(function).template operator()<15>();
+        }
+        if (n_features == 16) {
+            return std::forward<Function>(function).template operator()<16>();
         }
         return std::forward<Function>(function).template operator()<dynamic_extent>();
     }
