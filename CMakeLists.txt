@@ -218,9 +218,13 @@ if(MODE STREQUAL "gtest")
     set(FFCL_TEST_SOURCES
     test/src/common/ConstraintsTest.cpp
     test/src/common/ViewsTest.cpp
+    test/src/common/MdspanTest.cpp
+    test/src/common/ParallelTest.cpp
+    test/src/common/TimerTest.cpp
     test/src/common/algorithms/SortingTest.cpp
     test/src/common/algorithms/NthNearestTest.cpp
     test/src/common/algorithms/RadixSortTest.cpp
+    test/src/common/algorithms/RestartDriverTest.cpp
     test/src/common/math/ArithmeticTest.cpp
     test/src/common/math/ComparisonTest.cpp
     test/src/common/math/InfinityTest.cpp
@@ -285,6 +289,10 @@ if(MODE STREQUAL "gtest")
     set_tests_properties(
         ConstraintsTest ViewsTest ArithmeticTest ComparisonTest InfinityTest StatisticsTest DistancesTest
         SilhouetteMethodTest TransposeTest TranslationTest
+        PROPERTIES LABELS "utilities"
+    )
+    set_tests_properties(
+        MdspanTest ParallelTest TimerTest RestartDriverTest
         PROPERTIES LABELS "utilities"
     )
     set_tests_properties(
