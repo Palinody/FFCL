@@ -104,6 +104,14 @@ constexpr auto squared_euclidean_distance_from_origin(const R& features) -> deta
                                  [](const T& value) { return value * value; });
 }
 
+// The unrolled squared Euclidean sum of a compile-time feature count, for a caller that already holds the
+// two pointers (the search buffers' leaf scan, which works on a flat buffer).
+template <std::size_t NFeatures, typename T>
+    requires floating_feature_value<T>
+constexpr auto squared_euclidean_distance_n(const T* lhs, const T* rhs) -> T {
+    return detail::squared_euclidean_kernel<NFeatures>(lhs, rhs, NFeatures);
+}
+
 // The squared Euclidean distance. A static extent on either side picks the unrolled kernel at compile time.
 // With a run-time count the dispatch is a comparison chain, not a `switch`: the five dense cases compile a
 // switch to a jump table, and the indirect jump in a per-candidate loop measured 8% slower on 3-D kNN than

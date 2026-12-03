@@ -250,9 +250,19 @@ class StaticBuffer {
             bool full      = !remaining_capacity();
             auto threshold = furthest_ranking_;
 
+            // Floating point features take the unrolled kernel straight off the two pointers; the integral ones
+            // keep the generic metric. The choice is made at compile time, so there is no branch in the loop.
+            const auto squared_distance_of = [&](const std::size_t sample_index) {
+                if constexpr (std::is_floating_point_v<SampleValueType>) {
+                    return common::math::heuristics::squared_euclidean_distance_n<NFeatures>(
+                        data + sample_index * n_features_value, query.data());
+                } else {
+                    return common::math::heuristics::squared_auto_distance(sample_of(sample_index), query);
+                }
+            };
+
             for (const auto index : indices) {
-                const auto squared_candidate_distance =
-                    common::math::heuristics::squared_auto_distance(sample_of(static_cast<std::size_t>(index)), query);
+                const auto squared_candidate_distance = squared_distance_of(static_cast<std::size_t>(index));
 
                 if (full && !(squared_candidate_distance < threshold)) {
                     continue;
