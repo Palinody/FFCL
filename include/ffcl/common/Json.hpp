@@ -11,6 +11,7 @@
 #include "rapidjson/stringbuffer.h"
 #include "rapidjson/writer.h"
 
+#include <concepts>
 #include <filesystem>
 #include <fstream>
 
@@ -19,6 +20,7 @@ namespace ffcl::common {
 // Write one JSON object to `filepath`. `fill` receives the writer and writes the members of the object;
 // the braces around it are added here.
 template <typename Fill>
+    requires std::invocable<const Fill&, rapidjson::Writer<rapidjson::StringBuffer>&>
 void write_json_file(const std::filesystem::path& filepath, const Fill& fill) {
     rapidjson::StringBuffer buffer;
     rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);

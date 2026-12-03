@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ffcl/common/Constraints.hpp"
 #include "ffcl/common/Utils.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 #include "ffcl/common/math/statistics/Statistics.hpp"
@@ -30,12 +31,10 @@ namespace ffcl::common::math::heuristics {
  * @param cluster_labels_range_last
  * @return std::vector<IndexType>
  */
-template <typename ClusterLabelsIterator>
+template <cluster_labels_iterator ClusterLabelsIterator>
 auto get_cluster_sizes(const ClusterLabelsIterator& cluster_labels_range_first,
                        const ClusterLabelsIterator& cluster_labels_range_last) {
     using ClusterLabelType = typename std::iterator_traits<ClusterLabelsIterator>::value_type;
-
-    static_assert(std::is_integral<ClusterLabelType>::value, "Cluster labels must be integer.");
 
     // one bin past the largest label
     const auto histogram = ffcl::common::math::statistics::label_histogram(cluster_labels_range_first,
@@ -61,19 +60,13 @@ auto get_cluster_sizes(const ClusterLabelsIterator& cluster_labels_range_first,
  * @param cluster_labels_range_last
  * @return std::vector<typename std::iterator_traits<SamplesIterator>::value_type>
  */
-template <typename SamplesIterator, typename ClusterLabelsIterator>
+template <floating_samples_iterator SamplesIterator, cluster_labels_iterator ClusterLabelsIterator>
 auto cohesion(const SamplesIterator&       samples_range_first,
               const SamplesIterator&       samples_range_last,
               std::size_t                  n_features,
               const ClusterLabelsIterator& cluster_labels_range_first,
               const ClusterLabelsIterator& cluster_labels_range_last) {
     using ElementType = typename std::iterator_traits<SamplesIterator>::value_type;
-
-    using ClusterLabelType = typename std::iterator_traits<ClusterLabelsIterator>::value_type;
-
-    static_assert(std::is_trivial_v<ElementType>, "ElementType must be trivial.");
-
-    static_assert(std::is_integral<ClusterLabelType>::value, "Cluster labels must be integer.");
 
     const auto n_samples = get_n_samples(samples_range_first, samples_range_last, n_features);
 
@@ -128,19 +121,13 @@ auto cohesion(const SamplesIterator&       samples_range_first,
  * @param cluster_labels_range_last
  * @return std::vector<typename std::iterator_traits<SamplesIterator>::value_type>
  */
-template <typename SamplesIterator, typename ClusterLabelsIterator>
+template <floating_samples_iterator SamplesIterator, cluster_labels_iterator ClusterLabelsIterator>
 auto separation(const SamplesIterator&       samples_range_first,
                 const SamplesIterator&       samples_range_last,
                 std::size_t                  n_features,
                 const ClusterLabelsIterator& cluster_labels_range_first,
                 const ClusterLabelsIterator& cluster_labels_range_last) {
     using ElementType = typename std::iterator_traits<SamplesIterator>::value_type;
-
-    using ClusterLabelType = typename std::iterator_traits<ClusterLabelsIterator>::value_type;
-
-    static_assert(std::is_trivial_v<ElementType>, "ElementType must be trivial.");
-
-    static_assert(std::is_integral<ClusterLabelType>::value, "Cluster labels must be integer.");
 
     const auto n_samples = get_n_samples(samples_range_first, samples_range_last, n_features);
 
@@ -206,19 +193,13 @@ auto separation(const SamplesIterator&       samples_range_first,
  * @param cluster_labels_range_first
  * @param cluster_labels_range_last
  */
-template <typename SamplesIterator, typename ClusterLabelsIterator>
+template <floating_samples_iterator SamplesIterator, cluster_labels_iterator ClusterLabelsIterator>
 auto silhouette(const SamplesIterator&       samples_range_first,
                 const SamplesIterator&       samples_range_last,
                 std::size_t                  n_features,
                 const ClusterLabelsIterator& cluster_labels_range_first,
                 const ClusterLabelsIterator& cluster_labels_range_last) {
     using ElementType = typename std::iterator_traits<SamplesIterator>::value_type;
-
-    using ClusterLabelType = typename std::iterator_traits<ClusterLabelsIterator>::value_type;
-
-    static_assert(std::is_trivial_v<ElementType>, "ElementType must be trivial.");
-
-    static_assert(std::is_integral<ClusterLabelType>::value, "Cluster labels must be integer.");
 
     const auto n_samples = get_n_samples(samples_range_first, samples_range_last, n_features);
 
@@ -253,7 +234,7 @@ auto silhouette(const SamplesIterator&       samples_range_first,
     return samples_silhouette_scores;
 }
 
-template <typename SamplesIterator>
+template <floating_features_iterator SamplesIterator>
 auto get_average_silhouette(const SamplesIterator& silhouette_range_first, const SamplesIterator& silhouette_range_last)
     -> typename std::iterator_traits<SamplesIterator>::value_type {
     using ElementType = typename std::iterator_traits<SamplesIterator>::value_type;

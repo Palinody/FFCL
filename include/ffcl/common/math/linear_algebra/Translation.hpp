@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ffcl/common/Constraints.hpp"
 #include "ffcl/common/Utils.hpp"
 
 #include <algorithm>
@@ -7,7 +8,7 @@
 
 namespace ffcl::common::math::linear_algebra {
 
-template <typename LeftFeaturesIterator, typename RightFeaturesIterator>
+template <features_iterator LeftFeaturesIterator, features_iterator RightFeaturesIterator>
 auto translate_right_range_to_origin(const LeftFeaturesIterator&  left_features_range_first,
                                      const LeftFeaturesIterator&  left_features_range_last,
                                      const RightFeaturesIterator& right_features_range_first,

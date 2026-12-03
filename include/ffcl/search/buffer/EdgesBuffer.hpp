@@ -263,11 +263,11 @@ void EdgesBuffer<QueryIndexer, ReferenceIndexer>::base_case_n(const QueryNodePtr
     const auto optional_reference_component = compute_node_component_membership(reference_node);
     const auto reference_min_squared_core   = node_min_squared_core_distance(reference_node);
 
-    const auto reference_range_first = reference_node->indices_range_.first();
-    const auto reference_range_last  = reference_node->indices_range_.last();
+    const auto reference_range_first = reference_node->indices_range_.begin();
+    const auto reference_range_last  = reference_node->indices_range_.end();
 
     const auto n_features = reference_indexer_const_ref_.n_features();
-    for (auto query_it = query_node->indices_range_.first(); query_it != query_node->indices_range_.last(); ++query_it) {
+    for (auto query_it = query_node->indices_range_.begin(); query_it != query_node->indices_range_.end(); ++query_it) {
         const auto query_index     = static_cast<IndexType>(*query_it);
         const auto query_component = representative_vec_[query_index];
 
@@ -333,7 +333,7 @@ auto EdgesBuffer<QueryIndexer, ReferenceIndexer>::leaf_max_bound(const QueryNode
     -> DistanceType {
     auto max_bound = DistanceType{};
 
-    for (auto index_it = leaf_node->indices_range_.first(); index_it != leaf_node->indices_range_.last(); ++index_it) {
+    for (auto index_it = leaf_node->indices_range_.begin(); index_it != leaf_node->indices_range_.end(); ++index_it) {
         const auto component = representative_vec_[static_cast<IndexType>(*index_it)];
 
         // a component without a candidate still needs an infinite distance, so it must not lower the bound
@@ -395,7 +395,7 @@ auto EdgesBuffer<QueryIndexer, ReferenceIndexer>::compute_node_component_members
         }
     };
 
-    for (auto index_it = node->indices_range_.first(); index_it != node->indices_range_.last(); ++index_it) {
+    for (auto index_it = node->indices_range_.begin(); index_it != node->indices_range_.end(); ++index_it) {
         consider_sample(static_cast<IndexType>(*index_it));
 
         if (!is_consistent) {
@@ -433,7 +433,7 @@ auto EdgesBuffer<QueryIndexer, ReferenceIndexer>::node_min_squared_core_distance
     }
     auto min_squared_core = kInfinitySquared;
 
-    for (auto index_it = node->indices_range_.first(); index_it != node->indices_range_.last(); ++index_it) {
+    for (auto index_it = node->indices_range_.begin(); index_it != node->indices_range_.end(); ++index_it) {
         min_squared_core = std::min(min_squared_core, squared_core_distances_ptr_[static_cast<std::size_t>(*index_it)]);
     }
     if (!node->is_leaf()) {

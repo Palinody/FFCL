@@ -1,11 +1,13 @@
 #pragma once
 
+#include "ffcl/common/Constraints.hpp"
 #include "ffcl/common/Utils.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstddef>  // std::ptrdiff_t
 #include <cstddef>  // std::size_t
+#include <concepts>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -16,13 +18,19 @@
 // pivot, where the keys equal to the pivot are gathered into one contiguous run beside it and the pivot
 // position is followed through the swaps (Bentley & McIlroy, "Engineering a Sort Function", 1993).
 //
-// Why not `std::nth_element`: the standard library's introselect is two-way, so on duplicate-heavy data it
-// leaves all the equal keys on one side of the pivot and the recursion keeps walking through them. The
-// three-way partition here moves them out of the recursion in one pass.
+// The three-way partition gathers the keys equal to the pivot into one run, which keeps them out of the
+// recursion. `std::nth_element` is two-way, so on duplicate-heavy data it leaves the equal keys spread over
+// both children and the recursion walks through them again. That is the reason the fat pivot is kept
+// reachable; it is not the reason it is selected, because introselect is faster in time on the data the
+// library actually sees (see the measurement below).
 //
 // Which one is faster depends on the toolchain, so both stay reachable and `kdtree::algorithms::
-// kMedianSelector` is the single place that picks. Measured on this machine (g++ 11.4, -Ofast, 10 000
-// indices, 2 features, 2 000 repetitions of one median selection): see the commit message.
+// kMedianSelector` is the single place that picks. Measured on this machine with g++ 16 (-Ofast,
+// -march=native, 10 000 indices, 2 features, 2 000 repetitions of one median selection, shuffled input
+// between repetitions): one fat-pivot selection takes 115 to 119 us, one `std::nth_element` 82 to 85 us, so
+// introselect is 1.37 to 1.41 times faster here. Under g++ 11.4 the same benchmark gives 94 to 95 us
+// against 81 to 82 us, and on the full tree build the two are within 1.5% of each other (see
+// `kMedianSelector`).
 
 namespace ffcl::common::algorithms {
 
@@ -32,7 +40,14 @@ namespace ffcl::common::algorithms {
 //
 // The scatter is in element order, so equal keys keep the order they came in. The buffers are passed in
 // and reused, which is what the callers in the hot paths need.
-template <typename Element, typename Value, typename KeyProjection, typename ValueProjection>
+template <typename Element,
+          typename Value,
+          typename KeyProjection,
+          typename ValueProjection>
+    requires std::invocable<const KeyProjection&, const Element&> &&
+             std::convertible_to<std::invoke_result_t<const KeyProjection&, const Element&>, std::size_t> &&
+             std::invocable<const ValueProjection&, const Element&> &&
+             std::convertible_to<std::invoke_result_t<const ValueProjection&, const Element&>, Value>
 auto counting_sort_by_key(std::size_t                 n_keys,
                           const std::vector<Element>& elements,
                           const KeyProjection&        key_of,
@@ -59,9 +74,8 @@ auto counting_sort_by_key(std::size_t                 n_keys,
 // Stable radix sort of `order` by `keys`, eight bits at a time, least significant first. `buffer` is
 // scratch of the same size as `order` and is left holding the last pass's input, so the caller must
 // not rely on its contents.
-template <typename Key, typename Index>
+template <std::unsigned_integral Key, sample_index Index>
 void stable_radix_sort_by_key(const std::vector<Key>& keys, std::vector<Index>& order, std::vector<Index>& buffer) {
-    static_assert(std::is_unsigned_v<Key>, "The sort key must be an unsigned integer.");
 
     Key max_key = 0;
     for (const auto& key : keys) {
@@ -93,7 +107,7 @@ void stable_radix_sort_by_key(const std::vector<Key>& keys, std::vector<Index>& 
     }
 }
 
-template <typename IndicesIterator, typename SamplesIterator>
+template <indices_iterator IndicesIterator, samples_iterator SamplesIterator>
 std::size_t median_index_of_three(const IndicesIterator& indices_range_first,
                                   const IndicesIterator& indices_range_last,
                                   const SamplesIterator& samples_range_first,
@@ -127,7 +141,7 @@ std::size_t median_index_of_three(const IndicesIterator& indices_range_first,
     return right_index;
 }
 
-template <typename IndicesIterator, typename SamplesIterator>
+template <mutable_indices_iterator IndicesIterator, samples_iterator SamplesIterator>
 std::size_t partition_fat_pivot(const IndicesIterator& indices_range_first,
                                 const IndicesIterator& indices_range_last,
                                 const SamplesIterator& samples_range_first,
@@ -135,8 +149,6 @@ std::size_t partition_fat_pivot(const IndicesIterator& indices_range_first,
                                 std::size_t            n_features,
                                 std::size_t            pivot_index,
                                 std::size_t            feature_index) {
-    static_assert(std::is_integral_v<typename IndicesIterator::value_type>, "Index input should be integral.");
-
     ignore_parameters(samples_range_last);
 
     const std::size_t n_samples = std::distance(indices_range_first, indices_range_last);
@@ -236,7 +248,7 @@ std::size_t partition_fat_pivot(const IndicesIterator& indices_range_first,
 // Partially orders the range so that the element at `kth_smallest` is the one that belongs there in
 // sorted order, and returns the range of the pivot element: one past the last key equal to it on the
 // left and the first key greater than it on the right.
-template <typename IndicesIterator, typename SamplesIterator>
+template <mutable_indices_iterator IndicesIterator, samples_iterator SamplesIterator>
 auto quickselect_fat_pivot(const IndicesIterator& indices_range_first,
                            const IndicesIterator& indices_range_last,
                            const SamplesIterator& samples_range_first,
@@ -280,7 +292,7 @@ auto quickselect_fat_pivot(const IndicesIterator& indices_range_first,
     }
 }
 
-template <typename IndicesIterator, typename SamplesIterator>
+template <mutable_indices_iterator IndicesIterator, samples_iterator SamplesIterator>
 std::size_t quicksort(const IndicesIterator& indices_range_first,
                       const IndicesIterator& indices_range_last,
                       const SamplesIterator& samples_range_first,

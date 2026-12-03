@@ -11,8 +11,11 @@
 // first and the second nearest, not the first and the third. That is the plain meaning of "n-th nearest"
 // and it is what Hamerly's lower bound and the FasterPAM/FasterMSC rescans expect.
 
+#include "ffcl/common/Constraints.hpp"
+
 #include <algorithm>
 #include <array>
+#include <concepts>
 #include <cstddef>
 #include <limits>
 #include <type_traits>
@@ -22,17 +25,16 @@
 namespace ffcl::common::algorithms {
 
 // One ranked reference: its position in the reference list and its distance to the query.
-template <typename Distance>
+template <feature_value Distance>
 struct NearestReference {
     std::size_t index = 0;
     Distance    distance{};
 };
 
 // The N nearest references of one query. `offer` is called once per reference, in position order.
-template <std::size_t N, typename Distance>
+template <std::size_t N, feature_value Distance>
+    requires(N > 0)
 class NthNearest {
-    static_assert(N > 0, "NthNearest needs at least one rank");
-
   public:
     NthNearest() {
         distances_.fill(std::numeric_limits<Distance>::max());
@@ -87,6 +89,8 @@ class NthNearest {
 // The N-th nearest reference (N fixed at compile time) of a query, given a callable that returns the
 // distance to the reference at a position.
 template <std::size_t N, typename DistanceOf>
+    requires std::invocable<const DistanceOf&, std::size_t> &&
+             feature_value<std::invoke_result_t<const DistanceOf&, std::size_t>>
 auto nth_nearest_reference(std::size_t n_references, const DistanceOf& distance_of)
     -> NearestReference<std::decay_t<decltype(distance_of(std::size_t{0}))>> {
     using Distance = std::decay_t<decltype(distance_of(std::size_t{0}))>;
@@ -101,6 +105,8 @@ auto nth_nearest_reference(std::size_t n_references, const DistanceOf& distance_
 
 // The same with the rank decided at run time. This is the bridge the public `nth_closest` parameters use.
 template <typename DistanceOf>
+    requires std::invocable<const DistanceOf&, std::size_t> &&
+             feature_value<std::invoke_result_t<const DistanceOf&, std::size_t>>
 auto nth_nearest_reference(std::size_t nth, std::size_t n_references, const DistanceOf& distance_of)
     -> NearestReference<std::decay_t<decltype(distance_of(std::size_t{0}))>> {
     switch (nth) {

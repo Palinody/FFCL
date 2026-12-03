@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ffcl/common/Constraints.hpp"
 #include "ffcl/common/Utils.hpp"
 
 #include <algorithm>
@@ -15,7 +16,7 @@
 
 namespace ffcl::common::math::linear_algebra {
 
-template <typename SamplesIterator>
+template <samples_iterator SamplesIterator>
 auto transpose_sequential(const SamplesIterator& samples_range_first,
                           const SamplesIterator& samples_range_last,
                           std::size_t            n_features) {
@@ -35,7 +36,7 @@ auto transpose_sequential(const SamplesIterator& samples_range_first,
     return std::make_tuple(transposed, n_features, n_samples);
 }
 
-template <typename SamplesIterator>
+template <samples_iterator SamplesIterator>
 auto transpose_parallel_openmp(const SamplesIterator& samples_range_first,
                                const SamplesIterator& samples_range_last,
                                std::size_t            n_features) {
@@ -66,7 +67,7 @@ auto transpose_parallel_openmp(const SamplesIterator& samples_range_first,
     return std::make_tuple(transposed, output_n_samples, output_n_features);
 }
 
-template <typename SamplesIterator>
+template <samples_iterator SamplesIterator>
 auto transpose(const SamplesIterator& samples_range_first,
                const SamplesIterator& samples_range_last,
                std::size_t            n_features) {

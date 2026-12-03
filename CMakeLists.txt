@@ -36,13 +36,18 @@ if(NOT CMAKE_BUILD_TYPE)
     message("No CMAKE_BUILD_TYPE specified: defaulting to Release")
 endif()
 
+# The library needs C++23. `std::mdspan` arrived in the standard library with GCC 16 (GCC 15 has no <mdspan>
+# header at all), and the interfaces are written against it. `std::submdspan` and `std::inplace_vector` are
+# C++26, so a row is a `std::span` and the library keeps its own small vector.
+set(FFCL_CXX_STANDARD "23" CACHE STRING "C++ standard the library is built with (23 or 26)")
+
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     message("Building in Debug mode")
-    add_compile_options(-std=c++17 -g -pg -O0)
+    add_compile_options(-std=c++${FFCL_CXX_STANDARD} -g -pg -O0)
 elseif(CMAKE_BUILD_TYPE STREQUAL "Release")
     message("Building in Release mode")
     add_compile_options(
-        -std=c++17
+        -std=c++${FFCL_CXX_STANDARD}
         -Ofast
         -march=native
         -Wall
@@ -168,13 +173,17 @@ set(HEADER_FILES
     include/ffcl/range_segmentation/RangeSegmentation.hpp
 
     include/ffcl/common/Utils.hpp
+    include/ffcl/common/Constraints.hpp
+    include/ffcl/common/Views.hpp
     include/ffcl/common/Parallel.hpp
-    include/ffcl/common/IteratorRange.hpp
     include/ffcl/common/Json.hpp
     include/ffcl/common/Timer.hpp
     include/ffcl/common/algorithms/Sorting.hpp
     include/ffcl/common/algorithms/NthNearest.hpp
     include/ffcl/common/algorithms/RestartDriver.hpp
+    include/ffcl/common/math/Arithmetic.hpp
+    include/ffcl/common/math/Comparison.hpp
+    include/ffcl/common/math/Infinity.hpp
     include/ffcl/common/math/statistics/Statistics.hpp
     include/ffcl/common/math/heuristics/Distances.hpp
     include/ffcl/common/math/heuristics/SilhouetteMethod.hpp
@@ -223,10 +232,14 @@ if(MODE STREQUAL "gtest")
     # test/src mirrors include/ffcl so a header and its test are always in the same relative place.
     set(FFCL_TEST_SOURCES
         test/src/common/UtilsTest.cpp
-        test/src/common/IteratorRangeTest.cpp
+        test/src/common/ConstraintsTest.cpp
+        test/src/common/ViewsTest.cpp
         test/src/common/algorithms/SortingTest.cpp
         test/src/common/algorithms/NthNearestTest.cpp
         test/src/common/algorithms/RadixSortTest.cpp
+        test/src/common/math/ArithmeticTest.cpp
+        test/src/common/math/ComparisonTest.cpp
+        test/src/common/math/InfinityTest.cpp
         test/src/common/math/linear_algebra/TransposeTest.cpp
         test/src/common/math/linear_algebra/TranslationTest.cpp
         test/src/common/math/random/DistributionsTest.cpp
@@ -289,7 +302,8 @@ if(MODE STREQUAL "gtest")
         PROPERTIES LABELS "utilities"
     )
     set_tests_properties(
-        UtilsTest IteratorRangeTest StatisticsTest DistancesTest SilhouetteMethodTest TransposeTest TranslationTest
+        UtilsTest ConstraintsTest ViewsTest StatisticsTest DistancesTest SilhouetteMethodTest
+        ArithmeticTest ComparisonTest InfinityTest TransposeTest TranslationTest
         PROPERTIES LABELS "utilities"
     )
     set_tests_properties(

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ffcl/common/Constraints.hpp"
 #include "ffcl/common/Utils.hpp"
 
 #include <algorithm>
@@ -9,86 +10,83 @@
 
 namespace ffcl::common::math::statistics {
 
-template <typename DataType = double, typename Iterator>
-std::vector<DataType> normalize_min_max(const Iterator& first, const Iterator& last) {
-    const auto min_max = std::minmax_element(first, last);
-    // copy the two values out of the pair: capturing a structured binding in a lambda is only standard
-    // from C++20
-    const auto min_value = *min_max.first;
-    const auto max_value = *min_max.second;
+// Rescaled to [0, 1] with the closest object at 1. A sequence whose values are all equal is spread evenly
+// instead, since there is no range to scale by.
+template <feature_value DataType = double, sized_feature_range Range>
+std::vector<DataType> normalize_min_max(const Range& values) {
+    const auto [min_it, max_it] = std::ranges::minmax_element(values);
+
+    const auto min_value  = *min_it;
+    const auto max_value  = *max_it;
+    const auto n_elements = static_cast<std::size_t>(std::ranges::distance(values));
 
     if (min_value == max_value) {
-        const std::size_t n_elements = std::distance(first, last);
-        // if all the values are the same distribute the weights equaly
-        return std::vector<DataType>(n_elements, 1.0 / n_elements);
+        return std::vector<DataType>(n_elements, 1.0 / static_cast<DataType>(n_elements));
     }
-    auto res = std::vector<DataType>(last - first);
-    // closest objects get a higher score. Distance zero -> 1
-    std::transform(first, last, res.begin(), [min_value, max_value](const auto& dist) {
-        return static_cast<DataType>(1) - (dist - min_value) / (max_value - min_value);
+    auto result = std::vector<DataType>(n_elements);
+    std::ranges::transform(values, result.begin(), [min_value, max_value](const auto& value) {
+        return static_cast<DataType>(1) - (value - min_value) / (max_value - min_value);
     });
-    return res;
+    return result;
 }
 
-template <typename DataType = double, typename Iterator>
-std::vector<DataType> normalize(const Iterator& first, const Iterator& last) {
-    auto normalized_vector = std::vector<DataType>(std::distance(first, last));
+// Rescaled to sum to one.
+template <feature_value DataType = double, sized_feature_range Range>
+std::vector<DataType> normalize(const Range& values) {
+    const DataType sum = std::accumulate(std::ranges::begin(values),
+                                         std::ranges::end(values),
+                                         static_cast<DataType>(0));
 
-    // Calculate the sum of all elements in the vector
-    const DataType sum = std::accumulate(first, last, static_cast<DataType>(0));
-    // Divide each element by the sum to normalize the vector
-    std::transform(first, last, normalized_vector.begin(), [sum](const DataType& val) { return val / sum; });
-
-    return normalized_vector;
+    auto result = std::vector<DataType>(static_cast<std::size_t>(std::ranges::distance(values)));
+    std::ranges::transform(values, result.begin(), [sum](const auto& value) { return value / sum; });
+    return result;
 }
 
-template <typename Container>
-void min_container_inplace_left(Container& left_container, const Container& right_container) {
-    // compute element-wise minimum and place the result in the left container
-    std::transform(left_container.begin(),
-                   left_container.end(),
-                   right_container.begin(),
-                   left_container.begin(),
-                   [](const auto& x, const auto& y) { return std::min(x, y); });
+// Element-wise minimum, written in place into `left`.
+template <std::ranges::forward_range Range>
+void min_container_inplace_left(Range& left, const Range& right) {
+    std::ranges::transform(left, right, std::ranges::begin(left), [](const auto& x, const auto& y) {
+        return std::min(x, y);
+    });
 }
 
-template <typename Iterator>
-auto argmin(const Iterator& first, const Iterator& last) -> typename std::iterator_traits<Iterator>::value_type {
-    auto min_it = std::min_element(first, last);
-    return std::distance(first, min_it);
+// Position of the smallest element. It used to return the position as the element type, so a sequence of
+// floats returned a float.
+template <std::forward_iterator Iterator>
+auto argmin(const Iterator& first, const Iterator& last) -> std::size_t {
+    return static_cast<std::size_t>(std::distance(first, std::min_element(first, last)));
 }
 
-template <typename Iterator>
-auto argmax(const Iterator& first, const Iterator& last) -> typename std::iterator_traits<Iterator>::value_type {
-    auto max_it = std::max_element(first, last);
-    return std::distance(first, max_it);
+template <std::forward_iterator Iterator>
+auto argmax(const Iterator& first, const Iterator& last) -> std::size_t {
+    return static_cast<std::size_t>(std::distance(first, std::max_element(first, last)));
 }
 
-template <typename Iterator>
+template <std::forward_iterator Iterator>
 auto get_min_index_value_pair(const Iterator& first, const Iterator& last)
     -> std::pair<std::size_t, typename std::iterator_traits<Iterator>::value_type> {
     using DataType = typename std::iterator_traits<Iterator>::value_type;
 
     const auto        min_element = std::min_element(first, last);
-    const std::size_t min_index   = std::distance(first, min_element);
+    const std::size_t min_index   = static_cast<std::size_t>(std::distance(first, min_element));
     const DataType    min_value   = *min_element;
 
     return {min_index, min_value};
 }
 
-template <typename Iterator>
+template <std::forward_iterator Iterator>
 auto get_max_index_value_pair(const Iterator& first, const Iterator& last)
     -> std::pair<std::size_t, typename std::iterator_traits<Iterator>::value_type> {
     using DataType = typename std::iterator_traits<Iterator>::value_type;
 
     const auto        max_element = std::max_element(first, last);
-    const std::size_t max_index   = std::distance(first, max_element);
+    const std::size_t max_index   = static_cast<std::size_t>(std::distance(first, max_element));
     const DataType    max_value   = *max_element;
 
     return {max_index, max_value};
 }
 
-template <typename Iterator>
+template <std::forward_iterator Iterator>
 auto get_second_max_index_value_pair(const Iterator& first, const Iterator& last)
     -> std::pair<std::size_t, typename std::iterator_traits<Iterator>::value_type> {
     using DataType = typename std::iterator_traits<Iterator>::value_type;
@@ -115,7 +113,7 @@ auto get_second_max_index_value_pair(const Iterator& first, const Iterator& last
     return {second_max_idx, second_max_value};
 }
 
-template <typename Iterator>
+template <std::forward_iterator Iterator>
 auto find_nth_smallest_index_and_element(const Iterator& first, const Iterator& last, std::size_t n)
     -> std::pair<std::size_t, typename std::iterator_traits<Iterator>::value_type> {
     using DataType = typename std::iterator_traits<Iterator>::value_type;
@@ -140,13 +138,10 @@ auto find_nth_smallest_index_and_element(const Iterator& first, const Iterator& 
 // Histogram of integral labels. `n_bins` of zero means "one bin past the largest label", which is what the
 // silhouette method needs; a positive `n_bins` keeps every bin up to that count, including the empty ones
 // at the end, which is what the KMeans cluster sizes need.
-template <typename LabelsIterator>
+template <cluster_labels_iterator LabelsIterator>
 auto label_histogram(const LabelsIterator& labels_range_first,
                      const LabelsIterator& labels_range_last,
                      std::size_t           n_bins = 0) -> std::vector<std::size_t> {
-    using LabelType = typename std::iterator_traits<LabelsIterator>::value_type;
-
-    static_assert(std::is_integral_v<LabelType>, "Cluster labels must be integral.");
 
     if (n_bins == 0) {
         if (labels_range_first == labels_range_last) {
@@ -180,7 +175,7 @@ struct PositionIsIndex {
 };
 
 // The position in the selection indexes an array of sample indices.
-template <typename IndicesIterator>
+template <indices_iterator IndicesIterator>
 struct PositionThroughIndices {
     IndicesIterator indices_range_first;
 
@@ -216,7 +211,7 @@ struct MaskedFeatures {
 };
 
 // The per-feature sum over `n_positions` samples.
-template <typename SamplesIterator, typename PositionToSample, typename FeatureSelection>
+template <samples_iterator SamplesIterator, typename PositionToSample, typename FeatureSelection>
 auto sum_per_feature(const SamplesIterator& samples_range_first,
                      std::size_t            n_positions,
                      std::size_t            n_features,
@@ -238,7 +233,7 @@ auto sum_per_feature(const SamplesIterator& samples_range_first,
 }
 
 // The per-feature mean over `n_positions` samples.
-template <typename SamplesIterator, typename PositionToSample, typename FeatureSelection>
+template <samples_iterator SamplesIterator, typename PositionToSample, typename FeatureSelection>
 auto mean_per_feature(const SamplesIterator&  samples_range_first,
                       std::size_t             n_positions,
                       std::size_t             n_features,
@@ -258,7 +253,7 @@ auto mean_per_feature(const SamplesIterator&  samples_range_first,
 // The per-feature sum of squared deviations from the mean, in position order. It is not divided by
 // `n_positions - 1`: the largest-variance choice compares these sums unscaled, which is the same
 // comparison and saves the division.
-template <typename SamplesIterator, typename PositionToSample, typename FeatureSelection>
+template <samples_iterator SamplesIterator, typename PositionToSample, typename FeatureSelection>
 auto squared_deviation_sums_per_feature(const SamplesIterator&  samples_range_first,
                                         std::size_t             n_positions,
                                         std::size_t             n_features,
@@ -283,7 +278,7 @@ auto squared_deviation_sums_per_feature(const SamplesIterator&  samples_range_fi
 }
 
 // The per-feature variance over `n_positions` samples.
-template <typename SamplesIterator, typename PositionToSample, typename FeatureSelection>
+template <samples_iterator SamplesIterator, typename PositionToSample, typename FeatureSelection>
 auto variance_per_feature(const SamplesIterator&  samples_range_first,
                           std::size_t             n_positions,
                           std::size_t             n_features,
@@ -303,7 +298,7 @@ auto variance_per_feature(const SamplesIterator&  samples_range_first,
 
 // The feature of largest variance. The squared deviation sums are compared unscaled, and under a mask the
 // feature index the mask selects is returned, not the position in the mask.
-template <typename SamplesIterator, typename PositionToSample, typename FeatureSelection>
+template <samples_iterator SamplesIterator, typename PositionToSample, typename FeatureSelection>
 auto argmax_variance_per_feature(const SamplesIterator&  samples_range_first,
                                  std::size_t             n_positions,
                                  std::size_t             n_features,
@@ -317,7 +312,7 @@ auto argmax_variance_per_feature(const SamplesIterator&  samples_range_first,
 
 // --- the public entry points, kept as thin wrappers ------------------------------------------------
 
-template <typename SamplesIterator>
+template <samples_iterator SamplesIterator>
 auto compute_mean_per_feature(const SamplesIterator& samples_range_first,
                               const SamplesIterator& samples_range_last,
                               std::size_t            n_features) {
@@ -330,7 +325,7 @@ auto compute_mean_per_feature(const SamplesIterator& samples_range_first,
                             AllFeatures{n_features});
 }
 
-template <typename IndicesIterator, typename SamplesIterator>
+template <indices_iterator IndicesIterator, samples_iterator SamplesIterator>
 auto compute_mean_per_feature(const IndicesIterator& indices_range_first,
                               const IndicesIterator& indices_range_last,
                               const SamplesIterator& samples_range_first,
@@ -347,7 +342,7 @@ auto compute_mean_per_feature(const IndicesIterator& indices_range_first,
                             AllFeatures{n_features});
 }
 
-template <typename IndicesIterator, typename SamplesIterator>
+template <indices_iterator IndicesIterator, samples_iterator SamplesIterator>
 auto compute_mean_per_feature(const IndicesIterator&          indices_range_first,
                               const IndicesIterator&          indices_range_last,
                               const SamplesIterator&          samples_range_first,
@@ -365,7 +360,7 @@ auto compute_mean_per_feature(const IndicesIterator&          indices_range_firs
                             MaskedFeatures{&feature_mask});
 }
 
-template <typename SamplesIterator>
+template <samples_iterator SamplesIterator>
 auto compute_variance_per_feature(const SamplesIterator& samples_range_first,
                                   const SamplesIterator& samples_range_last,
                                   std::size_t            n_features) {
@@ -378,7 +373,7 @@ auto compute_variance_per_feature(const SamplesIterator& samples_range_first,
                                 AllFeatures{n_features});
 }
 
-template <typename IndicesIterator, typename SamplesIterator>
+template <indices_iterator IndicesIterator, samples_iterator SamplesIterator>
 auto compute_variance_per_feature(const IndicesIterator& indices_range_first,
                                   const IndicesIterator& indices_range_last,
                                   const SamplesIterator& samples_range_first,
@@ -395,7 +390,7 @@ auto compute_variance_per_feature(const IndicesIterator& indices_range_first,
                                 AllFeatures{n_features});
 }
 
-template <typename IndicesIterator, typename SamplesIterator>
+template <indices_iterator IndicesIterator, samples_iterator SamplesIterator>
 auto compute_variance_per_feature(const IndicesIterator&          indices_range_first,
                                   const IndicesIterator&          indices_range_last,
                                   const SamplesIterator&          samples_range_first,
@@ -413,7 +408,7 @@ auto compute_variance_per_feature(const IndicesIterator&          indices_range_
                                 MaskedFeatures{&feature_mask});
 }
 
-template <typename SamplesIterator>
+template <samples_iterator SamplesIterator>
 std::size_t argmax_variance_per_feature(const SamplesIterator& samples_range_first,
                                         const SamplesIterator& samples_range_last,
                                         std::size_t            n_features) {
@@ -426,7 +421,7 @@ std::size_t argmax_variance_per_feature(const SamplesIterator& samples_range_fir
                                        AllFeatures{n_features});
 }
 
-template <typename IndicesIterator, typename SamplesIterator>
+template <indices_iterator IndicesIterator, samples_iterator SamplesIterator>
 std::size_t argmax_variance_per_feature(const IndicesIterator& indices_range_first,
                                         const IndicesIterator& indices_range_last,
                                         const SamplesIterator& samples_range_first,
@@ -443,7 +438,7 @@ std::size_t argmax_variance_per_feature(const IndicesIterator& indices_range_fir
                                        AllFeatures{n_features});
 }
 
-template <typename IndicesIterator, typename SamplesIterator>
+template <indices_iterator IndicesIterator, samples_iterator SamplesIterator>
 std::size_t argmax_variance_per_feature(const IndicesIterator&          indices_range_first,
                                         const IndicesIterator&          indices_range_last,
                                         const SamplesIterator&          samples_range_first,
@@ -461,7 +456,7 @@ std::size_t argmax_variance_per_feature(const IndicesIterator&          indices_
                                        MaskedFeatures{&feature_mask});
 }
 
-template <typename SamplesIterator>
+template <samples_iterator SamplesIterator>
 auto compute_variance(SamplesIterator samples_range_first, SamplesIterator samples_range_last) ->
     typename std::iterator_traits<SamplesIterator>::value_type {
     using DataType = typename std::iterator_traits<SamplesIterator>::value_type;
