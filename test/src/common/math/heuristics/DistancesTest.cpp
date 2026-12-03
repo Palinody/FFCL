@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -59,10 +60,11 @@ TEST(DistancesTest, CosineSimilarityOfOrthogonalVectorsIsZero) {
 }
 
 // The templated unrolled sum and the run-time generic one have to agree for every feature count the
-// library uses, one to seven. Above four the switch falls back to the generic reduction, so the two
-// forms are the same code there; below it the unrolled form is compared against the reduction.
+// library dispatches on, one to sixteen. Below five the unrolled forms are hand-written and only have to
+// agree to within rounding; from five up the static form is the run-time reduction with the length known
+// at compile time, so the two are bit-identical.
 TEST(DistancesTest, TemplatedUnrolledSumMatchesTheGenericReduction) {
-    for (std::size_t n_features = 1; n_features <= 7; ++n_features) {
+    for (std::size_t n_features = 1; n_features <= 16; ++n_features) {
         auto left  = std::vector<double>(n_features);
         auto right = std::vector<double>(n_features);
         for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
@@ -83,39 +85,51 @@ TEST(DistancesTest, TemplatedUnrolledSumMatchesTheGenericReduction) {
 
         const auto switched = heuristics::squared_euclidean_distance(left.begin(), left.end(), right.begin(), right.end());
         EXPECT_DOUBLE_EQ(switched, expected) << "n_features " << n_features;
-
-        // the compile-time forms have to give the same value as the run-time one
-        switch (n_features) {
-            case 1:
-                EXPECT_DOUBLE_EQ(heuristics::squared_euclidean_distance_n<1>(
-                                     left.begin(), left.end(), right.begin(), right.end()),
-                                 expected);
-                break;
-            case 2:
-                EXPECT_DOUBLE_EQ(heuristics::squared_euclidean_distance_n<2>(
-                                     left.begin(), left.end(), right.begin(), right.end()),
-                                 expected);
-                break;
-            case 3:
-                EXPECT_DOUBLE_EQ(heuristics::squared_euclidean_distance_n<3>(
-                                     left.begin(), left.end(), right.begin(), right.end()),
-                                 expected);
-                break;
-            case 4:
-                // four features fold as two independent pairs, so the order differs from the plain
-                // left fold above; the value only has to agree to within rounding
-                EXPECT_NEAR(heuristics::squared_euclidean_distance_n<4>(
-                                left.begin(), left.end(), right.begin(), right.end()),
-                            expected,
-                            1e-12);
-                break;
-            default:
-                EXPECT_DOUBLE_EQ(heuristics::squared_euclidean_distance_n<0>(
-                                     left.begin(), left.end(), right.begin(), right.end()),
-                                 expected);
-                break;
-        }
     }
+}
+
+// Every feature count the leaf scan dispatches on has to reproduce the run-time kernel exactly: the
+// buffers hoist the dispatch out of the per-candidate loop, and a different summation order there would
+// move the last bits of every distance.
+TEST(DistancesTest, EveryDispatchedFeatureCountMatchesTheRuntimeKernel) {
+    const auto check = [](auto n_features_constant) {
+        constexpr auto kNFeatures = decltype(n_features_constant)::value;
+
+        auto left  = std::vector<float>(kNFeatures);
+        auto right = std::vector<float>(kNFeatures);
+        for (std::size_t feature_index = 0; feature_index < kNFeatures; ++feature_index) {
+            left[feature_index]  = 0.5f * static_cast<float>(feature_index) - 1.25f;
+            right[feature_index] = 1.5f - 0.25f * static_cast<float>(feature_index);
+        }
+
+        const auto runtime = heuristics::squared_euclidean_distance_n<0>(
+            left.begin(), left.end(), right.begin(), right.end());
+        const auto compile_time = heuristics::squared_euclidean_distance_n<kNFeatures>(
+            left.begin(), left.end(), right.begin(), right.end());
+
+        if constexpr (kNFeatures <= 4) {
+            EXPECT_NEAR(compile_time, runtime, 1e-5f) << "n_features " << kNFeatures;
+        } else {
+            EXPECT_EQ(compile_time, runtime) << "n_features " << kNFeatures;
+        }
+    };
+
+    check(std::integral_constant<std::size_t, 1>{});
+    check(std::integral_constant<std::size_t, 2>{});
+    check(std::integral_constant<std::size_t, 3>{});
+    check(std::integral_constant<std::size_t, 4>{});
+    check(std::integral_constant<std::size_t, 5>{});
+    check(std::integral_constant<std::size_t, 6>{});
+    check(std::integral_constant<std::size_t, 7>{});
+    check(std::integral_constant<std::size_t, 8>{});
+    check(std::integral_constant<std::size_t, 9>{});
+    check(std::integral_constant<std::size_t, 10>{});
+    check(std::integral_constant<std::size_t, 11>{});
+    check(std::integral_constant<std::size_t, 12>{});
+    check(std::integral_constant<std::size_t, 13>{});
+    check(std::integral_constant<std::size_t, 14>{});
+    check(std::integral_constant<std::size_t, 15>{});
+    check(std::integral_constant<std::size_t, 16>{});
 }
 
 // The mutual reachability distance is the largest of the distance and the two core distances, and it

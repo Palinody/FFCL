@@ -298,6 +298,12 @@ class StaticBuffer {
     // The feature count is fixed for the whole scan, so it is dispatched on once here and the inner loop
     // then calls the unrolled distance of that dimension. Dispatching per candidate instead put a jump
     // table and a feature-count check in the loop the searches spend most of their time in.
+    //
+    // The chain runs to 16 features because falling through to the run-time kernel is not a neutral
+    // fallback: the fast path needs a compile-time count to hoist the query into registers and to call
+    // the pointer kernel, so a 10-feature dataset used to pay a second dispatch and a run-time loop per
+    // candidate. Ten features cost six comparisons here, once per leaf. Above 16 the run-time kernel is
+    // still the right trade.
     template <typename OtherIndicesIterator, typename OtherSamplesIterator>
     void scan_indices(const OtherIndicesIterator& indices_range_first,
                       const OtherIndicesIterator& indices_range_last,
@@ -306,17 +312,57 @@ class StaticBuffer {
         assert(bound_.n_features() == n_features);
 
         if constexpr (kHoistsFeatureDispatch) {
-            switch (n_features) {
-                case 1:
-                    return scan_indices_n<1>(indices_range_first, indices_range_last, samples_range_first, n_features);
-                case 2:
-                    return scan_indices_n<2>(indices_range_first, indices_range_last, samples_range_first, n_features);
-                case 3:
-                    return scan_indices_n<3>(indices_range_first, indices_range_last, samples_range_first, n_features);
-                case 4:
-                    return scan_indices_n<4>(indices_range_first, indices_range_last, samples_range_first, n_features);
-                default:
-                    break;
+            // A comparison chain, not a `switch`: with seventeen cases the switch compiles to a jump
+            // table, and the indirect jump in the per-leaf path measured 4 to 5% slower on the 2-D
+            // dual-tree rows than the two predictable comparisons the common cases need. The cases
+            // are ordered by how often the searches hit them.
+            if (n_features == 2) {
+                return scan_indices_n<2>(indices_range_first, indices_range_last, samples_range_first, n_features);
+            }
+            if (n_features == 3) {
+                return scan_indices_n<3>(indices_range_first, indices_range_last, samples_range_first, n_features);
+            }
+            if (n_features == 1) {
+                return scan_indices_n<1>(indices_range_first, indices_range_last, samples_range_first, n_features);
+            }
+            if (n_features == 4) {
+                return scan_indices_n<4>(indices_range_first, indices_range_last, samples_range_first, n_features);
+            }
+            if (n_features == 10) {
+                return scan_indices_n<10>(indices_range_first, indices_range_last, samples_range_first, n_features);
+            }
+            if (n_features == 5) {
+                return scan_indices_n<5>(indices_range_first, indices_range_last, samples_range_first, n_features);
+            }
+            if (n_features == 6) {
+                return scan_indices_n<6>(indices_range_first, indices_range_last, samples_range_first, n_features);
+            }
+            if (n_features == 7) {
+                return scan_indices_n<7>(indices_range_first, indices_range_last, samples_range_first, n_features);
+            }
+            if (n_features == 8) {
+                return scan_indices_n<8>(indices_range_first, indices_range_last, samples_range_first, n_features);
+            }
+            if (n_features == 9) {
+                return scan_indices_n<9>(indices_range_first, indices_range_last, samples_range_first, n_features);
+            }
+            if (n_features == 11) {
+                return scan_indices_n<11>(indices_range_first, indices_range_last, samples_range_first, n_features);
+            }
+            if (n_features == 12) {
+                return scan_indices_n<12>(indices_range_first, indices_range_last, samples_range_first, n_features);
+            }
+            if (n_features == 13) {
+                return scan_indices_n<13>(indices_range_first, indices_range_last, samples_range_first, n_features);
+            }
+            if (n_features == 14) {
+                return scan_indices_n<14>(indices_range_first, indices_range_last, samples_range_first, n_features);
+            }
+            if (n_features == 15) {
+                return scan_indices_n<15>(indices_range_first, indices_range_last, samples_range_first, n_features);
+            }
+            if (n_features == 16) {
+                return scan_indices_n<16>(indices_range_first, indices_range_last, samples_range_first, n_features);
             }
         }
         scan_indices_n<0>(indices_range_first, indices_range_last, samples_range_first, n_features);

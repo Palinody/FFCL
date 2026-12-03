@@ -119,11 +119,16 @@ auto squared_euclidean_distance_n(const LeftFeaturesIterator&  left_features_ran
     } else {
         common::ignore_parameters(left_features_range_last, right_features_range_last);
 
-        auto sum = squared_difference(left_features_range_first[0], right_features_range_first[0]);
-        for (std::size_t feature_index = 1; feature_index < NFeatures; ++feature_index) {
-            sum = fold_in(left_features_range_first[feature_index], right_features_range_first[feature_index], sum);
-        }
-        return static_cast<ResultType>(sum);
+        // Above four features the fold is the run-time kernel's own: the same `transform_reduce` over the
+        // same `squared_difference`, only with the length known at compile time so the loop is unrolled
+        // and the two pointers stay in registers. Writing it as a plain `fma` fold instead would change
+        // the summation order and with it the last bits of every distance.
+        return std::transform_reduce(left_features_range_first,
+                                     left_features_range_first + NFeatures,
+                                     right_features_range_first,
+                                     static_cast<ResultType>(0),
+                                     std::plus<>(),
+                                     squared_difference);
     }
 }
 
