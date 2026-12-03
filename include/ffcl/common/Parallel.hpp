@@ -5,8 +5,6 @@
 // OpenMP is only linked when `THREADS_ENABLED` is on, so every helper here degrades to the sequential
 // form in the default build instead of guarding each call site.
 
-#include "ffcl/common/Utils.hpp"
-
 #include <algorithm>
 #include <cstddef>
 
@@ -37,8 +35,7 @@ inline auto thread_index() -> std::size_t {
 // `body(index)` for every index of [0, count), on several threads when the build has them and the
 // range is long enough to pay for the team. `body` may write anything that belongs to its own index.
 template <typename Body>
-void parallel_for_indices(std::size_t count, std::size_t min_parallel, Body body) {
-    common::ignore_parameters(min_parallel);
+void parallel_for_indices(std::size_t count, [[maybe_unused]] std::size_t min_parallel, Body body) {
 #if defined(_OPENMP) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(dynamic, 8) if (count >= min_parallel)
 #endif
@@ -50,9 +47,9 @@ void parallel_for_indices(std::size_t count, std::size_t min_parallel, Body body
 // `body(index)` for every index of [0, count), summed. The partial sums are combined in thread order,
 // so the result does not depend on how the work was scheduled.
 template <typename Value, typename Body>
-auto parallel_sum_indices(std::size_t count, std::size_t min_parallel, Value init, Body body) -> Value {
+auto parallel_sum_indices(std::size_t count, [[maybe_unused]] std::size_t min_parallel, Value init, Body body)
+    -> Value {
     auto total = init;
-    common::ignore_parameters(min_parallel);
 #if defined(_OPENMP) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(dynamic, 8) reduction(+ : total) if (count >= min_parallel)
 #endif

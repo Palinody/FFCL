@@ -7,8 +7,6 @@
 // how a candidate is built, what one step returns, and what "unchanged" means: KMeans compares the
 // centroids within its tolerance, KMedoids compares the medoids exactly. All three are passed in.
 
-#include "ffcl/common/Utils.hpp"
-
 #include "ffcl/common/math/statistics/Statistics.hpp"
 
 #include <algorithm>
@@ -98,7 +96,7 @@ auto run_restarts(const std::size_t     n_candidates,
         }
     }
 
-    const auto best_index = common::math::statistics::argmin(losses.begin(), losses.end());
+    const auto best_index = common::math::statistics::argmin(losses);
 
     return {best_index, std::move(states)};
 }

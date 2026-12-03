@@ -1,25 +1,14 @@
 #pragma once
 
-// The data structures: bounds, vectors, matrices, union-find, grids, trees and graphs.
+// The data structures: bounds, vectors, matrices, union-find, grids, trees, graphs and range images.
 
 // Umbrella header: include this instead of the individual headers below.
 
 #include "ffcl/datastruct/ConcurrentUnionFind.hpp"
-#include "ffcl/datastruct/Interval.hpp"
 #include "ffcl/datastruct/UnionFind.hpp"
-#include "ffcl/datastruct/bounds/AABB.hpp"
-#include "ffcl/datastruct/bounds/AABBSegmentsView.hpp"
-#include "ffcl/datastruct/bounds/AABBWithCentroid.hpp"
 #include "ffcl/datastruct/bounds/Ball.hpp"
-#include "ffcl/datastruct/bounds/BoxDistances.hpp"
-#include "ffcl/datastruct/bounds/StaticBound.hpp"
-#include "ffcl/datastruct/bounds/StaticBoundWithCentroid.hpp"
-#include "ffcl/datastruct/bounds/UnboundedBall.hpp"
-#include "ffcl/datastruct/bounds/distances/MinDistance.hpp"
-#include "ffcl/datastruct/bounds/segment/LowerBoundAndLength.hpp"
-#include "ffcl/datastruct/bounds/segment/LowerBoundAndUpperBound.hpp"
-#include "ffcl/datastruct/bounds/segment/StaticSegment.hpp"
-#include "ffcl/datastruct/bounds/segment/distances/MinDistance.hpp"
+#include "ffcl/datastruct/bounds/Box.hpp"
+#include "ffcl/datastruct/bounds/Segment.hpp"
 #include "ffcl/datastruct/graph/spanning_tree/BoruvkasAlgorithm.hpp"
 #include "ffcl/datastruct/graph/spanning_tree/ComponentShortestEdges.hpp"
 #include "ffcl/datastruct/graph/spanning_tree/CoreDistances.hpp"
@@ -33,13 +22,10 @@
 #include "ffcl/datastruct/tree/LeafVisitor.hpp"
 #include "ffcl/datastruct/tree/condensed_cluster_tree/CondensedClusterNode.hpp"
 #include "ffcl/datastruct/tree/condensed_cluster_tree/CondensedClusterTree.hpp"
-#include "ffcl/datastruct/tree/kdtree/KDNodeView.hpp"
+#include "ffcl/datastruct/tree/kdtree/KDNode.hpp"
 #include "ffcl/datastruct/tree/kdtree/KDTree.hpp"
 #include "ffcl/datastruct/tree/kdtree/KDTreeAlgorithms.hpp"
 #include "ffcl/datastruct/tree/kdtree/policy/AxisSelectionPolicy.hpp"
 #include "ffcl/datastruct/tree/kdtree/policy/SplittingRulePolicy.hpp"
 #include "ffcl/datastruct/tree/single_linkage_cluster_tree/SingleLinkageClusterNode.hpp"
 #include "ffcl/datastruct/tree/single_linkage_cluster_tree/SingleLinkageClusterTree.hpp"
-#include "ffcl/datastruct/vector/FeaturesMask.hpp"
-#include "ffcl/datastruct/vector/FeaturesVector.hpp"
-#include "ffcl/datastruct/vector/SmallVector.hpp"

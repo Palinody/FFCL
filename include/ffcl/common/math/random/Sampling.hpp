@@ -1,178 +1,132 @@
 #pragma once
 
-#include "ffcl/common/Utils.hpp"
+#include "ffcl/common/Views.hpp"
 #include "ffcl/common/math/random/Distributions.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cstddef>
+#include <limits>
+#include <numeric>
+#include <ranges>
+#include <span>
+#include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace ffcl::common::math::random {
 
-// https://en.wikipedia.org/wiki/Fisher%E2%80%93Yates_shuffle
-template <typename Iterator>
-auto select_n_elements(const Iterator& first, const Iterator& last, std::size_t n_elements) {
-    auto selected_elements = std::vector(first, last);
+// `n_elements` distinct elements of `values`, drawn uniformly (a partial Fisher-Yates shuffle of a copy).
+template <std::ranges::forward_range Range>
+auto select_n_elements(const Range& values, std::size_t n_elements) {
+    auto selected_elements = std::vector<std::ranges::range_value_t<Range>>(std::ranges::begin(values), std::ranges::end(values));
 
-    // Partial Fisher-Yates: swap each position with a uniformly drawn position from the part of the
-    // range not yet fixed. Drawing only from [element_index, n_elements) drew from the first n_elements
-    // elements, so the "random" selection was always a permutation of those.
     for (std::size_t element_index = 0; element_index < n_elements; ++element_index) {
         std::swap(selected_elements[element_index],
                   selected_elements[uniform_distribution{element_index, selected_elements.size() - 1}()]);
     }
-    // Resize the vector to keep only the first n_elements elements
     selected_elements.resize(n_elements);
-
     return selected_elements;
 }
 
+// `n_choices` distinct values of [interval.first, interval.second).
 template <typename Data>
 std::vector<Data> make_n_elements_from_interval(std::size_t n_choices, const std::pair<Data, Data>& interval) {
+    assert(interval.first <= interval.second && "The interval must not be reversed.");
+
     const std::size_t interval_length = interval.second - interval.first;
 
-    assert(interval.first <= interval.second &&
-           "The first value of the interval should be less or equal than the second.");
+    assert(interval_length >= n_choices && "The interval must hold at least the requested number of choices.");
 
-    assert(interval_length >= n_choices &&
-           "The number of random choice should be less or equal than the interval candidates.");
-
-    std::vector<Data> elements(interval_length);
-    // Initialize elements with sequential values
+    auto elements = std::vector<Data>(interval_length);
     std::iota(elements.begin(), elements.end(), static_cast<Data>(interval.first));
 
-    return select_n_elements(elements.begin(), elements.end(), n_choices);
+    return select_n_elements(elements, n_choices);
 }
 
-template <typename SamplesIterator>
-auto select_random_sample(const SamplesIterator& samples_range_first,
-                          const SamplesIterator& samples_range_last,
-                          std::size_t            n_features)
-    -> std::vector<typename std::iterator_traits<SamplesIterator>::value_type> {
-    using DataType = typename std::iterator_traits<SamplesIterator>::value_type;
+// The features of one sample drawn uniformly.
+template <samples_view Samples>
+auto select_random_sample(const Samples& samples) -> std::vector<feature_type_t<Samples>> {
+    const auto sample = row(samples, uniform_distribution<std::size_t>(0, n_samples(samples) - 1)());
 
-    const auto n_samples = get_n_samples(samples_range_first, samples_range_last, n_features);
-    // selects an index w.r.t. an uniform random distribution [0, n_samples)
-    auto index_select = uniform_distribution<std::size_t>(0, n_samples - 1);
-    // pick the initial index that represents the first cluster
-    const std::size_t random_index = index_select();
-
-    return std::vector<DataType>(samples_range_first + random_index * n_features,
-                                 samples_range_first + random_index * n_features + n_features);
+    return std::vector<feature_type_t<Samples>>(sample.begin(), sample.end());
 }
 
-template <typename SamplesIterator>
-auto select_n_random_samples(const SamplesIterator& samples_range_first,
-                             const SamplesIterator& samples_range_last,
-                             std::size_t            n_features,
-                             std::size_t            n_choices)
-    -> std::vector<typename std::iterator_traits<SamplesIterator>::value_type> {
-    using DataType = typename std::iterator_traits<SamplesIterator>::value_type;
+// The features of `n_choices` distinct samples drawn uniformly, one after the other.
+template <samples_view Samples>
+auto select_n_random_samples(const Samples& samples, std::size_t n_choices) -> std::vector<feature_type_t<Samples>> {
+    n_choices = std::min(n_choices, n_samples(samples));
 
-    const auto n_samples = get_n_samples(samples_range_first, samples_range_last, n_features);
-    // clip n_choices to prevent overflows
-    n_choices = std::min(n_choices, n_samples);
-    // return n_choices distinctive indices from the pool of indices defined by the desired indices range
-    const auto random_distinct_indices = make_n_elements_from_interval<std::size_t>(n_choices, {0, n_samples});
+    const auto indices = make_n_elements_from_interval<std::size_t>(n_choices, {0, n_samples(samples)});
 
-    auto random_samples = std::vector<DataType>(n_choices * n_features);
+    auto random_samples = std::vector<feature_type_t<Samples>>();
+    random_samples.reserve(n_choices * n_features(samples));
 
-    for (std::size_t sample_index = 0; sample_index < n_choices; ++sample_index) {
-        std::copy(samples_range_first + random_distinct_indices[sample_index] * n_features,
-                  samples_range_first + random_distinct_indices[sample_index] * n_features + n_features,
-                  random_samples.begin() + sample_index * n_features);
+    for (const auto index : indices) {
+        const auto sample = row(samples, index);
+        random_samples.insert(random_samples.end(), sample.begin(), sample.end());
     }
     return random_samples;
 }
 
-template <typename IndicesIterator, typename SamplesIterator>
-auto select_n_random_samples_from_indices(const IndicesIterator& index_first,
-                                          const IndicesIterator& index_last,
-                                          const SamplesIterator& samples_range_first,
-                                          const SamplesIterator& samples_range_last,
-                                          std::size_t            n_features,
-                                          std::size_t            n_choices)
-    -> std::vector<typename std::iterator_traits<SamplesIterator>::value_type> {
-    using DataType = typename std::iterator_traits<SamplesIterator>::value_type;
+// The features of `n_choices` distinct samples among the ones `indices` lists. The iterator version called
+// `select_n_elements` with a missing argument and did not compile.
+template <indices_span Indices, samples_view Samples>
+auto select_n_random_samples_from_indices(const Indices& indices, const Samples& samples, std::size_t n_choices)
+    -> std::vector<feature_type_t<Samples>> {
+    n_choices = std::min(n_choices, indices.size());
 
-    ignore_parameters(samples_range_last);
+    const auto selected = select_n_elements(indices, n_choices);
 
-    const std::size_t n_samples = std::distance(index_first, index_last);
-    // clip n_choices to prevent overflows
-    n_choices = std::min(n_choices, n_samples);
-    // return n_choices distinctive indices from the pool of indices defined by the desired indices range
-    const auto random_distinct_indices = select_n_elements(index_first, index_last);
+    auto random_samples = std::vector<feature_type_t<Samples>>();
+    random_samples.reserve(n_choices * n_features(samples));
 
-    auto random_samples = std::vector<DataType>(n_choices * n_features);
-
-    for (std::size_t sample_index = 0; sample_index < n_choices; ++sample_index) {
-        std::copy(samples_range_first + random_distinct_indices[sample_index] * n_features,
-                  samples_range_first + random_distinct_indices[sample_index] * n_features + n_features,
-                  random_samples.begin() + sample_index * n_features);
+    for (const auto index : selected) {
+        const auto sample = row(samples, static_cast<std::size_t>(index));
+        random_samples.insert(random_samples.end(), sample.begin(), sample.end());
     }
     return random_samples;
 }
 
-template <typename SamplesIterator>
-auto init_spatial_uniform(const SamplesIterator& samples_range_first,
-                          const SamplesIterator& samples_range_last,
-                          std::size_t            n_features,
-                          std::size_t            n_centroids)
-    -> std::vector<typename std::iterator_traits<SamplesIterator>::value_type> {
-    using DataType = typename std::iterator_traits<SamplesIterator>::value_type;
+// `n_centroids` points drawn uniformly in the bounding box of the samples. The upper bounds started at
+// `numeric_limits::min()`, the smallest positive value for floating point types, so a feature whose values
+// are all negative got a box ending above zero; they start at `lowest()` now.
+template <samples_view Samples>
+auto init_spatial_uniform(const Samples& samples, std::size_t n_centroids) -> std::vector<feature_type_t<Samples>> {
+    using DataType = feature_type_t<Samples>;
 
-    const std::size_t n_samples = get_n_samples(samples_range_first, samples_range_last, n_features);
+    const auto n_features_value = n_features(samples);
 
-    auto centroids = std::vector<DataType>(n_centroids * n_features);
+    auto min_buffer = std::vector<DataType>(n_features_value, std::numeric_limits<DataType>::max());
+    auto max_buffer = std::vector<DataType>(n_features_value, std::numeric_limits<DataType>::lowest());
 
-    // row vector buffers to keep track of min-max values
-    auto min_buffer = std::vector<DataType>(n_features, std::numeric_limits<DataType>::max());
-    auto max_buffer = std::vector<DataType>(n_features, std::numeric_limits<DataType>::min());
-
-    for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
-        for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
-            const auto curr_elem      = samples_range_first[feature_index + sample_index * n_features];
-            min_buffer[feature_index] = std::min(curr_elem, min_buffer[feature_index]);
-            max_buffer[feature_index] = std::max(curr_elem, max_buffer[feature_index]);
+    for (std::size_t sample_index = 0; sample_index < n_samples(samples); ++sample_index) {
+        for (std::size_t feature_index = 0; feature_index < n_features_value; ++feature_index) {
+            const auto value          = element(samples, sample_index, feature_index);
+            min_buffer[feature_index] = std::min(value, min_buffer[feature_index]);
+            max_buffer[feature_index] = std::max(value, max_buffer[feature_index]);
         }
     }
-    using UniformDistributionPtr = typename std::unique_ptr<uniform_distribution<DataType>>;
-    // initialize a uniform random generatore w.r.t. each feature
-    auto random_buffer = std::vector<UniformDistributionPtr>(n_features);
-    for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
-        random_buffer[feature_index] =
-            std::make_unique<uniform_distribution<DataType>>(min_buffer[feature_index], max_buffer[feature_index]);
+    auto distributions = std::vector<uniform_distribution<DataType>>();
+    distributions.reserve(n_features_value);
+
+    for (std::size_t feature_index = 0; feature_index < n_features_value; ++feature_index) {
+        distributions.emplace_back(min_buffer[feature_index], max_buffer[feature_index]);
     }
+    auto centroids = std::vector<DataType>(n_centroids * n_features_value);
+
     for (std::size_t centroid_index = 0; centroid_index < n_centroids; ++centroid_index) {
-        for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
-            // generate a centroid position that lies in the [min, max] range
-            centroids[feature_index + centroid_index * n_features] = (*random_buffer[feature_index])();
+        for (std::size_t feature_index = 0; feature_index < n_features_value; ++feature_index) {
+            centroids[centroid_index * n_features_value + feature_index] = distributions[feature_index]();
         }
     }
     return centroids;
 }
 
-template <typename SamplesIterator>
-auto init_uniform(const SamplesIterator& samples_range_first,
-                  const SamplesIterator& samples_range_last,
-                  std::size_t            n_features,
-                  std::size_t n_centroids) -> std::vector<typename std::iterator_traits<SamplesIterator>::value_type> {
-    using DataType = typename std::iterator_traits<SamplesIterator>::value_type;
-
-    const std::size_t n_samples = get_n_samples(samples_range_first, samples_range_last, n_features);
-
-    auto centroids = std::vector<DataType>(n_centroids * n_features);
-
-    const auto indices = make_n_elements_from_interval<std::size_t>(n_centroids, {0, n_samples});
-
-    for (std::size_t centroid_index = 0; centroid_index < n_centroids; ++centroid_index) {
-        const auto index = indices[centroid_index];
-        for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
-            centroids[centroid_index * n_features + feature_index] =
-                samples_range_first[index * n_features + feature_index];
-        }
-    }
-    return centroids;
+// `n_centroids` distinct samples drawn uniformly, as centroids one after the other.
+template <samples_view Samples>
+auto init_uniform(const Samples& samples, std::size_t n_centroids) -> std::vector<feature_type_t<Samples>> {
+    return select_n_random_samples(samples, n_centroids);
 }
 
 }  // namespace ffcl::common::math::random
