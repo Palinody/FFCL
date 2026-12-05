@@ -3,17 +3,16 @@
 // `std::mdspan` and its companions, from the standard library when it has them and from the small
 // implementation below otherwise.
 //
-// `<mdspan>` ships with GCC 16's libstdc++, in C++23 mode. The library still has to build with GCC 11.4,
-// whose standard library has no such header, so this header provides the subset the library uses in
-// `namespace std` when the real one is missing: `extents`, `dextents`, the two layouts, `default_accessor`
-// and `mdspan` itself, for the ranks and the layouts the library instantiates. Everything above this
-// header is written against `std::mdspan` and does not know which of the two it gets.
-
+// The header existing is not enough: a standard library can ship `<mdspan>` and leave it empty below C++23 (as
+// libstdc++ does in C++20 mode), so the feature-test macro the header defines decides.
 #if defined(__has_include)
 #if __has_include(<mdspan>)
 #include <mdspan>
-#define FFCL_HAS_STD_MDSPAN 1
 #endif
+#endif
+
+#if defined(__cpp_lib_mdspan)
+#define FFCL_HAS_STD_MDSPAN 1
 #endif
 
 #ifndef FFCL_HAS_STD_MDSPAN
