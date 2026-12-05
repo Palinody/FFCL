@@ -23,7 +23,8 @@ using Clock = std::chrono::steady_clock;
 
 constexpr std::size_t kTries          = 3;
 constexpr std::size_t kNQueries       = 1000;
-constexpr std::size_t kK              = 2;
+constexpr std::size_t kKnn            = 2;  // kNN rows always use k = 2
+constexpr std::size_t kK              = 2;  // default mutual-reachability k of the MST/HDBSCAN rows
 constexpr double      kRadius         = 0.5;
 constexpr std::size_t kMinSamples     = 5;
 constexpr std::size_t kLeaf           = 40;
@@ -94,6 +95,9 @@ struct Options {
     std::string library;
     std::string workload;
     std::size_t threads = 1;
+    // Mutual-reachability k of the MST and HDBSCAN rows (FFCL's k_nearest_neighbors). The kNN rows
+    // keep kKnn: the scaling matrix varies k for the clustering workloads only.
+    std::size_t k = kK;
 };
 
 inline auto parse_options(int argc, char** argv) -> Options {
@@ -104,6 +108,7 @@ inline auto parse_options(int argc, char** argv) -> Options {
         else if (argument == "--library" && index + 1 < argc) options.library = argv[++index];
         else if (argument == "--workload" && index + 1 < argc) options.workload = argv[++index];
         else if (argument == "--threads" && index + 1 < argc) options.threads = std::stoul(argv[++index]);
+        else if (argument == "--k" && index + 1 < argc) options.k = std::stoul(argv[++index]);
     }
     return options;
 }
@@ -120,8 +125,8 @@ auto for_each_dataset(const Options& options, Body&& body) -> int {
 }
 
 inline void announce(const Options& options) {
-    std::printf("{\"info\": \"library=%s workload=%s threads=%zu\"}\n", options.library.c_str(),
-                options.workload.c_str(), options.threads);
+    std::printf("{\"info\": \"library=%s workload=%s threads=%zu k=%zu\"}\n", options.library.c_str(),
+                options.workload.c_str(), options.threads, options.k);
 }
 
 }  // namespace refbench

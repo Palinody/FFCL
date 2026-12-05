@@ -32,7 +32,7 @@ void run(const Dataset& dataset, const char* workload, std::size_t threads) {
             auto total = 0.0;
             for (std::size_t query = 0; query < kNQueries; ++query) {
                 auto point = PicoPoint(const_cast<double*>(&dataset.data[query * d]), d);
-                tree.search_knn(point, kK, knn);
+                tree.search_knn(point, kKnn, knn);
                 total += knn.back().distance;
             }
             if (total < 0) std::abort();

@@ -33,11 +33,11 @@ void run(const Dataset& dataset, const char* workload, std::size_t threads) {
     index.buildIndex();
 
     auto queries = flann_matrix(const_cast<double*>(dataset.data.data()), kNQueries, d);
-    auto indices = flann_result(new int[kNQueries * kK], kNQueries, kK);
-    auto dists   = flann_dist(new double[kNQueries * kK], kNQueries, kK);
+    auto indices = flann_result(new int[kNQueries * kKnn], kNQueries, kKnn);
+    auto dists   = flann_dist(new double[kNQueries * kKnn], kNQueries, kKnn);
 
     measure("flann", "kdtree", "knn", dataset, kLeaf, threads, [&] {
-        index.knnSearch(queries, indices, dists, static_cast<int>(kK), flann::SearchParams(-1));
+        index.knnSearch(queries, indices, dists, static_cast<int>(kKnn), flann::SearchParams(-1));
     }, "k=2 checks=exhaustive");
 
     delete[] indices.ptr();
