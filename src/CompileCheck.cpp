@@ -3,8 +3,8 @@
 // FFCL is header-only: a template is only compiled where it is used, and a header that merely parses says
 // little about the algorithms inside it. The functions below use each algorithm the way the README does,
 // with float and double features, dynamic and static feature counts (3 keeps DBSCAN's grid path, 4 the tree
-// path), quantized range images and both sensor geometries. Nothing calls them and nothing links the object file; they only have to
-// compile, with g++ and with clang++.
+// path), quantized range images and both sensor geometries. Nothing calls them and nothing links the object
+// file; they only have to compile, with g++ and with clang++.
 
 #include "ffcl.hpp"
 #include "ffcl/common/math/heuristics/SilhouetteMethod.hpp"
