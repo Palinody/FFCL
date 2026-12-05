@@ -3,7 +3,7 @@
 // FFCL is header-only: a template is only compiled where it is used, and a header that merely parses says
 // little about the algorithms inside it. The functions below use each algorithm the way the README does,
 // with float and double features, dynamic and static feature counts (3 keeps DBSCAN's grid path, 4 the tree
-// path) and quantized range images. Nothing calls them and nothing links the object file; they only have to
+// path), quantized range images and both sensor geometries. Nothing calls them and nothing links the object file; they only have to
 // compile, with g++ and with clang++.
 
 #include "ffcl.hpp"
@@ -77,20 +77,30 @@ void clustering_of_every_extent(std::vector<Value>& data) {
     clustering(ffcl::make_samples_view<4>(data));
 }
 
-template <typename Value, typename Label>
-void range_segmentation(const ffcl::datastruct::SensorGeometry& geometry, double scale) {
+template <typename Value, typename Geometry, typename Label>
+void range_segmentation(const Geometry& geometry, double scale) {
     const auto values = std::vector<Value>(geometry.n_pixels());
     const auto mask   = std::vector<std::uint8_t>(geometry.n_pixels());
     const auto image =
         ffcl::datastruct::RangeImageView<Value>(values.begin(), values.end(), geometry.n_columns(), scale);
     const auto classes = ffcl::datastruct::make_range_mask_view(mask.begin(), mask.end(), geometry.n_columns());
 
-    using Segmentation = ffcl::RangeSegmentation<Value, std::size_t, Label>;
+    using Segmentation = ffcl::RangeSegmentation<Value, std::size_t, Label, Geometry>;
     auto segmentation  = Segmentation(geometry);
     segmentation.set_options(
         typename Segmentation::Options().stencil(ffcl::datastruct::PixelStencil::eight_connected()));
-    segmentation.predict(image);
+    auto labels = segmentation.predict(image);
     segmentation.predict(image, classes);
+    segmentation.predict(image, std::span<Label>(labels));
+}
+
+void range_segmentation_of_every_sensor() {
+    const auto scanner = ffcl::datastruct::SensorGeometry::full_turn(0.5, 0.01);
+    const auto camera  = ffcl::datastruct::PinholeGeometry({600.0, 600.0, 320.0, 240.0}, 480, 640);
+    range_segmentation<float, ffcl::datastruct::SensorGeometry, std::uint32_t>(scanner, 1.0);
+    range_segmentation<std::uint16_t, ffcl::datastruct::SensorGeometry, std::uint16_t>(scanner, 0.001);
+    range_segmentation<float, ffcl::datastruct::PinholeGeometry, std::uint32_t>(camera, 1.0);
+    range_segmentation<std::uint16_t, ffcl::datastruct::PinholeGeometry, std::uint64_t>(camera, 0.001);
 }
 
 // External linkage, so the compiler cannot drop the functions unchecked.
@@ -100,9 +110,7 @@ void compile_everything() {
     clustering_of_every_extent(float_data);
     clustering_of_every_extent(double_data);
 
-    const auto scanner = ffcl::datastruct::SensorGeometry::full_turn(0.5, 0.01);
-    range_segmentation<float, std::uint32_t>(scanner, 1.0);
-    range_segmentation<std::uint16_t, std::uint16_t>(scanner, 0.001);
+    range_segmentation_of_every_sensor();
 
     // the bounds are compared by the defaulted operators, which clang's -Wfloat-equal reports inside
     const auto segment = ffcl::datastruct::bounds::Segment<float>{0.0f, 1.0f};

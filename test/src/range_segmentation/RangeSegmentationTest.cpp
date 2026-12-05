@@ -1,11 +1,13 @@
 #include <gtest/gtest.h>
 
+#include "ffcl/datastruct/range_image/PinholeGeometry.hpp"
 #include "ffcl/datastruct/range_image/PixelStencil.hpp"
 #include "ffcl/datastruct/range_image/RangeImage.hpp"
 #include "ffcl/datastruct/range_image/SensorGeometry.hpp"
 #include "ffcl/range_segmentation/RangeSegmentation.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -18,8 +20,10 @@
 
 namespace {
 
+using ffcl::PinholeRangeSegmentation;
 using ffcl::RangeSegmentation;
 using ffcl::datastruct::kPi;
+using ffcl::datastruct::PinholeGeometry;
 using ffcl::datastruct::PixelStencil;
 using ffcl::datastruct::RangeImageView;
 using ffcl::datastruct::RangeMaskView;
@@ -46,8 +50,9 @@ struct ReferenceInput {
     bool                      wraps;
 };
 
+template <typename Geometry>
 auto reference_labels(const ReferenceInput& input,
-                      const SensorGeometry& geometry,
+                      const Geometry&       geometry,
                       double                theta,
                       const PixelStencil&   stencil,
                       std::size_t           min_size,
@@ -585,6 +590,201 @@ TEST(RangeSegmentationTest, MatchesTheReferenceOnAFullTurn) {
         EXPECT_EQ(segmentation.predict(image),
                   reference_labels(input, geometry, theta, stencil, 1, std::numeric_limits<std::size_t>::max()))
             << "trial " << trial;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Pinhole cameras
+// ---------------------------------------------------------------------------------------------------------------
+
+// The reference input of a pinhole image: the ranges along the rays, from the depths and the exact factors.
+auto pinhole_input(const std::vector<float>& values, const PinholeGeometry& geometry) -> ReferenceInput {
+    const auto image = ffcl::datastruct::make_range_image_view(values.begin(), values.end(), geometry.n_columns());
+    auto       input = ReferenceInput{std::vector<double>(values.size()),
+                                std::vector<char>(values.size()),
+                                      {},
+                                geometry.n_rows(),
+                                geometry.n_columns(),
+                                false};
+    for (std::size_t pixel = 0; pixel < values.size(); ++pixel) {
+        const auto row      = static_cast<std::ptrdiff_t>(pixel / geometry.n_columns());
+        const auto column   = static_cast<std::ptrdiff_t>(pixel % geometry.n_columns());
+        input.used[pixel]   = image.is_valid(pixel);
+        input.ranges[pixel] = static_cast<double>(values[pixel]) * geometry.radial_factor(row, column);
+    }
+    return input;
+}
+
+// A plane seen by a pinhole camera: the depth of every pixel on the plane {p : p . normal = offset}.
+auto pinhole_plane(const PinholeGeometry& geometry, const std::array<double, 3>& normal, double offset)
+    -> std::vector<float> {
+    auto depths = std::vector<float>(geometry.n_pixels());
+    for (std::size_t row = 0; row < geometry.n_rows(); ++row) {
+        for (std::size_t column = 0; column < geometry.n_columns(); ++column) {
+            const auto   ray   = geometry.ray(static_cast<std::ptrdiff_t>(row), static_cast<std::ptrdiff_t>(column));
+            const double range = offset / (ray[0] * normal[0] + ray[1] * normal[1] + ray[2] * normal[2]);
+            depths[row * geometry.n_columns() + column] = static_cast<float>(range * ray[2]);
+        }
+    }
+    return depths;
+}
+
+TEST(RangeSegmentationTest, PinholeTwoWallsAreTwoClusters) {
+    const auto geometry = PinholeGeometry{{500.0, 500.0, 20.0, 10.0}, 20, 40};
+    auto       depths   = std::vector<float>(geometry.n_pixels());
+    for (std::size_t pixel = 0; pixel < depths.size(); ++pixel) {
+        depths[pixel] = pixel % geometry.n_columns() < geometry.n_columns() / 2 ? 2.0f : 4.0f;
+    }
+    const auto segmentation = PinholeRangeSegmentation<float>{geometry};
+    const auto labels       = segmentation.predict(
+        ffcl::datastruct::make_range_image_view(depths.begin(), depths.end(), geometry.n_columns()));
+
+    EXPECT_EQ(count_clusters(labels), 2u);
+    EXPECT_EQ(labels.front(), 1u);
+    EXPECT_EQ(labels.back(), 2u);
+}
+
+TEST(RangeSegmentationTest, PinholeSlantedPlaneHoldsUntilItGrazes) {
+    // a plane parallel to the image's y axis and seen at `incidence` from the optical axis: horizontal
+    // neighbours see it at about that angle (a long focal length keeps the rays close to the axis)
+    const auto geometry     = PinholeGeometry{{2000.0, 2000.0, 15.0, 5.0}, 10, 30};
+    const auto segmentation = PinholeRangeSegmentation<float>{geometry};
+    const auto plane        = [&](double incidence) {
+        return pinhole_plane(geometry, {std::cos(incidence), 0.0, std::sin(incidence)}, 3.0 * std::sin(incidence));
+    };
+    const auto facing  = plane(30.0 * kDegree);
+    const auto grazing = plane(2.0 * kDegree);
+
+    EXPECT_EQ(count_clusters(segmentation.predict(
+                  ffcl::datastruct::make_range_image_view(facing.begin(), facing.end(), geometry.n_columns()))),
+              1u);
+    EXPECT_EQ(count_clusters(segmentation.predict(
+                  ffcl::datastruct::make_range_image_view(grazing.begin(), grazing.end(), geometry.n_columns()))),
+              geometry.n_columns());
+}
+
+TEST(RangeSegmentationTest, PinholeAxialDepthIsTurnedIntoRange) {
+    // A wall facing a wide-angle camera, at the same depth everywhere. Far off the axis the rays graze it
+    // (11 degrees at the edges, 5 focal lengths off the axis), so with theta = 15 degrees the edges fall
+    // apart. Read as ranges, the same values are a sphere around the camera, which never grazes.
+    const auto intrinsics = PinholeGeometry::Intrinsics{4.0, 4.0, 20.0, 1.0};
+    const auto depth      = PinholeGeometry{intrinsics, 3, 41};
+    const auto range      = PinholeGeometry{intrinsics, 3, 41, PinholeGeometry::Measure::range};
+    const auto values     = std::vector<float>(depth.n_pixels(), 2.0f);
+    const auto image      = ffcl::datastruct::make_range_image_view(values.begin(), values.end(), depth.n_columns());
+    const auto options    = PinholeRangeSegmentation<float>::Options{}.angle_threshold(15.0 * kDegree);
+
+    const auto from_depth = PinholeRangeSegmentation<float>{depth, options}.predict(image);
+    EXPECT_GT(count_clusters(from_depth), 1u);
+    EXPECT_EQ(from_depth[20], from_depth[19]);  // the centre holds
+    EXPECT_NE(from_depth[0], from_depth[1]);    // the edge does not
+    EXPECT_EQ(from_depth,
+              reference_labels(pinhole_input(values, depth),
+                               depth,
+                               15.0 * kDegree,
+                               PixelStencil::four_connected(),
+                               1,
+                               std::numeric_limits<std::size_t>::max()));
+
+    EXPECT_EQ(count_clusters(PinholeRangeSegmentation<float>{range, options}.predict(image)), 1u);
+}
+
+TEST(RangeSegmentationTest, PinholeRangeLimitsApplyToTheDepth) {
+    // 2 m deep, but 2.5 m along the ray at the edge of this camera: the limits compare the depth
+    const auto geometry = PinholeGeometry{{4.0, 4.0, 1.0, 0.0}, 1, 3};
+    const auto values   = std::vector<float>(3, 2.0f);
+    const auto image    = ffcl::datastruct::make_range_image_view(values.begin(), values.end(), geometry.n_columns());
+    auto       segmentation = PinholeRangeSegmentation<float>{geometry};
+
+    segmentation.set_options(PinholeRangeSegmentation<float>::Options{}.range_limits(1.9, 2.1));
+    EXPECT_EQ(segmentation.predict(image), (std::vector<std::uint32_t>{1, 1, 1}));
+    segmentation.set_options(PinholeRangeSegmentation<float>::Options{}.range_limits(2.2, 3.0));
+    EXPECT_EQ(segmentation.predict(image), (std::vector<std::uint32_t>{0, 0, 0}));
+}
+
+TEST(RangeSegmentationTest, PinholeQuantizedMillimetresGiveTheSameLabelsAsMetres) {
+    std::mt19937 rng{17};
+    const auto   geometry    = PinholeGeometry{{300.0, 320.0, 22.0, 14.0}, 30, 50};
+    auto         metres      = random_ranges(geometry.n_rows(), geometry.n_columns(), rng);
+    auto         millimetres = std::vector<std::uint16_t>(metres.size());
+    for (std::size_t pixel = 0; pixel < metres.size(); ++pixel) {
+        const bool valid   = RangeImageView<float>::is_valid_value(metres[pixel]);
+        millimetres[pixel] = valid ? static_cast<std::uint16_t>(std::lround(metres[pixel] * 1000.0f)) : 0;
+        metres[pixel]      = static_cast<float>(millimetres[pixel]) * 0.001f;
+    }
+    const auto from_metres = PinholeRangeSegmentation<float>{geometry}.predict(
+        ffcl::datastruct::make_range_image_view(metres.begin(), metres.end(), geometry.n_columns()));
+    const auto from_millimetres = PinholeRangeSegmentation<std::uint16_t>{geometry}.predict(
+        ffcl::datastruct::make_range_image_view(millimetres.begin(), millimetres.end(), geometry.n_columns(), 0.001));
+    EXPECT_EQ(from_metres, from_millimetres);
+}
+
+TEST(RangeSegmentationTest, PinholeKeepsItsFactorsAcrossSetOptions) {
+    std::mt19937 rng{19};
+    const auto   geometry = PinholeGeometry{{40.0, 40.0, 25.0, 15.0}, 30, 50};
+    const auto   depths   = random_ranges(geometry.n_rows(), geometry.n_columns(), rng);
+    const auto   image    = ffcl::datastruct::make_range_image_view(depths.begin(), depths.end(), geometry.n_columns());
+    const auto   options  = PinholeRangeSegmentation<float>::Options{}
+                             .angle_threshold(6.0 * kDegree)
+                             .stencil(PixelStencil::eight_connected());
+
+    auto reused = PinholeRangeSegmentation<float>{geometry};
+    reused.set_options(options);
+    EXPECT_EQ(reused.predict(image), (PinholeRangeSegmentation<float>{geometry, options}.predict(image)));
+}
+
+TEST(RangeSegmentationTest, PinholeRejectsAnImageOfAnotherSize) {
+    const auto geometry     = PinholeGeometry{{100.0, 100.0, 1.0, 1.0}, 3, 4};
+    const auto values       = std::vector<float>(12, 1.0f);
+    const auto segmentation = PinholeRangeSegmentation<float>{geometry};
+    EXPECT_THROW(segmentation.predict(ffcl::datastruct::make_range_image_view(values.begin(), values.end(), 3)),
+                 std::invalid_argument);
+}
+
+TEST(RangeSegmentationTest, PinholeMatchesTheReference) {
+    std::mt19937 rng{23};
+    // a short focal length and an off-centre principal point, so the angles between rays change across the
+    // image and an error in the per-pixel table shows
+    const auto intrinsics = PinholeGeometry::Intrinsics{35.0, 30.0, 12.5, 30.0};
+
+    for (int trial = 0; trial < 20; ++trial) {
+        const auto measure  = trial % 2 ? PinholeGeometry::Measure::range : PinholeGeometry::Measure::axial_depth;
+        const auto geometry = PinholeGeometry{intrinsics, 24, 48, measure};
+        const auto values   = random_ranges(geometry.n_rows(), geometry.n_columns(), rng);
+        auto       classes  = std::vector<std::uint8_t>(values.size());
+        for (auto& value : classes) {
+            value = static_cast<std::uint8_t>(rng() % 3);
+        }
+
+        const double theta = (3.0 + 4.0 * (trial % 5)) * kDegree;
+        const auto   stencil =
+            trial % 3 ? PixelStencil::eight_connected(1 + trial % 2) : PixelStencil::four_connected(1 + trial % 3);
+        const auto min_size = std::size_t(1 + trial % 4);
+        const auto max_size = trial % 3 ? std::numeric_limits<std::size_t>::max() : std::size_t{200};
+
+        const auto segmentation = PinholeRangeSegmentation<float>{geometry,
+                                                                  PinholeRangeSegmentation<float>::Options{}
+                                                                      .angle_threshold(theta)
+                                                                      .stencil(stencil)
+                                                                      .min_cluster_size(min_size)
+                                                                      .max_cluster_size(max_size)};
+        const auto image = ffcl::datastruct::make_range_image_view(values.begin(), values.end(), geometry.n_columns());
+
+        auto input = pinhole_input(values, geometry);
+        EXPECT_EQ(segmentation.predict(image), reference_labels(input, geometry, theta, stencil, min_size, max_size))
+            << "trial " << trial;
+
+        for (std::size_t pixel = 0; pixel < values.size(); ++pixel) {
+            if (classes[pixel] == 0) {
+                input.used[pixel] = 0;
+            }
+        }
+        input.classes = classes;
+        EXPECT_EQ(segmentation.predict(
+                      image,
+                      ffcl::datastruct::make_range_mask_view(classes.begin(), classes.end(), geometry.n_columns())),
+                  reference_labels(input, geometry, theta, stencil, min_size, max_size))
+            << "trial " << trial << " (mask)";
     }
 }
 

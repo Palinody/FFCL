@@ -20,12 +20,21 @@
 //
 //  - beta > theta is equivalent to  d2 sin(alpha + theta) > d1 sin(theta)  (for beta in (0, pi) and theta in
 //    (0, pi / 2)), so the test needs no trigonometry per pair: the ratio sin(alpha + theta) / sin(theta) of
-//    every (row, forward stencil offset) pair is computed once per geometry and options, in double
-//    precision. A pair that leaves the image gets 0, which never links.
+//    every forward stencil pair is computed once per geometry and options, in double precision. A pair that
+//    leaves the image gets 0, which never links.
+//  - The geometry is a template parameter (`datastruct::range_geometry`): `SensorGeometry`, a spherical grid,
+//    by default, or `PinholeGeometry`, a depth camera (`PinholeRangeSegmentation`).
 //  - On a spherical grid alpha depends on the two rows of the pair and on the column offset, not on the
 //    column itself, so the ratio table has one entry per row and offset instead of one per pixel. That holds
 //    for uneven ring elevations too: the table entry for (row, offset) uses the elevations of `row` and
-//    `row + offset.row`. It is the only per-sensor memory the algorithm keeps.
+//    `row + offset.row`. It is the only per-sensor memory the algorithm keeps for a spherical grid.
+//  - On a pinhole camera alpha changes from pixel to pixel, so the table has one entry per pixel and offset.
+//    It is read once per pixel in the merge pass, so it is stored in float, which halves that traffic: the
+//    rounding (a relative 6e-8) is far below the ratio's distance from 1 (alpha / tan(theta), above 1e-4 for
+//    any real camera).
+//  - A depth camera usually stores the depth along the optical axis, not the range along the ray. The link
+//    test needs ranges, so the depth is multiplied by the pixel's factor (`radial_factor`), kept in a float
+//    table beside the links. The range limits apply to the image's own values: depth, for such a camera.
 //  - The test is homogeneous in the ranges, so quantized values are compared in their own unit: the scale of
 //    a 16-bit millimetre image cancels and the buffer is read as it is. The range limits are given in metres
 //    and converted once.
@@ -42,8 +51,10 @@
 // The labels are one per pixel, row major, 0 for unlabelled pixels and 1, 2, ... for the clusters, in the
 // order their first pixel appears.
 
+#include "ffcl/datastruct/range_image/PinholeGeometry.hpp"
 #include "ffcl/datastruct/range_image/PixelNeighbourhood.hpp"
 #include "ffcl/datastruct/range_image/PixelStencil.hpp"
+#include "ffcl/datastruct/range_image/RangeGeometry.hpp"
 #include "ffcl/datastruct/range_image/RangeImage.hpp"
 #include "ffcl/datastruct/range_image/SensorGeometry.hpp"
 
@@ -61,7 +72,10 @@
 
 namespace ffcl {
 
-template <typename Value, typename Index = std::size_t, typename Label = std::uint32_t>
+template <typename Value,
+          typename Index                      = std::size_t,
+          typename Label                      = std::uint32_t,
+          datastruct::range_geometry Geometry = datastruct::SensorGeometry>
 class RangeSegmentation {
   public:
     static_assert(datastruct::is_range_value_v<Value>,
@@ -71,9 +85,10 @@ class RangeSegmentation {
     static_assert(std::is_integral_v<Label> && std::is_unsigned_v<Label> && !std::is_same_v<Label, bool>,
                   "RangeSegmentation: the label type must be an unsigned integer other than bool.");
 
-    using ValueType = Value;
-    using IndexType = Index;
-    using LabelType = Label;
+    using ValueType    = Value;
+    using IndexType    = Index;
+    using LabelType    = Label;
+    using GeometryType = Geometry;
 
     using ImageType = datastruct::RangeImageView<ValueType, IndexType>;
 
@@ -102,7 +117,8 @@ class RangeSegmentation {
             return *this;
         }
 
-        // the measurements kept, in metres
+        // the measurements kept, in metres: the image's own values, so the depth along the optical axis for a
+        // depth camera
         Options& range_limits(double min_range, double max_range) {
             min_range_ = min_range;
             max_range_ = max_range;
@@ -124,8 +140,8 @@ class RangeSegmentation {
         bool                     same_class_only_  = true;
     };
 
-    // Computes the per-row link table of `geometry` and `options` (once per sensor and options).
-    explicit RangeSegmentation(datastruct::SensorGeometry geometry, const Options& options = Options())
+    // Computes the link table of `geometry` and `options` (once per sensor and options).
+    explicit RangeSegmentation(Geometry geometry, const Options& options = Options())
       : geometry_{std::move(geometry)}
       , options_{options}
       , neighbourhood_{index_of(geometry_.n_rows()),
@@ -133,6 +149,7 @@ class RangeSegmentation {
                        geometry_.wraps_columns(),
                        options_.stencil_} {
         build_links();
+        build_radial_factors();
     }
 
     auto set_options(const Options& options) -> RangeSegmentation& {
@@ -147,7 +164,7 @@ class RangeSegmentation {
         return *this;
     }
 
-    auto geometry() const -> const datastruct::SensorGeometry& {
+    auto geometry() const -> const Geometry& {
         return geometry_;
     }
 
@@ -211,6 +228,11 @@ class RangeSegmentation {
     }
 
   private:
+    // One link table entry per row on a column-invariant geometry, in double (the table is small); one per pixel
+    // otherwise, in float (the table is read once per pixel, see the notes at the top).
+    static constexpr bool kPerRowLinks = Geometry::kColumnInvariant;
+    using LinkType                     = std::conditional_t<kPerRowLinks, double, float>;
+
     // The geometry is independent of the index type; a grid that does not fit it is rejected here.
     static auto index_of(std::size_t value) -> Index {
         if (value > static_cast<std::size_t>(std::numeric_limits<Index>::max())) {
@@ -258,12 +280,17 @@ class RangeSegmentation {
         return std::atan2(std::sqrt(cross_x * cross_x + cross_y * cross_y + cross_z * cross_z), dot);
     }
 
-    // links_[row * n_offsets + offset] = sin(alpha + theta) / sin(theta) for the pair (pixel, pixel + offset);
-    // 0 when the offset leaves the rows, which never links.
+    // The link table: sin(alpha + theta) / sin(theta) for every forward pair, 0 when the offset leaves the image,
+    // which never links. One entry per row and offset on a column-invariant geometry (the pairs of column 0
+    // stand for the whole row), one per pixel and offset otherwise:
+    //
+    //   links_[row * n_offsets + offset]      column-invariant
+    //   links_[pixel * n_offsets + offset]    otherwise
     void build_links() {
         check_options(options_);
 
         const auto n_rows    = static_cast<std::size_t>(geometry_.n_rows());
+        const auto n_columns = static_cast<std::size_t>(geometry_.n_columns());
         const auto n_pixels  = static_cast<std::size_t>(geometry_.n_pixels());
         const auto n_offsets = options_.stencil_.n_forward_offsets();
 
@@ -274,18 +301,62 @@ class RangeSegmentation {
         const double theta     = options_.angle_threshold_;
         const double sin_theta = std::sin(theta);
 
-        links_.assign(n_rows * n_offsets, 0.0);
-        for (std::size_t row = 0; row < n_rows; ++row) {
-            for (std::size_t index = 0; index < n_offsets; ++index) {
-                const auto offset    = options_.stencil_.forward_offset(index);
-                const auto other_row = static_cast<std::ptrdiff_t>(row) + offset.row;
-                if (other_row < 0 || other_row >= static_cast<std::ptrdiff_t>(n_rows)) {
-                    continue;
+        const auto ratio = [&](std::ptrdiff_t row, std::ptrdiff_t column, const datastruct::PixelOffset& offset) {
+            const auto alpha =
+                angle_between_rays(geometry_.ray(row, column), geometry_.ray(row + offset.row, column + offset.column));
+            return static_cast<LinkType>(std::sin(alpha + theta) / sin_theta);
+        };
+
+        if constexpr (kPerRowLinks) {
+            links_.assign(n_rows * n_offsets, LinkType{0});
+            for (std::size_t row = 0; row < n_rows; ++row) {
+                for (std::size_t index = 0; index < n_offsets; ++index) {
+                    const auto offset    = options_.stencil_.forward_offset(index);
+                    const auto other_row = static_cast<std::ptrdiff_t>(row) + offset.row;
+                    if (other_row < 0 || other_row >= static_cast<std::ptrdiff_t>(n_rows)) {
+                        continue;
+                    }
+                    links_[row * n_offsets + index] = ratio(static_cast<std::ptrdiff_t>(row), 0, offset);
                 }
-                const auto base_ray             = geometry_.ray(static_cast<std::ptrdiff_t>(row), 0);
-                const auto other_ray            = geometry_.ray(other_row, offset.column);
-                const auto alpha                = angle_between_rays(base_ray, other_ray);
-                links_[row * n_offsets + index] = std::sin(alpha + theta) / sin_theta;
+            }
+        } else {
+            links_.assign(n_pixels * n_offsets, LinkType{0});
+            for (std::size_t row = 0; row < n_rows; ++row) {
+                for (std::size_t column = 0; column < n_columns; ++column) {
+                    for (std::size_t index = 0; index < n_offsets; ++index) {
+                        const auto offset    = options_.stencil_.forward_offset(index);
+                        const auto other_row = static_cast<std::ptrdiff_t>(row) + offset.row;
+                        const auto other_col = static_cast<std::ptrdiff_t>(column) + offset.column;
+                        if (other_row < 0 || other_row >= static_cast<std::ptrdiff_t>(n_rows)) {
+                            continue;
+                        }
+                        // a wrapping geometry gives a column past the edge the ray of the wrapped column
+                        if (!geometry_.wraps_columns() &&
+                            (other_col < 0 || other_col >= static_cast<std::ptrdiff_t>(n_columns))) {
+                            continue;
+                        }
+                        links_[(row * n_columns + column) * n_offsets + index] =
+                            ratio(static_cast<std::ptrdiff_t>(row), static_cast<std::ptrdiff_t>(column), offset);
+                    }
+                }
+            }
+        }
+    }
+
+    // The per-pixel factors that turn an axial depth into a range along the ray; empty when the image already
+    // holds ranges. They depend on the geometry only, not on the options.
+    void build_radial_factors() {
+        radial_factors_.clear();
+        if (!geometry_.measures_axial_depth()) {
+            return;
+        }
+        const auto n_rows    = static_cast<std::size_t>(geometry_.n_rows());
+        const auto n_columns = static_cast<std::size_t>(geometry_.n_columns());
+        radial_factors_.resize(n_rows * n_columns);
+        for (std::size_t row = 0; row < n_rows; ++row) {
+            for (std::size_t column = 0; column < n_columns; ++column) {
+                radial_factors_[row * n_columns + column] = static_cast<float>(
+                    geometry_.radial_factor(static_cast<std::ptrdiff_t>(row), static_cast<std::ptrdiff_t>(column)));
             }
         }
     }
@@ -296,9 +367,14 @@ class RangeSegmentation {
     }
 
     // The range of a pixel along its ray, in the buffer's own unit (the link test is homogeneous in the
-    // ranges, so the unit cancels).
-    static auto range_along_ray(const ImageType& image, Index pixel) -> double {
-        return static_cast<double>(image.raw(pixel));
+    // ranges, so the unit cancels). An axial depth is multiplied by the pixel's factor first.
+    template <bool AxialDepth>
+    auto range_along_ray(const ImageType& image, Index pixel) const -> double {
+        if constexpr (AxialDepth) {
+            return static_cast<double>(image.raw(pixel)) * static_cast<double>(radial_factors_[pixel]);
+        } else {
+            return static_cast<double>(image.raw(pixel));
+        }
     }
 
     // The disjoint sets of the usable pixels, over one 32-bit word per pixel. It is a pointer and is passed
@@ -396,7 +472,11 @@ class RangeSegmentation {
         auto forest = PixelForest{words};
 
         make_sets(image, usable_class, forest);
-        merge_linked_pairs(image, same_class, forest);
+        if (radial_factors_.empty()) {
+            merge_linked_pairs</*AxialDepth=*/false>(image, same_class, forest);
+        } else {
+            merge_linked_pairs</*AxialDepth=*/true>(image, same_class, forest);
+        }
         const auto sizes = resolve_components(image.n_pixels(), forest);
         return write_labels(sizes, forest, labels);
     }
@@ -421,25 +501,52 @@ class RangeSegmentation {
 
     // Pass 1: every forward pair of the stencil whose two pixels are used, of the same class, and linked by
     // the angle test is merged.
-    template <typename SameClass>
+    //
+    // The neighbour is found from the row and column the loop already holds, with the offsets unpacked once:
+    // going through `PixelNeighbourhood::forward_neighbour(pixel, index)` recomputed the row and column of the
+    // pixel (a division and a modulo) and the offset (another one) for every pair. Forward offsets never point
+    // to an earlier row, and the reach is smaller than the column count, so one addition or subtraction wraps
+    // a column. The ratios of a pixel are those of its row on a column-invariant geometry, its own otherwise.
+    template <bool AxialDepth, typename SameClass>
     void merge_linked_pairs(const ImageType& image, const SameClass& same_class, PixelForest forest) const {
-        const auto n_columns = static_cast<std::size_t>(image.n_columns());
-        const auto n_rows    = static_cast<std::size_t>(image.n_rows());
+        const auto n_columns = static_cast<std::ptrdiff_t>(image.n_columns());
+        const auto n_rows    = static_cast<std::ptrdiff_t>(image.n_rows());
         const auto n_offsets = options_.stencil_.n_forward_offsets();
+        const bool wraps     = geometry_.wraps_columns();
 
-        for (std::size_t row = 0; row < n_rows; ++row) {
-            const double* ratios = links_.data() + row * n_offsets;
-            for (std::size_t column = 0; column < n_columns; ++column) {
+        auto row_steps    = std::array<std::ptrdiff_t, datastruct::PixelStencil::kMaxForwardOffsets>{};
+        auto column_steps = std::array<std::ptrdiff_t, datastruct::PixelStencil::kMaxForwardOffsets>{};
+        for (std::size_t index = 0; index < n_offsets; ++index) {
+            const auto offset   = options_.stencil_.forward_offset(index);
+            row_steps[index]    = offset.row;
+            column_steps[index] = offset.column;
+        }
+        for (std::ptrdiff_t row = 0; row < n_rows; ++row) {
+            const LinkType* row_ratios = links_.data() + static_cast<std::size_t>(row) * n_offsets;
+            for (std::ptrdiff_t column = 0; column < n_columns; ++column) {
                 const auto pixel = static_cast<Index>(row * n_columns + column);
                 if (!forest.is_used(pixel)) {
                     continue;
                 }
-                const double range = range_along_ray(image, pixel);
+                const LinkType* ratios =
+                    kPerRowLinks ? row_ratios : links_.data() + static_cast<std::size_t>(pixel) * n_offsets;
+                const double range = range_along_ray<AxialDepth>(image, pixel);
 
                 for (std::size_t index = 0; index < n_offsets; ++index) {
-                    const auto other = neighbourhood_.forward_neighbour(pixel, index);
-                    if (other != datastruct::PixelNeighbourhood<Index>::kNoNeighbour && forest.is_used(other) &&
-                        same_class(pixel, other) && links(range, range_along_ray(image, other), ratios[index])) {
+                    const auto other_row = row + row_steps[index];
+                    auto       other_col = column + column_steps[index];
+                    if (other_row >= n_rows) {
+                        continue;
+                    }
+                    if (other_col < 0 || other_col >= n_columns) {
+                        if (!wraps) {
+                            continue;
+                        }
+                        other_col += other_col < 0 ? n_columns : -n_columns;
+                    }
+                    const auto other = static_cast<Index>(other_row * n_columns + other_col);
+                    if (forest.is_used(other) && same_class(pixel, other) &&
+                        links(range, range_along_ray<AxialDepth>(image, other), static_cast<double>(ratios[index]))) {
                         forest.merge(pixel, other);
                     }
                 }
@@ -481,11 +588,18 @@ class RangeSegmentation {
         return n_clusters;
     }
 
-    datastruct::SensorGeometry            geometry_;
+    Geometry                              geometry_;
     Options                               options_;
+    // validates the grid against the stencil (a reach below the column count, which the merge pass relies on)
     datastruct::PixelNeighbourhood<Index> neighbourhood_;
-    // interleaved per row, so the forward pairs of a pixel share a cache line
-    std::vector<double> links_;
+    // interleaved per row (or per pixel), so the forward pairs of a pixel share a cache line
+    std::vector<LinkType> links_;
+    // depth to range along the ray, one per pixel; empty when the image holds ranges
+    std::vector<float> radial_factors_;
 };
+
+// The segmentation of a depth camera's image.
+template <typename Value, typename Index = std::size_t, typename Label = std::uint32_t>
+using PinholeRangeSegmentation = RangeSegmentation<Value, Index, Label, datastruct::PinholeGeometry>;
 
 }  // namespace ffcl

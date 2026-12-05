@@ -183,6 +183,8 @@ set(HEADER_FILES
     include/ffcl/range_segmentation.hpp
     include/ffcl/datastruct/range_image/RangeImage.hpp
     include/ffcl/datastruct/range_image/SensorGeometry.hpp
+    include/ffcl/datastruct/range_image/PinholeGeometry.hpp
+    include/ffcl/datastruct/range_image/RangeGeometry.hpp
     include/ffcl/datastruct/range_image/PixelStencil.hpp
     include/ffcl/datastruct/range_image/PixelNeighbourhood.hpp
     include/ffcl/range_segmentation/RangeSegmentation.hpp
@@ -293,6 +295,7 @@ if(MODE STREQUAL "gtest")
     test/src/datastruct/grid/CellAdjacencyTest.cpp
     test/src/datastruct/range_image/RangeImageTest.cpp
     test/src/datastruct/range_image/SensorGeometryTest.cpp
+    test/src/datastruct/range_image/PinholeGeometryTest.cpp
     test/src/datastruct/range_image/PixelStencilTest.cpp
     test/src/datastruct/range_image/PixelNeighbourhoodTest.cpp
 
@@ -343,7 +346,8 @@ if(MODE STREQUAL "gtest")
     )
     set_tests_properties(
         UnionFindTest ConcurrentUnionFindTest BoxTest PairwiseDistanceMatrixTest BoundsDistanceTest SparseGridTest
-        CellStencilTest CellAdjacencyTest RangeImageTest SensorGeometryTest PixelStencilTest PixelNeighbourhoodTest
+        CellStencilTest CellAdjacencyTest RangeImageTest SensorGeometryTest PinholeGeometryTest PixelStencilTest
+        PixelNeighbourhoodTest
         PROPERTIES LABELS "datastruct"
     )
     set_tests_properties(

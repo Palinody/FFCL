@@ -31,6 +31,10 @@ inline constexpr double kPi = 3.14159265358979323846;
 
 class SensorGeometry {
   public:
+    // The angle between two rays depends on their rows and their column offset only: the azimuth step is
+    // the same everywhere (see `range_geometry` in RangeGeometry.hpp).
+    static constexpr bool kColumnInvariant = true;
+
     // A uniform grid centred on the horizon: `angular_resolution` between two neighbouring rows and between
     // two neighbouring columns, and one row more than the number of vertical steps so both edges have a row.
     SensorGeometry(double vertical_fov, double horizontal_fov, double angular_resolution)
@@ -104,6 +108,15 @@ class SensorGeometry {
     // Whether the last column neighbours the first one.
     auto wraps_columns() const -> bool {
         return wraps_columns_;
+    }
+
+    // A laser scanner measures the range along each ray, never an axial depth.
+    auto measures_axial_depth() const -> bool {
+        return false;
+    }
+
+    auto radial_factor(std::ptrdiff_t, std::ptrdiff_t) const -> double {
+        return 1.0;
     }
 
     auto elevation_of(std::ptrdiff_t row) const -> double;
