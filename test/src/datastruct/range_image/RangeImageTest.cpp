@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <iterator>
 #include <limits>
 #include <stdexcept>
@@ -34,6 +35,28 @@ static_assert(ffcl::datastruct::is_range_image_view_v<RangeImageView<std::uint16
 static_assert(!ffcl::datastruct::is_range_image_view_v<std::vector<float>>);
 static_assert(ffcl::datastruct::is_range_mask_view_v<RangeMaskView<std::uint8_t>>);
 static_assert(!ffcl::datastruct::is_range_mask_view_v<std::vector<std::uint8_t>>);
+
+// The view keeps the address of the first value and indexes from it, so the buffer must be one array: a deque's
+// iterators are random access but its blocks are not contiguous.
+static_assert(std::is_constructible_v<RangeImageView<float>,
+                                      std::vector<float>::const_iterator,
+                                      std::vector<float>::const_iterator,
+                                      std::size_t>);
+static_assert(!std::is_constructible_v<RangeImageView<float>,
+                                       std::deque<float>::const_iterator,
+                                       std::deque<float>::const_iterator,
+                                       std::size_t>);
+static_assert(!std::is_constructible_v<RangeMaskView<std::uint8_t>,
+                                       std::deque<std::uint8_t>::const_iterator,
+                                       std::deque<std::uint8_t>::const_iterator,
+                                       std::size_t>);
+
+// A plain integer column count does not make the helpers' index type `int`.
+static_assert(
+    std::is_same_v<decltype(ffcl::datastruct::make_range_image_view(std::declval<std::vector<float>::const_iterator>(),
+                                                                    std::declval<std::vector<float>::const_iterator>(),
+                                                                    2048)),
+                   RangeImageView<float, std::size_t>>);
 
 TEST(RangeImageTest, FloatingValidity) {
     const float nan  = std::numeric_limits<float>::quiet_NaN();
@@ -70,6 +93,30 @@ TEST(RangeImageTest, RejectsAnInvalidScale) {
     EXPECT_THROW((RangeImageView<std::uint16_t>{data.begin(), data.end(), std::size_t{2}, 0.0}), std::invalid_argument);
     EXPECT_THROW((RangeImageView<std::uint16_t>{data.begin(), data.end(), std::size_t{2}, -1.0}),
                  std::invalid_argument);
+    // rejected on the bits, so -Ofast cannot let them through
+    EXPECT_THROW((RangeImageView<std::uint16_t>{data.begin(),
+                                                data.end(),
+                                                std::size_t{2},
+                                                std::numeric_limits<double>::quiet_NaN()}),
+                 std::invalid_argument);
+    EXPECT_THROW((RangeImageView<std::uint16_t>{data.begin(),
+                                                data.end(),
+                                                std::size_t{2},
+                                                std::numeric_limits<double>::infinity()}),
+                 std::invalid_argument);
+}
+
+TEST(RangeImageTest, FiniteAndNanTestsWorkOnTheBits) {
+    EXPECT_TRUE(ffcl::datastruct::is_finite_number(1.5));
+    EXPECT_TRUE(ffcl::datastruct::is_finite_number(-std::numeric_limits<double>::max()));
+    EXPECT_FALSE(ffcl::datastruct::is_finite_number(std::numeric_limits<double>::infinity()));
+    EXPECT_FALSE(ffcl::datastruct::is_finite_number(-std::numeric_limits<double>::infinity()));
+    EXPECT_FALSE(ffcl::datastruct::is_finite_number(std::numeric_limits<double>::quiet_NaN()));
+
+    EXPECT_TRUE(ffcl::datastruct::is_nan_number(std::numeric_limits<double>::quiet_NaN()));
+    EXPECT_TRUE(ffcl::datastruct::is_nan_number(-std::numeric_limits<double>::quiet_NaN()));
+    EXPECT_FALSE(ffcl::datastruct::is_nan_number(std::numeric_limits<double>::infinity()));
+    EXPECT_FALSE(ffcl::datastruct::is_nan_number(0.0));
 }
 
 TEST(RangeImageTest, RowsFollowFromTheBuffer) {
@@ -91,6 +138,9 @@ TEST(RangeImageTest, RejectsABufferThatIsNotAWholeNumberOfRows) {
 
 TEST(RangeImageTest, RejectsEmptyExtents) {
     const auto data = std::vector<float>(4, 1.0f);
+    // an empty buffer is rejected before anything is read from it
+    const auto empty = std::vector<float>{};
+    EXPECT_THROW((RangeImageView<float>{empty.begin(), empty.end(), std::size_t{2}}), std::invalid_argument);
     EXPECT_THROW((RangeImageView<float>{data.begin(), std::size_t{0}, std::size_t{2}}), std::invalid_argument);
     EXPECT_THROW((RangeImageView<float>{data.begin(), std::size_t{2}, std::size_t{0}}), std::invalid_argument);
 }
