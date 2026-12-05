@@ -15,6 +15,7 @@ project(ffcl)
 #  Every build directory lives under build/:
 #
 #    library:     cmake -B build .                        && cmake --build build
+#                 CXX=clang++ cmake -B build-clang .      && cmake --build build-clang
 #    unit tests:  cmake -B test/build -DMODE=gtest .      && cmake --build test/build && ctest --test-dir test/build
 #    benchmark:   cmake -B benchmark/build -DMODE=benchmark . && cmake --build benchmark/build
 #                 ./benchmark/build/ffcl_benchmark all
@@ -24,7 +25,14 @@ project(ffcl)
 #  Options:
 #    -DVERBOSE=true          print per-stage timings
 #    -DTHREADS_ENABLED=true  parallelise the independent loops with OpenMP
+#
+#  Compilers: the library builds with g++ (16 or later, for <mdspan>) and with clang++ (21 or later, with
+#  either standard library). The unit tests and the benchmark are built with g++ only.
 # =============================================================================
+
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
 
 # --- build type -------------------------------------------------------------
 # The optimization flags below are only added for an explicit build type. When
@@ -41,6 +49,16 @@ endif()
 # C++26, so a row is a `std::span` and the library keeps its own small vector.
 set(FFCL_CXX_STANDARD "23" CACHE STRING "C++ standard the library is built with (23 or 26)")
 
+# The fast-math flags. g++ keeps -Ofast. clang deprecates -Ofast, and with its finite-math assumption it folds
+# the library's comparisons against the infinity sentinel ("no distance yet") away, which breaks the
+# searches; -fno-finite-math-only keeps the rest of -ffast-math. g++ does not fold them, so its flags and
+# results are unchanged.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    set(FFCL_FAST_MATH_FLAGS -O3 -ffast-math -fno-finite-math-only)
+else()
+    set(FFCL_FAST_MATH_FLAGS -Ofast)
+endif()
+
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     message("Building in Debug mode")
     add_compile_options(-std=c++${FFCL_CXX_STANDARD} -g -pg -O0)
@@ -48,7 +66,7 @@ elseif(CMAKE_BUILD_TYPE STREQUAL "Release")
     message("Building in Release mode")
     add_compile_options(
         -std=c++${FFCL_CXX_STANDARD}
-        -Ofast
+        ${FFCL_FAST_MATH_FLAGS}
         -march=native
         -Wall
         -Wextra
@@ -79,6 +97,25 @@ else()
 endif()
 
 include_directories(include)
+
+# --- rapidjson ----------------------------------------------------------------
+# The trees serialise to JSON with rapidjson, which is header-only: nothing of it is compiled. It is fetched
+# here, pinned to a commit and checked against its hash, rather than kept in include/. Its headers are system
+# includes, so their own warnings (clang reports several) never fail this project's -Werror build. Offline,
+# point -DFETCHCONTENT_SOURCE_DIR_RAPIDJSON at a checkout. Without CMake, add its include/ directory to the
+# include path.
+include(FetchContent)
+FetchContent_Declare(
+    rapidjson
+    URL https://github.com/Tencent/rapidjson/archive/297637bc0a0f00dc504dbc1a47ebdaa577f8ae19.zip
+    URL_HASH SHA256=59c2919b6ce918dbc8336e904873806fa8acda9372dc9a8c43434accd79818b8
+    # no CMakeLists.txt in include/: the sources are only downloaded, rapidjson's own tests and examples are
+    # never configured
+    SOURCE_SUBDIR include
+)
+FetchContent_MakeAvailable(rapidjson)
+set(FFCL_RAPIDJSON_INCLUDE_DIR "${rapidjson_SOURCE_DIR}/include")
+include_directories(SYSTEM "${FFCL_RAPIDJSON_INCLUDE_DIR}")
 
 # =============================================================================
 #  Code
@@ -187,6 +224,14 @@ set(SOURCE_FILES
 
 add_library(${PROJECT_NAME} SHARED ${HEADER_FILES} ${SOURCE_FILES})
 target_link_libraries(${PROJECT_NAME} PUBLIC OpenMP::OpenMP_CXX)
+target_include_directories(${PROJECT_NAME} SYSTEM PUBLIC "${FFCL_RAPIDJSON_INCLUDE_DIR}")
+
+# A header-only library is only compiled where it is used, so the library build compiles every algorithm
+# once, with float and double, dynamic and static extents, quantized range images and both sensor
+# geometries. That is what "the library builds with clang++" checks. The object files are not linked into
+# anything.
+add_library(ffcl_compile_check OBJECT src/CompileCheck.cpp)
+target_link_libraries(ffcl_compile_check PRIVATE OpenMP::OpenMP_CXX)
 
 # =============================================================================
 #  Test
@@ -194,13 +239,14 @@ target_link_libraries(${PROJECT_NAME} PUBLIC OpenMP::OpenMP_CXX)
 # Fast functional unit tests. Everything here must stay cheap: the dataset-driven
 # accuracy and performance measurements live in benchmark/.
 
-if(MODE STREQUAL "gtest")
-    include(FetchContent)
-
-    if(POLICY CMP0135)
-        cmake_policy(SET CMP0135 NEW)
+if(MODE STREQUAL "gtest" OR MODE STREQUAL "benchmark")
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        message(FATAL_ERROR "The unit tests and the benchmark are built with g++ only; the library itself also "
+                            "builds with clang++ (configure without -DMODE).")
     endif()
+endif()
 
+if(MODE STREQUAL "gtest")
     FetchContent_Declare(
         googletest
         URL https://github.com/google/googletest/archive/03597a01ee50ed33e9dfd640b249b4be3799d395.zip
