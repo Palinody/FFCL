@@ -23,7 +23,7 @@ compared against the reference implementations in
 | HDBSCAN | Borůvka MST over mutual reachability → single linkage tree → condensed tree → flat labels. |
 | KMeans / KMedoids | `Lloyd`, `Hamerly` (default), k-means++; `FasterPAM` (default), `FasterMSC`, `pam::build`. |
 | MST / Silhouette | `BoruvkasAlgorithm::make_tree` (single-tree) and `make_tree_2` (dual-tree); per-sample silhouette scores and their mean. |
-| Range images | `SensorGeometry`, `RangeImageView` / `RangeMaskView`, `PixelStencil` / `PixelNeighbourhood`, `RangeSegmentation`. |
+| Range images | `SensorGeometry`, `PinholeGeometry`, `RangeImageView` / `RangeMaskView`, `PixelStencil` / `PixelNeighbourhood`, `RangeSegmentation`. |
 | Containers and bounds | `UnionFind`, `ConcurrentUnionFind`, `PairwiseDistanceMatrix`, `SparseGrid`, `CellStencil`; `Box` / `BoxView`, `Segment`, `Ball`, `UnboundedBall` behind one `query_bound` concept. |
 ## Architecture
 ```mermaid
@@ -100,6 +100,10 @@ features by mistake.
 - **`SensorGeometry`**: one elevation per row, one angular resolution for the columns. The table
   constructor takes the elevations directly, so unevenly spaced laser rings work as well as a uniform
   grid; `full_turn` wraps the columns, so an object across the seam stays whole.
+- **`PinholeGeometry`**: a depth camera (stereo, time of flight) from its intrinsics `fx, fy, cx, cy`. Its
+  values are the depth along the optical axis by default (`Measure::axial_depth`), turned into ranges along
+  the rays per pixel; `Measure::range` takes ranges as they are. Both geometries satisfy the
+  `range_geometry` concept that `RangeSegmentation` is templated on.
 - **`RangeImageView`**: a non-owning rank-2 view. Floating point values are metres (or any unit with
   `scale`); NaN, infinities and values `<= 0` mean "no measurement". Quantized unsigned integers work too
   — a 16-bit millimetre image with `scale = 0.001`, `0` meaning none. **`RangeMaskView`** carries a
@@ -125,16 +129,33 @@ segmentation.set_options(ffcl::RangeSegmentation<float>::Options().angle_thresho
 const auto labels = segmentation.predict(image);   // one label per pixel, 0 unlabelled
 ```
 
+A depth camera's 16-bit millimetre image goes through `PinholeRangeSegmentation`, the same algorithm
+with a `PinholeGeometry`:
+
+```cpp
+// #include <ffcl/range_segmentation.hpp>
+const auto camera = ffcl::datastruct::PinholeGeometry({600.0, 600.0, 320.0, 240.0}, 480, 640);
+auto depth = std::vector<std::uint16_t>(camera.n_pixels(), 1500);   // a wall 1.5 m away, 0 = none
+const auto image =
+    ffcl::datastruct::RangeImageView<std::uint16_t>(depth.begin(), depth.end(), camera.n_columns(), 0.001);
+const auto segmentation = ffcl::PinholeRangeSegmentation<std::uint16_t>(camera);
+const auto labels = segmentation.predict(image);
+```
+
 The stencil is 4- or 8-connected with an optional `reach`; `min_cluster_size`, `max_cluster_size` and
-`range_limits` filter the result, and with a mask `same_class_only` keeps two classes from linking. The
-link table is computed once per geometry, so a reused `RangeSegmentation` allocates nothing per frame;
-`predict(image, labels.data())` writes into your buffer and returns the cluster count.
+`range_limits` filter the result (on the image's own values: the depth, for a depth camera), and with a
+mask `same_class_only` keeps two classes from linking. The link table is computed once per geometry (one
+entry per row on a spherical grid, one per pixel on a pinhole camera, whose angles change across the
+image), so a reused `RangeSegmentation` allocates nothing per frame;
+`predict(image, std::span(labels))` writes into your buffer of exactly one label per pixel (its size is
+checked) and returns the cluster count.
 ## Building
 The root `CMakeLists.txt` drives every build through `-DMODE`; only the reference suite is a separate
 project.
 
 ```sh
 cmake -B build . && cmake --build build -j                        # library -> build/libffcl.so
+CXX=clang++ cmake -B build-clang . && cmake --build build-clang -j # the same library with clang
 cmake -B test/build -DMODE=gtest . && cmake --build test/build -j # unit tests
 ctest --test-dir test/build
 cmake -B benchmark/build -DMODE=benchmark . && cmake --build benchmark/build -j
@@ -142,20 +163,33 @@ cmake -B benchmark/build-par -DMODE=benchmark -DTHREADS_ENABLED=true .   # OpenM
 cmake -S benchmark_references -B benchmark_references/build && cmake --build benchmark_references/build -j
 ```
 
+The library builds with g++ and clang++; the unit tests and the benchmark with g++ only (CMake stops
+with a message otherwise). FFCL is header-only, so the library build also compiles `src/CompileCheck.cpp`,
+which uses every algorithm once (float and double, dynamic and static extents, both range geometries)
+and is linked into nothing: a clean build is a real check of the headers with that compiler. rapidjson,
+the only dependency of the headers (the trees serialise to JSON), is header-only as well; CMake fetches it
+at a pinned commit, or takes a checkout from `-DFETCHCONTENT_SOURCE_DIR_RAPIDJSON=<path>` offline.
+
 Options: `-DTHREADS_ENABLED=true` parallelises the independent loops with OpenMP, `-DVERBOSE=true`
 prints per-stage timings. `python3 benchmark/scripts/MakeClusteringDatasets.py` generates the datasets;
 the reference suite needs the gitignored libraries under `benchmark_references/`, which
 `benchmark_references/scripts/install_references.sh` fetches and builds.
 ## Add it to your own project
-FFCL is header-only: clone it, point the compiler at `include/`, and there is nothing to build or link.
+FFCL is header-only: clone it, point the compiler at `include/` and at rapidjson's `include/` (also
+header-only), and there is nothing to build or link.
 
 ```sh
 git clone <repo> ffcl
-g++-16 -std=c++23 -Ofast -march=native -Iffcl/include my_program.cpp
+git clone https://github.com/Tencent/rapidjson.git
+g++-16 -std=c++23 -Ofast -march=native -Iffcl/include -isystem rapidjson/include my_program.cpp
+clang++ -std=c++23 -O3 -ffast-math -fno-finite-math-only -march=native \
+        -Iffcl/include -isystem rapidjson/include my_program.cpp
 ```
 
-`-Iffcl/include` is the whole integration; `src/ffcl.cpp` only gives the shared-library target a
-translation unit. Add `-fopenmp -DTHREADS_ENABLED=true` for the OpenMP loops. Your samples need not live
+The two include paths are the whole integration; `src/ffcl.cpp` only gives the shared-library target a
+translation unit. With clang keep `-fno-finite-math-only`: the searches compare against an infinity
+sentinel, which clang's finite-math assumption folds away. Add `-fopenmp -DTHREADS_ENABLED=true` for the
+OpenMP loops. Your samples need not live
 in a `std::vector` — anything contiguous works, so a buffer you already own is viewed as it is:
 
 ```cpp
@@ -304,11 +338,13 @@ Two gaps are known and deliberately left open rather than papered over.
   the 200 000-sample cells reach 4.5×, and those are inflated. This is why 10-D / 200 000 exceeds an hour
   even on six threads — the k = 2 cell was killed by a 90-minute timeout and the rest were never reached.
 ## Requirements and caveats
-- **C++23 and g++ ≥ 16**, for `std::mdspan`; `common/Mdspan.hpp` has a local subset for a toolchain
-  without it, but GCC 16 is what this branch is built and measured with.
+- **C++23 and g++ ≥ 16 or clang++ ≥ 21**, for `std::mdspan` (clang with libstdc++ 16 or libc++ 21);
+  `common/Mdspan.hpp` has a local subset for a toolchain without it. GCC 16 is what this branch is tested
+  and measured with; clang builds the library.
 - **OpenMP** is linked by the CMake target; the headers only use it with `-DTHREADS_ENABLED=true`.
-- Release builds use `-Ofast -march=native`. `-Ofast` implies `-ffast-math`, so do not compare
-  floating-point results for exact equality.
+- Release builds use `-Ofast -march=native` with g++, and `-O3 -ffast-math -fno-finite-math-only
+  -march=native` with clang++ (which deprecates `-Ofast`, and whose finite-math folding breaks the
+  infinity sentinel). Both imply fast math, so do not compare floating-point results for exact equality.
 - **`k` counts the sample itself.** `k_nearest_neighbors(2)` is the distance to the nearest *other*
   sample; `k = 1` gives all-zero core distances. DBSCAN's `min_samples` is the opposite convention.
 - **The ranking metric follows the feature type**: squared Euclidean for floating point, squared
