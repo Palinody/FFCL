@@ -54,6 +54,10 @@ inline auto eager_swap_batch_size(std::size_t n_samples) -> std::size_t {
 // already evaluated against the state that pass ended in and rejected, and evaluation is deterministic,
 // so this pass can stop there. A swap applied here cancels the limit, because everything after it has to
 // be looked at again. The position of this pass's last applied swap is returned, for the next pass.
+//
+// A pass that applies nothing returns 0: every candidate it looked at was rejected against buffers that did
+// not change, so a further pass would reject them all again and has nothing to evaluate. Returning
+// `n_samples` there would make every extra pass (patience above zero, or early stopping off) a full one.
 template <typename ResultType, typename Skip, typename Evaluate, typename Accept, typename Apply>
 auto eager_swap_loop(std::size_t     n_samples,
                      std::size_t     batch_size,
@@ -69,7 +73,7 @@ auto eager_swap_loop(std::size_t     n_samples,
     results.resize(batch_size);
 
     std::size_t next_index   = 0;
-    std::size_t last_applied = n_samples;
+    std::size_t last_applied = 0;
     // A batch is wasted work when an early candidate is accepted, which is the common case while the
     // medoids are still moving. The batch therefore starts at one - the sequential loop - and doubles
     // after every fully rejected batch, up to `batch_size`. The result does not depend on the batch

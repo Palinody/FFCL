@@ -6,6 +6,7 @@
 
 #include "ffcl/common/Views.hpp"
 
+#include <random>
 #include <tuple>
 #include <type_traits>
 #include <vector>
@@ -147,6 +148,48 @@ TEST(KMedoidsTest, FasterMSCDoesNotDependOnTheThreadCount) {
 
     expect_same_medoids_for_any_thread_count<ffcl::FasterMSC>(data, n_features, 2);
     expect_same_medoids_for_any_thread_count<ffcl::FasterMSC>(data, n_features, 3);
+}
+
+// A swap pass that applies nothing leaves nothing for the next pass to evaluate, so the extra passes that
+// patience (or early stopping switched off) asks for are free and cannot change the result.
+template <template <typename> class Algorithm>
+void expect_same_medoids_with_patience(std::size_t k) {
+    // 400 samples around five centres, from a fixed seed
+    auto data = std::vector<dType>{};
+    {
+        auto rng   = std::mt19937{5};
+        auto noise = std::normal_distribution<dType>{0.0f, 1.0f};
+        for (std::size_t sample = 0; sample < 400; ++sample) {
+            for (std::size_t feature = 0; feature < 3; ++feature) {
+                data.push_back(static_cast<dType>((sample % 5) * 4 + feature) + noise(rng));
+            }
+        }
+    }
+    const auto n_features = std::size_t{3};
+
+    auto initial_medoids = std::vector<std::size_t>{};
+    for (std::size_t medoid_index = 0; medoid_index < k; ++medoid_index) {
+        initial_medoids.push_back(medoid_index);
+    }
+    const auto fit_with = [&](const typename ffcl::KMedoids<dType>::Options& options) {
+        auto kmedoids = ffcl::KMedoids<dType>(k, initial_medoids);
+        kmedoids.set_options(options);
+        return kmedoids.template fit<Algorithm>(ffcl::make_samples_view(data, n_features));
+    };
+    using Options        = typename ffcl::KMedoids<dType>::Options;
+    const auto reference = fit_with(Options().max_iter(100));
+
+    EXPECT_EQ(reference, fit_with(Options().max_iter(100).patience(3)));
+    EXPECT_EQ(reference, fit_with(Options().max_iter(100).early_stopping(false)));
+}
+
+TEST(KMedoidsTest, FasterPAMPatienceDoesNotChangeTheResult) {
+    expect_same_medoids_with_patience<ffcl::FasterPAM>(5);
+}
+
+TEST(KMedoidsTest, FasterMSCPatienceDoesNotChangeTheResult) {
+    expect_same_medoids_with_patience<ffcl::FasterMSC>(2);
+    expect_same_medoids_with_patience<ffcl::FasterMSC>(5);
 }
 
 // FasterMSC with two medoids stores the distances by medoid position and starts from the silhouette
