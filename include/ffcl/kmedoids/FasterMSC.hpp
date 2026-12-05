@@ -326,9 +326,14 @@ FasterMSC<Samples>::find_best_swap_k2(std::size_t medoid_candidate_index) const 
     const auto& samples_to_nearest_medoid_distances        = buffers_ptr_->samples_to_nearest_medoid_distances_;
     const auto& samples_to_second_nearest_medoid_distances = buffers_ptr_->samples_to_second_nearest_medoid_distances_;
 
+    // The candidate's row of the precomputed matrix, read as one contiguous line. Without a matrix the
+    // distance is computed per pair.
+    const auto* candidate_row = candidate_distances(medoid_candidate_index);
+
     for (std::size_t other_sample_index = 0; other_sample_index < n_samples_; ++other_sample_index) {
         // candidate_to_other_distance
-        const auto distance_oc = distance(medoid_candidate_index, other_sample_index);
+        const auto distance_oc =
+            candidate_row ? candidate_row[other_sample_index] : distance(medoid_candidate_index, other_sample_index);
 
         // other_sample_to_medoid_0_distance
         const auto& distance_1 = samples_to_nearest_medoid_distances[other_sample_index];
@@ -496,6 +501,10 @@ typename FasterMSC<Samples>::DataType FasterMSC<Samples>::swap_buffers_k2(
     auto& samples_to_nearest_medoid_distances        = buffers_ptr_->samples_to_nearest_medoid_distances_;
     auto& samples_to_second_nearest_medoid_distances = buffers_ptr_->samples_to_second_nearest_medoid_distances_;
 
+    // The candidate's row of the precomputed matrix, read as one contiguous line. Without a matrix the
+    // distance is computed per pair.
+    const auto* candidate_row = candidate_distances(medoid_candidate_index);
+
     for (std::size_t other_sample_index = 0; other_sample_index < n_samples_; ++other_sample_index) {
         // other_sample_to_nearest_medoid_index
         auto& index_1 = samples_to_nearest_medoid_indices[other_sample_index];
@@ -515,7 +524,8 @@ typename FasterMSC<Samples>::DataType FasterMSC<Samples>::swap_buffers_k2(
             continue;
         }
         // candidate_to_other_distance
-        const auto distance_oc = distance(medoid_candidate_index, other_sample_index);
+        const auto distance_oc =
+            candidate_row ? candidate_row[other_sample_index] : distance(medoid_candidate_index, other_sample_index);
 
         // only the replaced position changes
         if (best_swap_index == 0) {
