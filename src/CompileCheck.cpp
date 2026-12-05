@@ -70,9 +70,15 @@ void clustering(const Samples& samples) {
     searcher(ffcl::search::buffer::Unsorted(ffcl::datastruct::bounds::Ball(searcher.features(0), Value{1})));
 }
 
+// The dynamic view for both value types; the static feature counts, which are a separate set of
+// instantiations each, for float only. That is enough to compile every branch of every algorithm: 3 features
+// keeps DBSCAN on its grid path, 4 takes it to the tree path.
 template <typename Value>
 void clustering_of_every_extent(std::vector<Value>& data) {
     clustering(ffcl::make_samples_view(data, 3));
+}
+
+void clustering_of_every_static_extent(std::vector<float>& data) {
     clustering(ffcl::make_samples_view<3>(data));
     clustering(ffcl::make_samples_view<4>(data));
 }
@@ -109,6 +115,7 @@ void compile_everything() {
     auto double_data = std::vector<double>(48);
     clustering_of_every_extent(float_data);
     clustering_of_every_extent(double_data);
+    clustering_of_every_static_extent(float_data);
 
     range_segmentation_of_every_sensor();
 

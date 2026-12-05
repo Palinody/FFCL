@@ -231,7 +231,8 @@ target_include_directories(${PROJECT_NAME} SYSTEM PUBLIC "${FFCL_RAPIDJSON_INCLU
 # A header-only library is only compiled where it is used, so the library build compiles every algorithm
 # once, with float and double, dynamic and static extents, quantized range images and both sensor
 # geometries. That is what "the library builds with clang++" checks. The object files are not linked into
-# anything.
+# anything. It costs about half a minute of build time, which is the point: without it a clean library build
+# parses the headers and instantiates almost nothing.
 add_library(ffcl_compile_check OBJECT src/CompileCheck.cpp)
 target_link_libraries(ffcl_compile_check PRIVATE OpenMP::OpenMP_CXX)
 
