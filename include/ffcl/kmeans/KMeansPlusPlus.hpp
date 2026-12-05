@@ -14,6 +14,7 @@
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -24,30 +25,44 @@ namespace ffcl::kmeansplusplus {
 // One uniform number is walked against the running sum of the weights: a single pass and no allocation.
 // The alias table this replaces rebuilt three arrays over all samples for every centroid, and the table
 // was built on one thread while the rest of the fit ran on several.
+//
+// The sums are kept in double: in float, the running sum over a few hundred thousand weights drifts away
+// from the total the target was drawn against. A zero weight is never drawn, even when rounding leaves the
+// target at the very top of the range: the last positive weight is returned then, not the last index, which
+// may be a sample already chosen as a centroid.
 template <typename DataType>
 auto draw_weighted_index(const std::vector<DataType>& weights) -> std::size_t {
     static_assert(std::is_floating_point_v<DataType>, "Weights must be floating point.");
 
-    const auto total = std::accumulate(weights.begin(), weights.end(), DataType{});
+    if (weights.empty()) {
+        throw std::invalid_argument("draw_weighted_index: the weights must not be empty.");
+    }
+    auto total = 0.0;
 
+    for (const auto& weight : weights) {
+        total += static_cast<double>(weight);
+    }
     // every weight is zero: nothing to be proportional to, so draw uniformly
-    if (!(total > DataType{})) {
+    if (!(total > 0.0)) {
         return common::math::random::uniform_distribution<std::size_t>(0, weights.size() - 1)();
     }
-    const auto target = common::math::random::uniform_distribution<DataType>(DataType{}, total)();
+    const auto target = common::math::random::uniform_distribution<double>(0.0, total)();
 
-    auto running_sum = DataType{};
+    auto        running_sum   = 0.0;
+    std::size_t last_drawable = 0;
 
     for (std::size_t index = 0; index < weights.size(); ++index) {
-        // a zero weight never moves the running sum, so it is never drawn
-        running_sum += weights[index];
+        if (!(weights[index] > DataType{})) {
+            continue;
+        }
+        running_sum += static_cast<double>(weights[index]);
+        last_drawable = index;
 
         if (running_sum > target) {
             return index;
         }
     }
-    // only reachable through rounding at the very top of the range
-    return weights.size() - 1;
+    return last_drawable;
 }
 
 // k-means++ (Arthur and Vassilvitskii): the first centroid is a random sample, every next one is drawn with

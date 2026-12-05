@@ -1,12 +1,14 @@
 #include <gtest/gtest.h>
 
 #include "ffcl/kmeans/KMeans.hpp"
+#include "ffcl/kmeans/KMeansPlusPlus.hpp"
 #include "ffcl/kmeans/KMeansUtils.hpp"
 
 #include "base_fixtures/ClusteringFixtures.hpp"
 
 #include "ffcl/common/Views.hpp"
 
+#include <stdexcept>
 #include <tuple>
 #include <vector>
 
@@ -140,6 +142,49 @@ TEST(KMeansTest, KMeansPlusPlusNeverDrawsTheSameSquareTwice) {
         EXPECT_NE(first_in_square_0, second_in_square_0)
             << "draw " << draw << " put both centroids in the same square";
     }
+}
+
+// A zero weight is a sample already chosen as a centroid: it must never be drawn, including the last
+// index, which a draw left at the very top of the range by rounding used to fall back to.
+TEST(KMeansTest, WeightedDrawNeverReturnsAZeroWeight) {
+    const auto weights = std::vector<dType>{0.0f, 2.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+
+    for (std::size_t draw = 0; draw < 20000; ++draw) {
+        const auto index = ffcl::kmeansplusplus::draw_weighted_index(weights);
+
+        ASSERT_TRUE(index == 1 || index == 3) << "drew index " << index;
+    }
+}
+
+// No weights at all is a caller error, not a draw of the last index.
+TEST(KMeansTest, WeightedDrawRejectsEmptyWeights) {
+    EXPECT_THROW(ffcl::kmeansplusplus::draw_weighted_index(std::vector<dType>{}), std::invalid_argument);
+}
+
+// The running sum is kept in double, so a total that overflows a float still draws proportionally instead
+// of falling through to the last index.
+TEST(KMeansTest, WeightedDrawSurvivesATotalBeyondFloat) {
+    auto weights = std::vector<dType>(10, 1.0e38f);
+    weights.back() = 0.0f;
+
+    for (std::size_t draw = 0; draw < 2000; ++draw) {
+        EXPECT_LT(ffcl::kmeansplusplus::draw_weighted_index(weights), weights.size() - 1);
+    }
+}
+
+// Proportionality holds over many small weights, where a float running sum drifts away from the total.
+TEST(KMeansTest, WeightedDrawIsProportionalOverManyWeights) {
+    auto weights   = std::vector<dType>(200000, 1.0e-3f);
+    weights.back() = 200.0f;  // as heavy as all the others together
+
+    std::size_t       last    = 0;
+    const std::size_t n_draws = 4000;
+
+    for (std::size_t draw = 0; draw < n_draws; ++draw) {
+        last += ffcl::kmeansplusplus::draw_weighted_index(weights) == weights.size() - 1;
+    }
+    // expected half of the draws; 4000 draws put five standard deviations at about +-160
+    EXPECT_NEAR(static_cast<double>(last), n_draws / 2.0, 200.0);
 }
 
 // Lloyd and Hamerly must agree on this fixture: it is the property that the fast variant relies on.
