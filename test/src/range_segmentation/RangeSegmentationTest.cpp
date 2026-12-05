@@ -12,6 +12,7 @@
 #include <limits>
 #include <numeric>
 #include <random>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
@@ -419,7 +420,7 @@ TEST(RangeSegmentationTest, CallerBufferGivesTheSameLabels) {
 
     // a dirty buffer is overwritten entirely
     auto       buffer     = std::vector<std::uint32_t>(ranges.size(), 77u);
-    const auto n_clusters = segmentation.predict(image, masked, buffer.data());
+    const auto n_clusters = segmentation.predict(image, masked, std::span<std::uint32_t>(buffer));
     EXPECT_EQ(buffer, segmentation.predict(image, masked));
     EXPECT_EQ(n_clusters, count_clusters(buffer));
 }
@@ -477,13 +478,23 @@ TEST(RangeSegmentationTest, RejectsMismatchedSizesAndBadOptions) {
     EXPECT_THROW(segmentation.set_options(Options{}.min_cluster_size(5).max_cluster_size(2)), std::invalid_argument);
     EXPECT_THROW(segmentation.set_options(Options{}.range_limits(-1.0, 2.0)), std::invalid_argument);
     EXPECT_THROW(segmentation.set_options(Options{}.range_limits(3.0, 2.0)), std::invalid_argument);
+    // NaN options are rejected on the bits, so -Ofast cannot let them through
+    const auto nan = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_THROW(segmentation.set_options(Options{}.angle_threshold(nan)), std::invalid_argument);
+    EXPECT_THROW(segmentation.set_options(Options{}.range_limits(nan, 2.0)), std::invalid_argument);
+    EXPECT_THROW(segmentation.set_options(Options{}.range_limits(0.0, nan)), std::invalid_argument);
     // a reach of 4 does not fit a 4-row grid
     EXPECT_THROW(segmentation.set_options(Options{}.stencil(PixelStencil::four_connected(4))), std::invalid_argument);
 
-    // a null label buffer
+    // a label buffer of the wrong size: a short one would be overrun
     const auto full  = std::vector<float>(16, 1.0f);
     const auto image = ffcl::datastruct::make_range_image_view(full.begin(), full.end(), std::size_t{4});
-    EXPECT_THROW(segmentation.predict(image, static_cast<std::uint32_t*>(nullptr)), std::invalid_argument);
+    auto       short_buffer = std::vector<std::uint32_t>(15);
+    auto       long_buffer  = std::vector<std::uint32_t>(17);
+    EXPECT_THROW(segmentation.predict(image, std::span<std::uint32_t>(short_buffer)), std::invalid_argument);
+    EXPECT_THROW(segmentation.predict(image, std::span<std::uint32_t>(long_buffer)), std::invalid_argument);
+    // the options are unchanged after a rejected set_options, so the segmentation still works
+    EXPECT_NO_THROW(segmentation.predict(image));
 }
 
 // ---------------------------------------------------------------------------------------------------------------

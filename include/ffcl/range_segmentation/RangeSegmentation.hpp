@@ -53,6 +53,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -157,7 +158,7 @@ class RangeSegmentation {
     // The clusters of every valid pixel, one label per pixel.
     auto predict(const ImageType& image) const -> std::vector<Label> {
         auto labels = std::vector<Label>(static_cast<std::size_t>(image.n_pixels()));
-        predict(image, labels.data());
+        predict(image, std::span<Label>(labels));
         return labels;
     }
 
@@ -166,26 +167,28 @@ class RangeSegmentation {
     auto predict(const ImageType& image, const datastruct::RangeMaskView<Mask, Index>& mask) const
         -> std::vector<Label> {
         auto labels = std::vector<Label>(static_cast<std::size_t>(image.n_pixels()));
-        predict(image, mask, labels.data());
+        predict(image, mask, std::span<Label>(labels));
         return labels;
     }
 
-    // The same, written into the caller's buffer of `n_pixels` labels (overwritten entirely). A buffer
+    // The same, written into the caller's buffer of exactly `n_pixels` labels (overwritten entirely). A buffer
     // reused from frame to frame avoids allocating, and touching, a full-image vector per call. Returns the
-    // number of clusters.
-    auto predict(const ImageType& image, Label* labels) const -> Label {
+    // number of clusters. The buffer is a span, not a pointer, so its size is checked: a short buffer would
+    // otherwise be overrun.
+    auto predict(const ImageType& image, std::span<Label> labels) const -> Label {
         check_image(image);
         check_labels(labels);
         return connected_components(
             image,
-            labels,
+            labels.data(),
             [](Index) { return true; },
             [](Index, Index) { return true; });
     }
 
     template <typename Mask>
-    auto predict(const ImageType& image, const datastruct::RangeMaskView<Mask, Index>& mask, Label* labels) const
-        -> Label {
+    auto predict(const ImageType&                              image,
+                 const datastruct::RangeMaskView<Mask, Index>& mask,
+                 std::span<Label>                              labels) const -> Label {
         static_assert(datastruct::is_mask_value_v<Mask>,
                       "RangeSegmentation: the mask's class id must be an unsigned integer other than bool.");
         check_image(image);
@@ -196,13 +199,13 @@ class RangeSegmentation {
         if (options_.same_class_only_) {
             return connected_components(
                 image,
-                labels,
+                labels.data(),
                 [&mask](Index pixel) { return mask.is_masked(pixel); },
                 [&mask](Index pixel, Index other) { return mask.class_of(pixel) == mask.class_of(other); });
         }
         return connected_components(
             image,
-            labels,
+            labels.data(),
             [&mask](Index pixel) { return mask.is_masked(pixel); },
             [](Index, Index) { return true; });
     }
@@ -216,9 +219,9 @@ class RangeSegmentation {
         return static_cast<Index>(value);
     }
 
-    static void check_labels(const Label* labels) {
-        if (labels == nullptr) {
-            throw std::invalid_argument("RangeSegmentation: the label buffer must not be null.");
+    void check_labels(std::span<const Label> labels) const {
+        if (labels.size() != static_cast<std::size_t>(geometry_.n_pixels())) {
+            throw std::invalid_argument("RangeSegmentation: the label buffer must hold exactly one label per pixel.");
         }
     }
 
@@ -229,14 +232,18 @@ class RangeSegmentation {
         }
     }
 
+    // NaN is rejected on the bits first (`datastruct::is_finite_number`): under -Ofast the comparisons alone let a
+    // NaN threshold or range limit through, which silently left every pixel unlabelled or alone.
     static void check_options(const Options& options) {
-        if (!(options.angle_threshold_ > 0.0) || !(options.angle_threshold_ < 0.5 * datastruct::kPi)) {
+        if (!datastruct::is_finite_number(options.angle_threshold_) || !(options.angle_threshold_ > 0.0) ||
+            !(options.angle_threshold_ < 0.5 * datastruct::kPi)) {
             throw std::invalid_argument("RangeSegmentation: the angle threshold must be in (0, pi / 2) radians.");
         }
         if (options.min_cluster_size_ > options.max_cluster_size_) {
             throw std::invalid_argument("RangeSegmentation: the minimum cluster size exceeds the maximum.");
         }
-        if (!(options.min_range_ >= 0.0) || !(options.max_range_ >= options.min_range_)) {
+        if (!datastruct::is_finite_number(options.min_range_) || datastruct::is_nan_number(options.max_range_) ||
+            !(options.min_range_ >= 0.0) || !(options.max_range_ >= options.min_range_)) {
             throw std::invalid_argument("RangeSegmentation: the range limits must be non-negative and ordered.");
         }
     }
