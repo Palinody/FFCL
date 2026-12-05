@@ -262,12 +262,16 @@ void Hamerly<Samples>::update_centroids_velocities(const std::vector<DataType>& 
 
 template <typename Samples>
 void Hamerly<Samples>::update_bounds() {
-    const auto [furthest_moving_centroid_index, furthest_moving_centroid_distance] =
+    // Plain variables rather than structured bindings: the parallel loop below captures them, and clang's
+    // OpenMP cannot capture a structured binding.
+    const auto furthest_moving_centroid =
         common::math::statistics::get_max_index_value_pair(buffers_ptr_->centroid_velocities_);
+    const auto furthest_moving_centroid_index    = furthest_moving_centroid.first;
+    const auto furthest_moving_centroid_distance = furthest_moving_centroid.second;
 
     // only the distance of the second furthest moving centroid is used
-    [[maybe_unused]] const auto [second_furthest_moving_centroid_index, second_furthest_moving_centroid_distance] =
-        common::math::statistics::get_second_max_index_value_pair(buffers_ptr_->centroid_velocities_);
+    const auto second_furthest_moving_centroid_distance =
+        common::math::statistics::get_second_max_index_value_pair(buffers_ptr_->centroid_velocities_).second;
 
     const auto& samples_to_nearest_centroid_indices    = buffers_ptr_->samples_to_nearest_centroid_indices_;
     auto&       samples_to_nearest_centroid_distances  = buffers_ptr_->samples_to_nearest_centroid_distances_;

@@ -103,6 +103,11 @@ void compile_everything() {
     const auto scanner = ffcl::datastruct::SensorGeometry::full_turn(0.5, 0.01);
     range_segmentation<float, std::uint32_t>(scanner, 1.0);
     range_segmentation<std::uint16_t, std::uint16_t>(scanner, 0.001);
+
+    // the bounds are compared by the defaulted operators, which clang's -Wfloat-equal reports inside
+    const auto segment = ffcl::datastruct::bounds::Segment<float>{0.0f, 1.0f};
+    const auto box     = ffcl::datastruct::bounds::Box<float, 2>{segment, segment};
+    (void)(box == box);
 }
 
 }  // namespace ffcl::compile_check

@@ -31,6 +31,12 @@ class KMeans {
                   "KMeans: the samples must be floating point (centroids are averages, distances are Euclidean).");
 
     struct Options {
+        Options() = default;
+
+        // declared because the copy assignment below is: an implicit copy next to a user-declared assignment is
+        // deprecated, and clang's -Wdeprecated-copy-with-user-provided-copy reports it at every use
+        Options(const Options&) = default;
+
         Options& max_iter(std::size_t max_iter) {
             max_iter_ = max_iter;
             return *this;
