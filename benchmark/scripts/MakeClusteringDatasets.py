@@ -41,8 +41,9 @@ SCALE_MULTIPLIER = 10
 SHIFT = 0
 DATA_TYPE = np.float32
 
-# n_samples for all the toy datasets except mnist
-n_samples = 10000
+# n_samples for all the toy datasets except mnist. FFCL_N_SAMPLES overrides it so that one script can
+# generate the scaling matrix (10 000 / 20 000 / 50 000) as well as the reference 10 000-sample sets.
+n_samples = int(os.environ.get("FFCL_N_SAMPLES") or 10000)
 n_features = int(os.environ.get("FFCL_N_FEATURES") or 2)
 # None to load everything else specify
 n_samples_mnist = None

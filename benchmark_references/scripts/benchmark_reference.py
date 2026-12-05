@@ -50,12 +50,17 @@ RESULTS_DIR = os.environ.get("FFCL_RESULTS_DIR") or os.path.join(REFERENCES_DIR,
 N_QUERIES = 1000
 K_NEAREST_NEIGHBORS = 2
 MIN_CLUSTER_SIZE = 20
-MIN_SAMPLES = 1
+# FFCL_K_NEIGHBORS is the mutual-reachability k of the MST and HDBSCAN rows; hdbscan's min_samples is
+# k - 1, because its core distance is the distance to the min_samples-th neighbour excluding the point.
+K_NEIGHBORS = int(os.environ.get("FFCL_K_NEIGHBORS") or 2)
+MIN_SAMPLES = K_NEIGHBORS - 1
 N_CENTROIDS = 8
 N_MEDOIDS = 8
 DBSCAN_RADIUS = 0.5
 DBSCAN_MIN_SAMPLES = 5
-TRIES = 3
+# FFCL_TRIES matches the C++ harness's own override: a row that costs seconds per run is measured fewer
+# times so that the full scaling matrix stays affordable.
+TRIES = int(os.environ.get("FFCL_TRIES") or 3)
 
 # One reference leaf size for every dataset and library, as agreed.
 REFERENCE_LEAF_SIZE = int(os.environ.get("FFCL_REFERENCE_LEAF_SIZE") or 40)
@@ -127,7 +132,10 @@ def record(out, library, algorithm, stage, dataset, n, leaf, tries, mean, median
 
 
 def load(name):
-    return np.loadtxt(os.path.join(DATASETS_DIR, name + ".txt"), dtype=np.float32, delimiter=" ")
+    # ndmin=2: a one-feature dataset is a single column, and every estimator here wants (n, d).
+    return np.loadtxt(
+        os.path.join(DATASETS_DIR, name + ".txt"), dtype=np.float32, delimiter=" ", ndmin=2
+    )
 
 
 def benchmark_kdtree(out):
@@ -206,7 +214,7 @@ def benchmark_hdbscan(out):
 
         mean, median = time_workload(run_mst)
         record(out, "hdbscan", "hdbscan", "mst", name, n, REFERENCE_LEAF_SIZE, TRIES, mean, median,
-               f"k_nearest_neighbors={MIN_SAMPLES + 1} approx=False")
+               f"k_nearest_neighbors={K_NEIGHBORS} approx=False")
 
         def run_full():
             return hdbscan.HDBSCAN(
@@ -221,7 +229,7 @@ def benchmark_hdbscan(out):
 
         mean, median = time_workload(run_full)
         record(out, "hdbscan", "hdbscan", "full", name, n, REFERENCE_LEAF_SIZE, TRIES, mean, median,
-               f"k_nearest_neighbors={MIN_SAMPLES + 1} min_cluster_size={MIN_CLUSTER_SIZE}")
+               f"k_nearest_neighbors={K_NEIGHBORS} min_cluster_size={MIN_CLUSTER_SIZE}")
 
 
 def benchmark_kmeans(out):
@@ -265,7 +273,7 @@ def main():
     check_environment()
     os.makedirs(RESULTS_DIR, exist_ok=True)
 
-    which = sys.argv[1] if len(sys.argv) > 1 else "all"
+    which = sys.argv[1:] or ["all"]
     stages = {
         "kdtree": benchmark_kdtree,
         "dbscan": benchmark_dbscan,
@@ -277,7 +285,7 @@ def main():
     output = os.path.join(RESULTS_DIR, "reference.json")
     with open(output, "w") as out:
         for stage, function in stages.items():
-            if which not in ("all", stage):
+            if "all" not in which and stage not in which:
                 continue
             print(f"{stage}...")
             function(out)

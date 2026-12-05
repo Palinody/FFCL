@@ -38,11 +38,11 @@ void run(const Dataset& dataset, const char* workload, std::size_t threads) {
     index.buildIndex();
 
     measure("nanoflann", "kdtree", "knn", dataset, kLeaf, threads, [&] {
-        auto indices   = std::vector<std::size_t>(kK);
-        auto distances = std::vector<double>(kK);
+        auto indices   = std::vector<std::size_t>(kKnn);
+        auto distances = std::vector<double>(kKnn);
         auto total     = 0.0;
         for (std::size_t query = 0; query < kNQueries; ++query) {
-            index.knnSearch(&dataset.data[query * dataset.n_features], kK, indices.data(), distances.data());
+            index.knnSearch(&dataset.data[query * dataset.n_features], kKnn, indices.data(), distances.data());
             total += distances.back();
         }
         if (total < 0) std::abort();

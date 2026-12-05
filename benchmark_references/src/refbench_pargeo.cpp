@@ -5,6 +5,9 @@
 // pargeo's hdbscan() returns the mutual-reachability MST edges; dendrogram() turns those into the
 // cluster hierarchy. It does not extract flat labels, so there is no "full HDBSCAN" row here — only
 // MST and dendrogram.
+//
+// The library instantiates hdbscan<dim>() for dim 2..20 only (see the explicit instantiations at the
+// end of src/hdbscan.cpp), so 1-D datasets have no pargeo row.
 #include "refbench_common.hpp"
 
 #include "hdbscan/hdbscan.h"
@@ -14,6 +17,7 @@
 #include <cstring>
 #include <iostream>
 #include <sstream>
+#include <string>
 
 using namespace refbench;
 
@@ -42,17 +46,17 @@ auto make_sequence(const Dataset& dataset) -> parlay::sequence<pargeo::point<Dim
 }
 
 template <int Dim>
-void run_pargeo_dim(const Dataset& dataset, const char* workload, std::size_t threads) {
+void run_pargeo_dim(const Dataset& dataset, const char* workload, std::size_t threads, std::size_t k) {
     auto points = make_sequence<Dim>(dataset);
 
     if (std::strcmp(workload, "mst") == 0) {
         auto guard = CoutSilencer{};
         measure("pargeo", "mst", "full", dataset, 0, threads, [&] {
-            // minPts = 2: core distance is the distance to the 2nd nearest point including self,
-            // which is FFCL's k_nearest_neighbors = 2.
-            auto edges = pargeo::hdbscan<Dim>(points, kK);
+            // pargeo's minPts is the same convention as FFCL's k_nearest_neighbors: the core
+            // distance is the distance to the minPts-th nearest point including the sample itself.
+            auto edges = pargeo::hdbscan<Dim>(points, k);
             if (edges.size() == 0) std::abort();
-        }, "mutual-reachability MST min_pts=2");
+        }, "mutual-reachability MST min_pts=" + std::to_string(k));
         return;
     }
 
@@ -60,7 +64,7 @@ void run_pargeo_dim(const Dataset& dataset, const char* workload, std::size_t th
         auto edges = parlay::sequence<pargeo::wghEdge>{};
         {
             auto guard = CoutSilencer{};
-            edges      = pargeo::hdbscan<Dim>(points, kK);
+            edges      = pargeo::hdbscan<Dim>(points, k);
         }
         auto guard = CoutSilencer{};
         measure("pargeo", "dendrogram", "full", dataset, 0, threads, [&] {
@@ -68,7 +72,20 @@ void run_pargeo_dim(const Dataset& dataset, const char* workload, std::size_t th
             auto edges_copy = edges;
             auto nodes      = pargeo::dendrogram(edges_copy, dataset.n_samples);
             if (nodes.size() == 0) std::abort();
-        }, "from mutual-reachability MST min_pts=2");
+        }, "from mutual-reachability MST min_pts=" + std::to_string(k));
+        return;
+    }
+
+    if (std::strcmp(workload, "hdbscan") == 0) {
+        // pargeo's HDBSCAN entry point is hdbscan() + dendrogram(): the mutual-reachability MST and the
+        // single-linkage hierarchy. There is no condensed tree and no flat-label extraction, so this row
+        // stops at the dendrogram and is marked as partial in the report.
+        auto guard = CoutSilencer{};
+        measure("pargeo", "hdbscan", "dendrogram", dataset, 0, threads, [&] {
+            auto edges = pargeo::hdbscan<Dim>(points, k);
+            auto nodes = pargeo::dendrogram(edges, dataset.n_samples);
+            if (nodes.size() == 0) std::abort();
+        }, "mutual-reachability MST + dendrogram, no flat labels; min_pts=" + std::to_string(k));
         return;
     }
 
@@ -76,12 +93,21 @@ void run_pargeo_dim(const Dataset& dataset, const char* workload, std::size_t th
     std::exit(1);
 }
 
-void run_pargeo(const Dataset& dataset, const char* workload, std::size_t threads) {
+void run_pargeo(const Dataset& dataset, const char* workload, std::size_t threads, std::size_t k) {
     switch (dataset.n_features) {
-        case 2: run_pargeo_dim<2>(dataset, workload, threads); break;
-        case 3: run_pargeo_dim<3>(dataset, workload, threads); break;
-        case 4: run_pargeo_dim<4>(dataset, workload, threads); break;
-        default: std::fprintf(stderr, "pargeo: unsupported dimension %zu\n", dataset.n_features); std::exit(1);
+        case 2: run_pargeo_dim<2>(dataset, workload, threads, k); break;
+        case 3: run_pargeo_dim<3>(dataset, workload, threads, k); break;
+        case 4: run_pargeo_dim<4>(dataset, workload, threads, k); break;
+        case 5: run_pargeo_dim<5>(dataset, workload, threads, k); break;
+        case 6: run_pargeo_dim<6>(dataset, workload, threads, k); break;
+        case 7: run_pargeo_dim<7>(dataset, workload, threads, k); break;
+        case 8: run_pargeo_dim<8>(dataset, workload, threads, k); break;
+        case 9: run_pargeo_dim<9>(dataset, workload, threads, k); break;
+        case 10: run_pargeo_dim<10>(dataset, workload, threads, k); break;
+        default:
+            std::fprintf(stderr, "pargeo: unsupported dimension %zu (the library instantiates 2..20)\n",
+                         dataset.n_features);
+            std::exit(1);
     }
 }
 
@@ -90,12 +116,14 @@ void run_pargeo(const Dataset& dataset, const char* workload, std::size_t thread
 int main(int argc, char** argv) {
     const auto options = parse_options(argc, argv);
     if (options.datasets_dir.empty() || options.library.empty()) {
-        std::fprintf(stderr, "usage: refbench_pargeo --datasets DIR --library pargeo [--workload mst|dendrogram]\n");
+        std::fprintf(stderr,
+                     "usage: refbench_pargeo --datasets DIR --library pargeo "
+                     "[--workload mst|dendrogram|hdbscan] [--threads N] [--k N]\n");
         return 2;
     }
 
     announce(options);
     return for_each_dataset(options, [&](const Dataset& dataset) {
-        run_pargeo(dataset, options.workload.c_str(), options.threads);
+        run_pargeo(dataset, options.workload.c_str(), options.threads, options.k);
     });
 }

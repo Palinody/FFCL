@@ -27,7 +27,7 @@ auto make_points(const Dataset& dataset) -> Kokkos::View<ArborX::Point<Dim>*, Ar
 }
 
 template <int Dim>
-void run_dim(const Dataset& dataset, const char* workload, std::size_t threads) {
+void run_dim(const Dataset& dataset, const char* workload, std::size_t threads, std::size_t k) {
     auto exec   = ArbExecutionSpace{};
     auto points = make_points<Dim>(dataset);
 
@@ -55,7 +55,7 @@ void run_dim(const Dataset& dataset, const char* workload, std::size_t threads) 
             measure("arborx", "kdtree", "knn", dataset, kLeaf, threads, [&] {
                 auto values  = Kokkos::View<int*, ArbMemorySpace>("refbench::knn_values", 0);
                 auto offsets = Kokkos::View<int*, ArbMemorySpace>("refbench::knn_offsets", 0);
-                bvh.query(exec, ArborX::Experimental::make_nearest(queries, static_cast<int>(kK)),
+                bvh.query(exec, ArborX::Experimental::make_nearest(queries, static_cast<int>(kKnn)),
                           ArborX::Experimental::ExtractPairIndexCallback{}, values, offsets);
                 if (offsets.size() == 0) std::abort();
             }, "k=2");
@@ -84,19 +84,19 @@ void run_dim(const Dataset& dataset, const char* workload, std::size_t threads) 
     if (std::strcmp(workload, "mst") == 0) {
         measure("arborx", "mst", "full", dataset, kLeaf, threads, [&] {
             auto mst = ArborX::Experimental::MinimumSpanningTree<ArbMemorySpace>(exec, points,
-                                                                                 static_cast<int>(kK));
+                                                                                 static_cast<int>(k));
             if (mst.edges.size() == 0) std::abort();
-        }, "mutual-reachability core_min_size=2");
+        }, "mutual-reachability core_min_size=" + std::to_string(k));
         return;
     }
 
     if (std::strcmp(workload, "dendrogram") == 0) {
         // The MST is built outside the timed region, so this row is the dendrogram construction only.
-        auto mst = ArborX::Experimental::MinimumSpanningTree<ArbMemorySpace>(exec, points, static_cast<int>(kK));
+        auto mst = ArborX::Experimental::MinimumSpanningTree<ArbMemorySpace>(exec, points, static_cast<int>(k));
         measure("arborx", "dendrogram", "full", dataset, kLeaf, threads, [&] {
             auto dendrogram = ArborX::Experimental::Dendrogram<ArbMemorySpace>(exec, mst.edges);
             if (dendrogram._parents.size() == 0) std::abort();
-        }, "from mutual-reachability MST core_min_size=2");
+        }, "from mutual-reachability MST core_min_size=" + std::to_string(k));
         return;
     }
 
@@ -104,9 +104,9 @@ void run_dim(const Dataset& dataset, const char* workload, std::size_t threads) 
         measure("arborx", "hdbscan", "dendrogram", dataset, kLeaf, threads, [&] {
             // ArborX stops at the dendrogram: it does not extract flat clusters, so this is not a
             // full HDBSCAN row. Reported as hdbscan/dendrogram.
-            auto dendrogram = ArborX::Experimental::hdbscan(exec, points, static_cast<int>(kK));
+            auto dendrogram = ArborX::Experimental::hdbscan(exec, points, static_cast<int>(k));
             if (dendrogram._parents.size() == 0) std::abort();
-        }, "returns dendrogram, no flat labels; core_min_size=2");
+        }, "returns dendrogram, no flat labels; core_min_size=" + std::to_string(k));
         return;
     }
 
@@ -114,11 +114,18 @@ void run_dim(const Dataset& dataset, const char* workload, std::size_t threads) 
     std::exit(1);
 }
 
-void run(const Dataset& dataset, const char* workload, std::size_t threads) {
+void run(const Dataset& dataset, const char* workload, std::size_t threads, std::size_t k) {
     switch (dataset.n_features) {
-        case 2: run_dim<2>(dataset, workload, threads); break;
-        case 3: run_dim<3>(dataset, workload, threads); break;
-        case 4: run_dim<4>(dataset, workload, threads); break;
+        case 1: run_dim<1>(dataset, workload, threads, k); break;
+        case 2: run_dim<2>(dataset, workload, threads, k); break;
+        case 3: run_dim<3>(dataset, workload, threads, k); break;
+        case 4: run_dim<4>(dataset, workload, threads, k); break;
+        case 5: run_dim<5>(dataset, workload, threads, k); break;
+        case 6: run_dim<6>(dataset, workload, threads, k); break;
+        case 7: run_dim<7>(dataset, workload, threads, k); break;
+        case 8: run_dim<8>(dataset, workload, threads, k); break;
+        case 9: run_dim<9>(dataset, workload, threads, k); break;
+        case 10: run_dim<10>(dataset, workload, threads, k); break;
         default: std::fprintf(stderr, "arborx: unsupported dimension %zu\n", dataset.n_features); std::exit(1);
     }
 }
@@ -128,14 +135,14 @@ void run(const Dataset& dataset, const char* workload, std::size_t threads) {
 int main(int argc, char** argv) {
     const auto options = parse_options(argc, argv);
     if (options.datasets_dir.empty()) {
-        std::fprintf(stderr, "usage: refbench_arborx --datasets DIR [--workload W] [--threads N]\n");
+        std::fprintf(stderr, "usage: refbench_arborx --datasets DIR [--workload W] [--threads N] [--k N]\n");
         return 2;
     }
 
     Kokkos::initialize(argc, argv);
     announce(options);
     const auto status = for_each_dataset(options, [&](const Dataset& dataset) {
-        run(dataset, options.workload.c_str(), options.threads);
+        run(dataset, options.workload.c_str(), options.threads, options.k);
     });
     Kokkos::finalize();
     return status;

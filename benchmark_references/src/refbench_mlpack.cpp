@@ -45,7 +45,7 @@ void run(const Dataset& dataset, const char* workload, std::size_t threads) {
         measure("mlpack", "kdtree", "knn", dataset, kLeaf, threads, [&] {
             auto neighbors = arma::Mat<size_t>{};
             auto distances = arma::mat{};
-            knn.Search(queries, kK, neighbors, distances);
+            knn.Search(queries, kKnn, neighbors, distances);
             if (neighbors.n_elem == 0) std::abort();
         }, "k=2 dual-tree");
         return;
