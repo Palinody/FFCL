@@ -37,6 +37,7 @@ constexpr std::size_t kKnn            = 2;  // kNN rows always use k = 2
 constexpr std::size_t kK              = 2;  // default mutual-reachability k of the MST/HDBSCAN rows
 constexpr double      kRadius         = 0.5;
 constexpr std::size_t kMinSamples     = 5;
+constexpr std::size_t kMinClusterSize = 20;
 constexpr std::size_t kLeaf           = 40;
 
 struct Dataset {
