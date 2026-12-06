@@ -52,16 +52,18 @@ void min_container_inplace_left(Container& left_container, const Container& righ
                    [](const auto& x, const auto& y) { return std::min(x, y); });
 }
 
+// Position of the smallest element. It used to return the position as the element type, so a sequence of
+// floats returned a float.
 template <typename Iterator>
-auto argmin(const Iterator& first, const Iterator& last) -> typename std::iterator_traits<Iterator>::value_type {
+auto argmin(const Iterator& first, const Iterator& last) -> std::size_t {
     auto min_it = std::min_element(first, last);
-    return std::distance(first, min_it);
+    return static_cast<std::size_t>(std::distance(first, min_it));
 }
 
 template <typename Iterator>
-auto argmax(const Iterator& first, const Iterator& last) -> typename std::iterator_traits<Iterator>::value_type {
+auto argmax(const Iterator& first, const Iterator& last) -> std::size_t {
     auto max_it = std::max_element(first, last);
-    return std::distance(first, max_it);
+    return static_cast<std::size_t>(std::distance(first, max_it));
 }
 
 template <typename Iterator>
