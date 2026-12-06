@@ -15,7 +15,7 @@ Reference libraries, and what each one stands in for:
     hdbscan                   HDBSCAN*, the library FFCL's HDBSCAN is modelled on
     sklearn_extra.KMedoids    KMedoids (PAM)
 
-FLANN, mlpack, pico_tree, ArborX, pdbscan and pargeo are measured on the C++ side
+FLANN, mlpack, pico_tree, ArborX, pdbscan and wangyiqiu are measured on the C++ side
 (benchmark_references/src).
 
 Run it with the interpreter that has the packages; the runners pass FFCL_PYTHON for that.

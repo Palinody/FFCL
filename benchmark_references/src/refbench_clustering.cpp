@@ -11,7 +11,7 @@
 // is the public run(), which also runs the EOM extraction and the GLOSH outlier scores.
 //
 // Set REFBENCH_FROM_MST=1 to precompute the MST outside the timed region for the `dendrogram` and
-// `condensed` rows. The cxx17 branch measures those stages that way (its FFCL, ArborX and pargeo rows
+// `condensed` rows. The cxx17 branch measures those stages that way (its FFCL, ArborX and wangyiqiu rows
 // all start from a precomputed MST), so the runner sets it there; the adapter source stays the same.
 //
 // k is FFCL's mutual-reachability k, which counts the sample itself. The library's MST backend takes
@@ -109,10 +109,10 @@ void run_clustering(const Dataset& dataset, const char* workload, std::size_t th
         auto output  = clustering::hdbscan::MstOutput<float>{};
         auto single_linkage = clustering::hdbscan::detail::SingleLinkageTree<float>{};
 
-        // The cxx17 branch measures the dendrogram and condensed rows from a precomputed MST, the
-        // same way its FFCL, ArborX and pargeo rows are measured. REFBENCH_FROM_MST selects that
-        // convention; without it the rows are cumulative from the raw samples, like this branch.
-        if (from_mst && stage != "mst") {
+        // REFBENCH_FROM_MST starts the dendrogram and condensed rows from a precomputed MST, the
+        // convention of the earlier stage-relative tables. Without it the rows are cumulative from
+        // the raw samples, which is what the per-cell runner measures.
+        if (from_mst && stage == "condensed") {
             backend.run(points, k - 1, make_pool(threads), output);
             if (output.edges.size() != dataset.n_samples - 1) std::abort();
             clustering::hdbscan::detail::buildSingleLinkageTree(output, dataset.n_samples, single_linkage);
@@ -129,13 +129,20 @@ void run_clustering(const Dataset& dataset, const char* workload, std::size_t th
         }
 
         if (stage == "dendrogram") {
-            if (!from_mst) {
-                backend.run(points, k - 1, make_pool(threads), output);
-                if (output.edges.size() != dataset.n_samples - 1) std::abort();
-            }
+            // Cumulative unless REFBENCH_FROM_MST is set: the MST is inside the timed region, so the
+            // row is "raw samples to single-linkage hierarchy", the same shape as the FFCL and
+            // ArborX rows.
             measure("clustering", "dendrogram", "full", dataset, 0, threads, [&] {
                 auto tree = clustering::hdbscan::detail::SingleLinkageTree<float>{};
-                clustering::hdbscan::detail::buildSingleLinkageTree(output, dataset.n_samples, tree);
+                if (from_mst) {
+                    clustering::hdbscan::detail::buildSingleLinkageTree(output, dataset.n_samples, tree);
+                } else {
+                    auto backend_local = clustering::hdbscan::AutoMstBackend<float>{};
+                    auto output_local  = clustering::hdbscan::MstOutput<float>{};
+                    backend_local.run(points, k - 1, make_pool(threads), output_local);
+                    if (output_local.edges.size() != dataset.n_samples - 1) std::abort();
+                    clustering::hdbscan::detail::buildSingleLinkageTree(output_local, dataset.n_samples, tree);
+                }
                 if (tree.left.size() != dataset.n_samples - 1) std::abort();
             }, std::string{"mutual-reachability MST "} + (from_mst ? "precomputed, " : "") +
                    "+ single linkage (min_samples=" + std::to_string(k - 1) + " non-self)");

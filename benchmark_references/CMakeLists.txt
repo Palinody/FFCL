@@ -6,7 +6,7 @@
 #   cmake --build benchmark_references/build -j
 #
 # One executable per library, for two reasons:
-#   * pdbscan and pargeo hdbscan each vendor a different parlay scheduler; linking both into one
+#   * pdbscan and wangyiqiu hdbscan each vendor a different parlay scheduler; linking both into one
 #     binary makes the scheduler singleton resolve to the wrong layout (observed: segfault).
 #   * linking mlpack/armadillo into a shared binary measurably slows the nanoflann hot loop
 #     (4-D kNN 0.68 -> 0.86 ms), so every library is measured in a clean binary.
@@ -93,16 +93,16 @@ if(EXISTS "${REFS}/dbscan/include/dbscan/capi.h")
     message("refbench: pdbscan")
 endif()
 
-# ---- pargeo hdbscan (headers + two sources, bundled parlay) ----------------------------------
+# ---- wangyiqiu hdbscan (headers + two sources, bundled parlay) ----------------------------------
 if(EXISTS "${REFS}/hdbscan/include/hdbscan/hdbscan.h")
-    add_executable(refbench_pargeo
-        src/refbench_pargeo.cpp
+    add_executable(refbench_wangyiqiu
+        src/refbench_wangyiqiu.cpp
         "${REFS}/hdbscan/src/hdbscan.cpp"
         "${REFS}/hdbscan/src/dendrogram.cpp")
-    target_include_directories(refbench_pargeo PRIVATE "${REFS}/hdbscan/include")
-    target_compile_options(refbench_pargeo PRIVATE -DHOMEGROWN -pthread)
-    target_link_libraries(refbench_pargeo PRIVATE pthread)
-    message("refbench: pargeo hdbscan")
+    target_include_directories(refbench_wangyiqiu PRIVATE "${REFS}/hdbscan/include")
+    target_compile_options(refbench_wangyiqiu PRIVATE -DHOMEGROWN -pthread)
+    target_link_libraries(refbench_wangyiqiu PRIVATE pthread)
+    message("refbench: wangyiqiu hdbscan")
 endif()
 
 # ---- Lallapallooza clustering (header only, C++20, citor thread pool) -------------------------

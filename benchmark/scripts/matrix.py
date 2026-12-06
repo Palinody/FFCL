@@ -29,16 +29,22 @@ CAP_ALGORITHMS = ("kmedoids", "mst_single")
 REFERENCE_LEAF = 40
 
 # The reference libraries measured in this pass. The two best per family stay first (pico_tree and
-# ArborX for build/kNN/radius, ArborX and pdbscan for DBSCAN, ArborX and pargeo for MST/dendrogram,
+# ArborX for build/kNN/radius, ArborX and pdbscan for DBSCAN, ArborX and wangyiqiu for MST/dendrogram,
 # mlpack and sklearn for KMeans); `clustering` is the modern alternative that covers DBSCAN, the whole
 # HDBSCAN family and KMeans, and `eleobert` is the high-speed sequential DBSCAN for 2-D and 3-D.
+#
+# `wangyiqiu` is the parallel HDBSCAN of Wang, Yu, Gu and Shun, "Fast Parallel Algorithms for Euclidean
+# Minimum Spanning Tree and Hierarchical Spatial Clustering" — pargeo's `hdbscan`, cloned from
+# github.com/wangyiqiu/hdbscan. It was previously labelled `pargeo` after the paper's implementation
+# name, which nobody recognised; the column now carries the repository owner and the report keeps the
+# provenance in a footnote.
 SELECTED_REFERENCES = {
     "build": ["pico_tree", "arborx"],
     "knn": ["pico_tree", "arborx"],
     "radius": ["pico_tree", "arborx"],
     "dbscan": ["arborx", "pdbscan", "eleobert", "clustering"],
-    "mst": ["arborx", "pargeo", "clustering"],
-    "dendrogram": ["arborx", "pargeo", "clustering"],
+    "mst": ["arborx", "wangyiqiu", "clustering"],
+    "dendrogram": ["arborx", "wangyiqiu", "clustering"],
     "hdbscan": ["clustering"],
     "condensed": ["clustering"],
     "kmeans": ["mlpack", "sklearn", "clustering"],
@@ -105,7 +111,7 @@ REFERENCE_ALGORITHMS = {
         "hdbscan": ("hdbscan", "dendrogram"),
     },
     "pdbscan": {"dbscan": ("dbscan", "full")},
-    "pargeo": {
+    "wangyiqiu": {
         "mst": ("mst", "full"),
         "dendrogram": ("dendrogram", "full"),
         "hdbscan": ("hdbscan", "dendrogram"),
@@ -145,17 +151,17 @@ PARTIAL = {
 # library is compared in the row it does complete instead (the dendrogram row).
 INCOMPLETE = {
     ("arborx", "hdbscan"): "stops at the dendrogram, no flat labels",
-    ("pargeo", "hdbscan"): "stops at the dendrogram, no flat labels",
+    ("wangyiqiu", "hdbscan"): "stops at the dendrogram, no flat labels",
 }
 
 # Cells that are dashes on purpose, with the reason. Rendered as the "Cells that are empty on
 # purpose" table in benchmark_references/README.md.
 EMPTY_CELLS = [
-    ("pargeo", "1-D; 10-D at k = 5 and k = 10", "instantiates `hdbscan<dim>()` for dim 2 to 20; its WSPD collapses at 10 features, so only k = 2 is measured there"),
+    ("wangyiqiu", "1-D; 10-D at k = 5 and k = 10", "instantiates `hdbscan<dim>()` for dim 2 to 20; its WSPD collapses at 10 features, so only k = 2 is measured there"),
     ("pdbscan", "1-D", "the grid needs two features"),
     ("arborx", "dbscan at 10-D", "the DBSCAN backend is grid based and refuses more than a handful of dimensions"),
     ("arborx", "hdbscan (every cell)", "stops at the dendrogram, no flat labels"),
-    ("pargeo", "hdbscan (every cell)", "stops at the dendrogram, no flat labels"),
+    ("wangyiqiu", "hdbscan (every cell)", "stops at the dendrogram, no flat labels"),
     ("eleobert", "1-D, 4-D, 10-D", "`point2`/`point3` point types, 2-D and 3-D only"),
     ("eleobert", "6 threads", "sequential, no thread knob"),
     ("pico_tree", "6 threads", "single-threaded by construction"),
@@ -166,7 +172,7 @@ EMPTY_CELLS = [
 
 # The reference libraries that scale with threads. The rest, and every Python row, are single
 # threaded by construction and appear in the one-thread tables only.
-PARALLEL_LIBRARIES = {"ffcl", "arborx", "pdbscan", "pargeo", "clustering"}
+PARALLEL_LIBRARIES = {"ffcl", "arborx", "pdbscan", "wangyiqiu", "clustering"}
 
 SHORT = {
     "ffcl": "ffcl",
@@ -176,7 +182,7 @@ SHORT = {
     "mlpack": "mlpack",
     "arborx": "arborx",
     "pdbscan": "pdbscan",
-    "pargeo": "pargeo",
+    "wangyiqiu": "wangyiqiu",
     "sklearn": "sklearn",
     "scipy": "scipy",
     "hdbscan": "hdbscan",
@@ -265,7 +271,7 @@ def reference_cells():
                     for library in libraries:
                         if threads == 6 and library not in PARALLEL_LIBRARIES:
                             continue
-                        if library == "pargeo" and dim < 2:
+                        if library == "wangyiqiu" and dim < 2:
                             continue
                         if library == "pdbscan" and dim < 2:
                             continue
@@ -276,9 +282,9 @@ def reference_cells():
                             continue
                         ks = KS if algorithm in K_DEPENDENT else [0]
                         for k in ks:
-                            # pargeo's WSPD collapses at 10 features; k does not change the shape of
+                            # wangyiqiu's WSPD collapses at 10 features; k does not change the shape of
                             # the result there, so k = 2 carries that column.
-                            if library == "pargeo" and dim >= 10 and algorithm in K_DEPENDENT and k != 2:
+                            if library == "wangyiqiu" and dim >= 10 and algorithm in K_DEPENDENT and k != 2:
                                 continue
                             leaf = REFERENCE_LEAF if algorithm in TREE_ALGORITHMS else 0
                             key = cell_key(library, algorithm, k, dim, n, threads, leaf)

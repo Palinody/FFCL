@@ -1,5 +1,5 @@
 // pdbscan (Wang, Gu, Shun — "Theoretically-Efficient and Practical Parallel DBSCAN") adapter.
-// Separate executable: its bundled parlay scheduler clashes with pargeo hdbscan's copy.
+// Separate executable: its bundled parlay scheduler clashes with wangyiqiu hdbscan's copy.
 #include "refbench_common.hpp"
 
 #include "dbscan/capi.h"

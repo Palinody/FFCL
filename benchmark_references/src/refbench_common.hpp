@@ -1,5 +1,5 @@
 // Shared harness for the reference-library benchmarks: dataset loading, the timing policy, the cell
-// key and the JSON emission. Each library gets its own executable: pdbscan and pargeo hdbscan vendor
+// key and the JSON emission. Each library gets its own executable: pdbscan and wangyiqiu hdbscan vendor
 // different copies of the parlay scheduler (linking both segfaults), and linking mlpack/armadillo
 // next to nanoflann measurably slows the nanoflann hot loop.
 //

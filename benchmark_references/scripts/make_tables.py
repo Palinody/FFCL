@@ -43,7 +43,7 @@ README_PATH = os.path.join(REFERENCES_DIR, "README.md")
 
 # Column order: FFCL first, then the references. Every table carries all of them, with a dash where a
 # library was not measured, so a reader scanning down the document never re-reads a header.
-REFERENCE_ORDER = ["pico_tree", "arborx", "pdbscan", "pargeo", "mlpack", "sklearn", "clustering", "eleobert"]
+REFERENCE_ORDER = ["pico_tree", "arborx", "pdbscan", "wangyiqiu", "mlpack", "sklearn", "clustering", "eleobert"]
 COLUMNS         = ["ffcl"] + REFERENCE_ORDER
 
 
@@ -89,6 +89,21 @@ def cpu_model():
 
 
 def compiler():
+    """The compiler the FFCL benchmark was actually built with.
+
+    Read from the benchmark's CMake cache rather than guessing a name: the C++17 branch builds with
+    the system g++ and the g++-16 branch with g++-16, and the report has to say which one produced
+    the FFCL column.
+    """
+    cache = os.path.join(REPO_ROOT, "benchmark", "build", "CMakeCache.txt")
+    try:
+        with open(cache) as stream:
+            for line in stream:
+                if line.startswith("CMAKE_CXX_COMPILER:"):
+                    path = line.split("=", 1)[1].strip()
+                    return subprocess.check_output([path, "--version"], text=True).splitlines()[0]
+    except Exception:
+        pass
     for candidate in ("g++-16", "g++"):
         try:
             return subprocess.check_output([candidate, "--version"], text=True).splitlines()[0]
@@ -153,7 +168,7 @@ def libraries_for(algorithm, dim, threads):
             continue
         if threads == 6 and library not in matrix.PARALLEL_LIBRARIES:
             continue
-        if library == "pargeo" and dim < 2:
+        if library == "wangyiqiu" and dim < 2:
             continue
         if library == "pdbscan" and dim < 2:
             continue
@@ -438,7 +453,7 @@ def main():
         "- **‡ marks a row with no complete reference cell**, so FFCL is the only entrant and the "
         "winner column is a dash rather than `ffcl`. That covers `mst_single` and `kmedoids`, which no "
         "measured reference implements, and `hdbscan`, where the only reference is partial (†). A † "
-        "cell is shown but never wins. ArborX's and pargeo's HDBSCAN stop at the dendrogram (no "
+        "cell is shown but never wins. ArborX's and wangyiqiu's HDBSCAN stop at the dendrogram (no "
         "condensed tree, no flat labels), so their `hdbscan` cells are dashes rather than ratios "
         "against a shorter pipeline; the `dendrogram` and `condensed` rows are the like-for-like "
         "comparisons."
@@ -452,12 +467,23 @@ def main():
     )
     lines.append(
         "- **References per family.** pico_tree and ArborX for build/kNN/radius, ArborX, pdbscan and "
-        "eleobert for DBSCAN, ArborX and pargeo for MST/dendrogram, mlpack and sklearn for KMeans. "
+        "eleobert for DBSCAN, ArborX and wangyiqiu for MST/dendrogram, mlpack and sklearn for KMeans. "
         "`clustering` (Lallapallooza) is the modern alternative measured across DBSCAN, the whole "
         "HDBSCAN family (MST, dendrogram, condensed, full labels) and KMeans; it is the only reference "
         "that completes `condensed` and the only full-HDBSCAN reference. KMedoids has no reference "
         "here. nanoflann, FLANN, scipy, the Python `hdbscan` and sklearn_extra still build and can be "
         "measured one cell at a time with the per-cell CLI below."
+    )
+    lines.append(
+        "- **`wangyiqiu` is pargeo's `hdbscan`.** The column is the parallel HDBSCAN of Wang, Yu, Gu "
+        "and Shun, *Fast Parallel Algorithms for Euclidean Minimum Spanning Tree and Hierarchical "
+        "Spatial Clustering*, cloned from [github.com/wangyiqiu/hdbscan]"
+        "(https://github.com/wangyiqiu/hdbscan). Earlier revisions of this report labelled it "
+        "`pargeo`, after the paper's implementation name, which readers did not recognise as a "
+        "library; the id and the column now carry the repository owner. It computes the "
+        "mutual-reachability MST and the single-linkage dendrogram, but no condensed tree and no flat "
+        "labels, so its `hdbscan` cells are dashes and its `dendrogram` row is the like-for-like "
+        "comparison."
     )
     lines.append("")
 
@@ -541,8 +567,8 @@ def main():
     )
     lines.append(
         "The old runners and aggregators (`run_references.sh`, `run_ffcl_dbscan4.sh`, "
-        "`run_pargeo_matrix.sh`, `run_matrix.sh`, `aggregate_references.py`, "
-        "`aggregate_pargeo_matrix.py`, `CompareHDBSCAN.py` and the `BoruvkasRunner` driver) were "
+        "`run_wangyiqiu_matrix.sh`, `run_matrix.sh`, `aggregate_references.py`, "
+        "`aggregate_wangyiqiu_matrix.py`, `CompareHDBSCAN.py` and the `BoruvkasRunner` driver) were "
         "removed: they each re-ran a whole matrix and merged ad-hoc files, which the per-cell CLI and "
         "the cell store replace. One cell is now one command and one file."
     )
@@ -626,7 +652,7 @@ def main():
         "marked †."
     )
     lines.append(
-        "- **ArborX's HDBSCAN stops at the dendrogram** (no flat-cluster extraction) and **pargeo's "
+        "- **ArborX's HDBSCAN stops at the dendrogram** (no flat-cluster extraction) and **wangyiqiu's "
         "stops at the dendrogram** (no condensed tree, no labels). Neither computes HDBSCAN, so their "
         "`hdbscan` cells are dashes rather than daggers: a ratio there would claim a result they never "
         "produced. They are compared in the `dendrogram` and `condensed` rows instead, which all "
@@ -651,7 +677,7 @@ def main():
     )
     lines.append(
         "- **One executable per library**, because linking mlpack/armadillo next to nanoflann slowed "
-        "the nanoflann 4-D kNN loop by 26%, and pdbscan and pargeo vendor clashing parlay schedulers."
+        "the nanoflann 4-D kNN loop by 26%, and pdbscan and wangyiqiu vendor clashing parlay schedulers."
     )
     lines.append("")
 
