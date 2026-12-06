@@ -7,7 +7,7 @@
 #   FFCL_CPUS    explicit CPU list to pin to, e.g. "0 2 4 6 8 10" (default: one CPU per physical
 #                core, read from the machine's topology by cpu_topology.sh)
 #
-# Sourced by benchmark/scripts/run_matrix.sh and the runners in benchmark_references/scripts/.
+# Sourced by benchmark/scripts/run_cells.sh and benchmark_references/scripts/run_cells.sh.
 #
 # shellcheck shell=bash
 

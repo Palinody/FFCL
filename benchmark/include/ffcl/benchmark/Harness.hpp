@@ -9,6 +9,9 @@
 // the mean and the median. Three tries keeps a full run short while still being able to spot a first
 // iteration that pays for lazy initialisation or a cold cache.
 
+#include "ffcl/benchmark/Cell.hpp"
+#include "ffcl/benchmark/Dataset.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -20,6 +23,7 @@
 #include <numeric>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #if defined(_OPENMP) && THREADS_ENABLED == true
@@ -80,6 +84,22 @@ struct Measurement {
     // Anything the reader needs to judge comparability: metric, parameters, notes.
     std::string note;
 };
+
+// The measurement template of one dataset of one cell. The stage is the algorithm's own stage name,
+// which is what the table scripts group on.
+inline auto measurement_for(const Cell& cell, const Dataset& dataset, std::string stage, std::string note)
+    -> Measurement {
+    auto measurement      = Measurement{};
+    measurement.library   = cell.library;
+    measurement.algorithm = cell.algorithm;
+    measurement.stage     = std::move(stage);
+    measurement.dataset   = dataset.name;
+    measurement.n         = dataset.n_samples;
+    measurement.leaf      = cell.leaf;
+    measurement.threads   = cell.threads;
+    measurement.note      = std::move(note);
+    return measurement;
+}
 
 // Runs `workload` kTries times and returns the mean and the median wall-clock duration in seconds.
 inline auto time_workload(const std::function<void()>& workload, std::size_t tries = kTries)

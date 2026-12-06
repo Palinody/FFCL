@@ -2,6 +2,9 @@
 
 // Index construction shared by the algorithm benchmarks, so that every FFCL measurement is built the
 // same way and the leaf size is decided in exactly one place.
+//
+// This is the C++17 branch: the index is iterator based (no `std::mdspan`, no extent configurations),
+// so the view type is fixed and there is nothing to dispatch on at run time.
 
 #include "ffcl/benchmark/Dataset.hpp"
 

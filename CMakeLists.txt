@@ -337,9 +337,4 @@ if(MODE STREQUAL "benchmark")
     # The benchmark resolves the repository root from this definition, so it finds benchmark/bin/ from
     # any build directory (benchmark/build included).
     target_compile_definitions(ffcl_benchmark PRIVATE FFCL_REPO_ROOT="${CMAKE_SOURCE_DIR}")
-
-    # Single-dataset driver, used for ad-hoc timings.
-    add_executable(BoruvkasRunner benchmark/src/tools/BoruvkasRunner.cpp)
-    target_link_libraries(BoruvkasRunner PUBLIC ${PROJECT_NAME} OpenMP::OpenMP_CXX)
-    target_compile_definitions(BoruvkasRunner PRIVATE FFCL_REPO_ROOT="${CMAKE_SOURCE_DIR}")
 endif()
