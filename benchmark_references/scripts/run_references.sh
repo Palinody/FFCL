@@ -29,9 +29,9 @@ mkdir -p "$OUT" "$MATRIX"
 : > "$OUT/stderr.log"
 
 # Single-threaded libraries: one run per workload, threads recorded as 1.
-SERIAL_LIBS="nanoflann flann pico_tree mlpack"
+SERIAL_LIBS="nanoflann flann pico_tree mlpack eleobert"
 # Libraries that scale with threads: measured at 1 and 6.
-PARALLEL_LIBS="arborx pdbscan pargeo"
+PARALLEL_LIBS="arborx pdbscan pargeo clustering"
 
 workloads_for() {
     case "$1" in
@@ -42,6 +42,8 @@ workloads_for() {
         arborx)    echo "build knn radius dbscan mst dendrogram hdbscan" ;;
         pdbscan)   echo "dbscan" ;;
         pargeo)    echo "mst dendrogram" ;;
+        clustering) echo "dbscan mst dendrogram condensed hdbscan" ;;
+        eleobert)  echo "dbscan" ;;
     esac
 }
 
@@ -57,6 +59,12 @@ run_one() {
 
     ffcl_spin
     ffcl_thread_env "$threads"
+    # The cxx17 rows measure the dendrogram and condensed stages from a precomputed MST, matching
+    # FFCL, ArborX and pargeo on this branch.
+    case "$workload" in
+        dendrogram | condensed) export REFBENCH_FROM_MST=1 ;;
+        *) unset REFBENCH_FROM_MST ;;
+    esac
     taskset -c "$(ffcl_cpus "$threads")" "$binary" \
         --datasets "$inputs" --library "$lib" --workload "$workload" --threads "$threads" \
         >> "$out" 2>> "$OUT/stderr.log"
@@ -88,6 +96,10 @@ run_library() {
 
 for dim in ${FFCL_MATRIX_DIMS:-2 3 4}; do
     for lib in $SERIAL_LIBS; do
+        # eleobert's point types are 2-D and 3-D only.
+        if [ "$lib" = "eleobert" ] && [ "$dim" = "4" ]; then
+            continue
+        fi
         : > "$OUT/${lib}_${dim}d_t1.json"
         for workload in $(workloads_for "$lib"); do
             run_library "$lib" "$workload" "$dim" 1

@@ -64,7 +64,12 @@ LIBS = [
     "sklearn",
     "scipy",
     "hdbscan",
+    "clustering",
+    "eleobert",
 ]
+
+# The two FFCL builds are one library; a row is only "contested" when a reference library has a cell.
+FFCL_BUILDS = {"ffcl-ser", "ffcl-par"}
 
 SHORT = {
     "ffcl-ser": "ffcl-ser",
@@ -79,9 +84,11 @@ SHORT = {
     "sklearn": "sklearn",
     "scipy": "scipy",
     "hdbscan": "hdbscan",
+    "clustering": "clustering",
+    "eleobert": "eleobert",
 }
 
-PARALLEL = {"ffcl-ser", "ffcl-par", "arborx", "pdbscan", "pargeo"}
+PARALLEL = {"ffcl-ser", "ffcl-par", "arborx", "pdbscan", "pargeo", "clustering"}
 
 ROWS = {
     "build": {
@@ -119,22 +126,26 @@ ROWS = {
         "mlpack": ("mst", "full"),
         "pargeo": ("mst", "full"),
         "hdbscan": ("hdbscan", "mst"),
+        "clustering": ("mst", "full"),
     },
     "dendrogram": {
         "ffcl-ser": ("hdbscan", "dendrogram"),
         "ffcl-par": ("hdbscan", "dendrogram"),
         "arborx": ("dendrogram", "full"),
         "pargeo": ("dendrogram", "full"),
+        "clustering": ("dendrogram", "full"),
     },
     "condensed": {
         "ffcl-ser": ("hdbscan", "condensed"),
         "ffcl-par": ("hdbscan", "condensed"),
+        "clustering": ("condensed", "full"),
     },
     "HDBSCAN": {
         "ffcl-ser": ("hdbscan", "full"),
         "ffcl-par": ("hdbscan", "full"),
         "hdbscan": ("hdbscan", "full"),
         "arborx": ("hdbscan", "dendrogram"),
+        "clustering": ("hdbscan", "full"),
     },
     "DBSCAN": {
         "ffcl-ser": ("dbscan", "full"),
@@ -143,16 +154,20 @@ ROWS = {
         "mlpack": ("dbscan", "full"),
         "pdbscan": ("dbscan", "full"),
         "sklearn": ("dbscan", "full"),
+        "clustering": ("dbscan", "full"),
+        "eleobert": ("dbscan", "full"),
     },
 }
 
 FOOTNOTE = {
     ("arborx", "HDBSCAN"): "dendrogram only",
     ("mlpack", "MST"): "euclidean, not MR",
+    ("clustering", "HDBSCAN"): "no allow_single_cluster",
 }
 
-# Rows where a library does strictly less work than the others; excluded from the winner column.
-PARTIAL = {("arborx", "HDBSCAN")}
+# Rows where a library does strictly less work (or a different pipeline) than the others; excluded
+# from the winner column.
+PARTIAL = {("arborx", "HDBSCAN"), ("clustering", "HDBSCAN")}
 
 
 def read_jsonl(path):
@@ -271,6 +286,21 @@ def ordinal(number):
 
 
 def winner(m, row, dim, threads):
+    """The fastest complete entrant, or (None, None) when no reference competes.
+
+    FFCL is its own baseline and wins a row no reference beats, but a row where the only measured
+    libraries are the two FFCL builds has nothing to win against: the winner column is a dash there
+    instead of naming FFCL by default.
+    """
+    contenders = [
+        library
+        for library in ROWS[row]
+        if library not in FFCL_BUILDS
+        and (library, row) not in PARTIAL
+        and cell(m, row, library, dim, threads) is not None
+    ]
+    if not contenders:
+        return None, None
     best_lib, best_value = None, None
     for library in ROWS[row]:
         if (library, row) in PARTIAL:
@@ -304,7 +334,7 @@ def table(m, dim, threads):
             cells.append(text)
         best_lib, best_value = winner(m, row, dim, threads)
         if best_lib is None:
-            note = "no implementation"
+            note = "—"
         else:
             # The two FFCL builds are the same library; do not let one set the margin for the other.
             sibling = {"ffcl-ser": "ffcl-par", "ffcl-par": "ffcl-ser"}.get(best_lib)
@@ -414,7 +444,16 @@ def main():
     out.append("  references' `min_pts` = 5.")
     out.append("- † marks a row that is not a like-for-like comparison: ArborX stops at the HDBSCAN")
     out.append("  dendrogram and does not extract flat clusters; mlpack's EMST is a plain Euclidean MST,")
-    out.append("  not a mutual-reachability one.")
+    out.append("  not a mutual-reachability one; `clustering`'s HDBSCAN has no `allow_single_cluster` switch.")
+    out.append("  A † cell is shown but never wins.")
+    out.append("- **Winner column.** FFCL is its own baseline and wins a row no reference beats. A row")
+    out.append("  where only the two FFCL builds were measured has nothing to win against, so the winner")
+    out.append("  column is `—` there instead of naming FFCL by default; the absolute ms stay in the FFCL")
+    out.append("  columns.")
+    out.append("- **References.** `clustering` (Lallapallooza) covers DBSCAN, the mutual-reachability MST,")
+    out.append("  the single-linkage dendrogram, the condensed tree and full HDBSCAN, at one and six threads.")
+    out.append("  `eleobert` is the sequential 2-D/3-D DBSCAN. Both are `float`, like FFCL's benchmark and")
+    out.append("  the Python rows.")
     out.append("")
 
     for dim in DIMS:
@@ -470,15 +509,15 @@ def main():
 
     out.append("**FFCL is not the leader against the specialised C++ trees, but it is close on MST.**")
     out.append("pico_tree wins the build at every dimension and the kNN query at 2-D and 4-D on one")
-    out.append("thread; ArborX wins the MST and the dendrogram. FFCL's own wins are the threaded kNN row,")
-    out.append("full HDBSCAN against the Python `hdbscan` at every dimension, and DBSCAN at 2-D and 3-D.\n")
+    out.append("thread; ArborX wins the MST and `clustering` the dendrogram. FFCL's own wins are the threaded kNN row,")
+    out.append("full HDBSCAN against the Python `hdbscan` at every dimension, and DBSCAN at 2-D.\n")
 
     out.append("**Radius and dendrogram.** FFCL's radius row is the tree path DBSCAN uses, not a")
     out.append("specialised radius index, so pico_tree and ArborX stay ahead at one thread (the parallel")
     out.append("build takes the radius row at six); the mean hit count in each")
     out.append("row's note matches theirs at the same radius. The dendrogram row is the single linkage tree")
     out.append("built from the same precomputed mutual-reachability MST the references use, and the")
-    out.append("condensed row is FFCL's next stage, which neither reference reports.\n")
+    out.append("condensed row is FFCL's next stage, which only `clustering` reports.\n")
     out.append("The radius queries thread, the two tree constructions do not: the six-thread dendrogram and")
     out.append("condensed cells are a serial FFCL stage against parallel reference dendrograms, so they are")
     out.append("not a fair fight and barely move from the one-thread column. Read the HDBSCAN row with that")
@@ -527,12 +566,13 @@ def main():
     out.append("lead is not like-for-like.\n")
 
     out.append("**DBSCAN.** With the conventions matched, FFCL wins 2-D (")
-    out.append(f"{m.get('ffcl-ser','dbscan','full',2,1):.2f} ms vs pdbscan {m.get('pdbscan','dbscan','full',2,1):.2f})")
-    out.append("and 3-D (")
-    out.append(f"{m.get('ffcl-ser','dbscan','full',3,1):.1f} ms vs pdbscan {m.get('pdbscan','dbscan','full',3,1):.1f}),")
-    out.append("and loses 4-D to ArborX and pdbscan (")
-    out.append(f"{m.get('ffcl-ser','dbscan','full',4,1):.1f} ms vs {m.get('arborx','dbscan','full',4,1):.1f} and "
-               f"{m.get('pdbscan','dbscan','full',4,1):.1f}). DBSCAN is threaded in both builds.\n")
+    out.append(f"{m.get('ffcl-ser','dbscan','full',2,1):.2f} ms vs pdbscan {m.get('pdbscan','dbscan','full',2,1):.2f} and "
+               f"eleobert {m.get('eleobert','dbscan','full',2,1):.2f}),")
+    out.append("loses 3-D to eleobert (")
+    out.append(f"{m.get('ffcl-ser','dbscan','full',3,1):.1f} ms vs {m.get('eleobert','dbscan','full',3,1):.1f})")
+    out.append("and 4-D to clustering (")
+    out.append(f"{m.get('ffcl-ser','dbscan','full',4,1):.1f} ms vs {m.get('clustering','dbscan','full',4,1):.1f}).")
+    out.append("DBSCAN is threaded in both FFCL builds and in clustering; eleobert is sequential.\n")
 
     out.append("**Leaf 16.** Dual-tree MST, leaf 40 against leaf 16, 1 thread:\n")
     out.append("| build | 2-D l40 | 2-D l16 | 3-D l40 | 3-D l16 | 4-D l40 | 4-D l16 |")
@@ -592,6 +632,14 @@ def main():
     out.append("    benchmark_references/build benchmark_references/bin/results/matrix")
     out.append("```")
 
+    out.append("## Cells that are empty on purpose\n")
+    out.append("| library | empty cells | reason |")
+    out.append("|---|---|---|")
+    out.append("| eleobert | 4-D; 6 threads | `point2`/`point3` point types, sequential |")
+    out.append("| arborx | HDBSCAN flat labels | stops at the dendrogram |")
+    out.append("| clustering | HDBSCAN (winner only) | no `allow_single_cluster`, marked † |")
+    out.append("| nanoflann, flann, pico_tree, mlpack, sklearn, scipy, hdbscan | 6 threads | single-threaded by construction |")
+    out.append("")
     out.append("## Caveats and what did not work\n")
     out.append("- **mlpack's MST is a plain Euclidean MST**, not a mutual-reachability one. It is still")
     out.append("  slower than FFCL's MR-MST (")
@@ -600,14 +648,22 @@ def main():
     out.append(") despite doing less work, so it is not the interesting comparison it looks like.\n")
     out.append("- **ArborX's HDBSCAN stops at the dendrogram.** It has no flat-cluster extraction, so its")
     out.append("  HDBSCAN row is the dendrogram construction only and is marked †.\n")
-    out.append("- **ArborX runs in single precision.** `ArborX::Point<D>` is `float` by default, and the")
-    out.append("  mutual-reachability code (`cluster/detail/ArborX_MutualReachabilityDistance.hpp`)")
-    out.append("  hardcodes `float` core distances, so `Point<D, double>` does not even compile for the MST")
-    out.append("  and HDBSCAN rows. The adapter converts the double datasets once, outside the timed region.")
-    out.append("  Every other library and FFCL use double. Against mlpack's double-precision DBSCAN at")
-    out.append("  radius 0.5 and `min_pts` = 5, ArborX agrees exactly on `aniso`, `blobs` and")
-    out.append("  `noisy_circles` and differs by 2-3 clusters and 5-10 noise points out of 10 000 on the")
-    out.append("  other four sets. Timing is unaffected.\n")
+    out.append("- **Precision.** FFCL's benchmark, the Python references, `clustering` and `eleobert` all")
+    out.append("  run in `float`. ArborX is `float` by construction (`ArborX::Point<D>` and its hardcoded")
+    out.append("  `float` core distances); the C++ adapters convert the double dataset files once, outside")
+    out.append("  the timed region. Against mlpack's double-precision DBSCAN at radius 0.5 and `min_pts` = 5,")
+    out.append("  ArborX agrees exactly on `aniso`, `blobs` and `noisy_circles` and differs by 2-3 clusters")
+    out.append("  and 5-10 noise points out of 10 000 on the other four sets. Timing is unaffected.\n")
+    out.append("- **`clustering`'s HDBSCAN has no `allow_single_cluster` switch.** FFCL can return the root")
+    out.append("  as one cluster; `clustering`'s EOM pass never selects the root, so on uniform data it")
+    out.append("  splits into many small clusters where FFCL returns one. Its HDBSCAN cell is marked † and")
+    out.append("  excluded from the winner. The cluster counts agree on the structured datasets.\n")
+    out.append("- **`eleobert` is sequential and 2-D/3-D only.** It has no thread knob and its point types")
+    out.append("  are `point2`/`point3`, so it has no 4-D row and no six-thread row. Its leaf size is")
+    out.append("  hardcoded to 10, not the suite's 40.\n")
+    out.append("- **`clustering`'s dendrogram and condensed rows are measured from a precomputed MST**, the")
+    out.append("  same convention as FFCL, ArborX and pargeo on this branch (`REFBENCH_FROM_MST=1` in the")
+    out.append("  runner). The MST itself is the separate `MST` row.\n")
     out.append("- **pico_tree and pargeo have no DBSCAN.** pico_tree's radius row is the DBSCAN primitive,")
     out.append("  not a full DBSCAN; pargeo only does MST and dendrogram.\n")
     out.append("- **mlpack's DBSCAN uses leaf 20**, mlpack's own default. Its public constructor does not")
