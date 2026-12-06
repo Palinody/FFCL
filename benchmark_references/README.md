@@ -301,6 +301,12 @@ row's note matches theirs at the same radius. The dendrogram row is the single l
 built from the same precomputed mutual-reachability MST the references use, and the
 condensed row is FFCL's next stage, which neither reference reports.
 
+The radius queries thread, the two tree constructions do not: the six-thread dendrogram and
+condensed cells are a serial FFCL stage against parallel reference dendrograms, so they are
+not a fair fight and barely move from the one-thread column. Read the HDBSCAN row with that
+in mind as well — FFCL's end-to-end lead over the Python `hdbscan` comes from the MST, not
+from the tree, where ArborX stays ahead at every dimension.
+
 **kNN.** FFCL (serial) is
 1.13x, 1.00x, 1.19x
 behind pico_tree and

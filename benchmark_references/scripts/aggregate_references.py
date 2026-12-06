@@ -479,6 +479,11 @@ def main():
     out.append("row's note matches theirs at the same radius. The dendrogram row is the single linkage tree")
     out.append("built from the same precomputed mutual-reachability MST the references use, and the")
     out.append("condensed row is FFCL's next stage, which neither reference reports.\n")
+    out.append("The radius queries thread, the two tree constructions do not: the six-thread dendrogram and")
+    out.append("condensed cells are a serial FFCL stage against parallel reference dendrograms, so they are")
+    out.append("not a fair fight and barely move from the one-thread column. Read the HDBSCAN row with that")
+    out.append("in mind as well — FFCL's end-to-end lead over the Python `hdbscan` comes from the MST, not")
+    out.append("from the tree, where ArborX stays ahead at every dimension.\n")
 
     out.append("**kNN.** FFCL (serial) is")
     out.append(", ".join(f"{ratio(m.get('ffcl-ser','kdtree','knn',d,1), m.get('pico_tree','kdtree','knn',d,1)):.2f}x" for d in DIMS))
