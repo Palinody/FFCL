@@ -8,9 +8,10 @@ key is
 `k` is 0 for the rows that do not depend on the mutual-reachability k, `leaf` is 0 for the algorithms
 that do not build a tree.
 
-This pass is a working overview: 10 000 samples, five feature counts, one and six threads, and only
-the two best reference libraries per workload family. Every other adapter still builds and can be
-measured one cell at a time with the per-cell CLI (see benchmark_references/README.md).
+This pass is a working overview: 10 000 samples, five feature counts, one and six threads, and the
+reference libraries in SELECTED_REFERENCES (the two best per workload family, plus `clustering` and
+`eleobert`). Every other adapter still builds and can be measured one cell at a time with the per-cell
+CLI (see benchmark_references/README.md).
 """
 
 import math
@@ -27,18 +28,21 @@ CAP_ALGORITHMS = ("kmedoids", "mst_single")
 
 REFERENCE_LEAF = 40
 
-# The two best reference libraries per workload family, and only those, are measured in this pass.
+# The reference libraries measured in this pass. The two best per family stay first (pico_tree and
+# ArborX for build/kNN/radius, ArborX and pdbscan for DBSCAN, ArborX and pargeo for MST/dendrogram,
+# mlpack and sklearn for KMeans); `clustering` is the modern alternative that covers DBSCAN, the whole
+# HDBSCAN family and KMeans, and `eleobert` is the high-speed sequential DBSCAN for 2-D and 3-D.
 SELECTED_REFERENCES = {
     "build": ["pico_tree", "arborx"],
     "knn": ["pico_tree", "arborx"],
     "radius": ["pico_tree", "arborx"],
-    "dbscan": ["arborx", "pdbscan"],
-    "mst": ["arborx", "pargeo"],
-    "dendrogram": ["arborx", "pargeo"],
-    "hdbscan": ["arborx", "pargeo"],
-    "kmeans": ["mlpack", "sklearn"],
+    "dbscan": ["arborx", "pdbscan", "eleobert", "clustering"],
+    "mst": ["arborx", "pargeo", "clustering"],
+    "dendrogram": ["arborx", "pargeo", "clustering"],
+    "hdbscan": ["clustering"],
+    "condensed": ["clustering"],
+    "kmeans": ["mlpack", "sklearn", "clustering"],
     "kmedoids": [],
-    "condensed": [],
     "mst_single": [],
 }
 
@@ -106,6 +110,18 @@ REFERENCE_ALGORITHMS = {
         "dendrogram": ("dendrogram", "full"),
         "hdbscan": ("hdbscan", "dendrogram"),
     },
+    # Lallapallooza/clustering: the only reference that completes the whole HDBSCAN family, so it
+    # carries the condensed and full-HDBSCAN rows as well as the tree stages.
+    "clustering": {
+        "dbscan": ("dbscan", "full"),
+        "mst": ("mst", "full"),
+        "dendrogram": ("dendrogram", "full"),
+        "condensed": ("condensed", "full"),
+        "hdbscan": ("hdbscan", "full"),
+        "kmeans": ("kmeans", "full"),
+    },
+    # Eleobert/dbscan: sequential, float, 2-D and 3-D point clouds only.
+    "eleobert": {"dbscan": ("dbscan", "full")},
     "sklearn": {
         "build": ("kdtree", "tree_build"),
         "knn": ("kdtree", "knn"),
@@ -121,6 +137,7 @@ REFERENCE_ALGORITHMS = {
 # Shown with a dagger and excluded from the winner column.
 PARTIAL = {
     ("mlpack", "mst"): "plain Euclidean MST, not mutual reachability",
+    ("clustering", "hdbscan"): "no allow_single_cluster, so it splits where FFCL collapses to one cluster",
 }
 
 # Rows where the library does not implement the stage at all: the cell measures a shorter pipeline, so
@@ -131,9 +148,25 @@ INCOMPLETE = {
     ("pargeo", "hdbscan"): "stops at the dendrogram, no flat labels",
 }
 
+# Cells that are dashes on purpose, with the reason. Rendered as the "Cells that are empty on
+# purpose" table in benchmark_references/README.md.
+EMPTY_CELLS = [
+    ("pargeo", "1-D; 10-D at k = 5 and k = 10", "instantiates `hdbscan<dim>()` for dim 2 to 20; its WSPD collapses at 10 features, so only k = 2 is measured there"),
+    ("pdbscan", "1-D", "the grid needs two features"),
+    ("arborx", "dbscan at 10-D", "the DBSCAN backend is grid based and refuses more than a handful of dimensions"),
+    ("arborx", "hdbscan (every cell)", "stops at the dendrogram, no flat labels"),
+    ("pargeo", "hdbscan (every cell)", "stops at the dendrogram, no flat labels"),
+    ("eleobert", "1-D, 4-D, 10-D", "`point2`/`point3` point types, 2-D and 3-D only"),
+    ("eleobert", "6 threads", "sequential, no thread knob"),
+    ("pico_tree", "6 threads", "single-threaded by construction"),
+    ("mlpack", "6 threads", "single-threaded by construction"),
+    ("sklearn", "6 threads", "single-threaded by construction"),
+    ("clustering", "none", "covers every measured dimension and stage, at one and six threads"),
+]
+
 # The reference libraries that scale with threads. The rest, and every Python row, are single
 # threaded by construction and appear in the one-thread tables only.
-PARALLEL_LIBRARIES = {"ffcl", "arborx", "pdbscan", "pargeo"}
+PARALLEL_LIBRARIES = {"ffcl", "arborx", "pdbscan", "pargeo", "clustering"}
 
 SHORT = {
     "ffcl": "ffcl",
@@ -148,6 +181,8 @@ SHORT = {
     "scipy": "scipy",
     "hdbscan": "hdbscan",
     "sklearn_extra": "sk-medoids",
+    "clustering": "clustering",
+    "eleobert": "eleobert",
 }
 
 # Order the workload rows appear in the tables.
@@ -233,6 +268,9 @@ def reference_cells():
                         if library == "pargeo" and dim < 2:
                             continue
                         if library == "pdbscan" and dim < 2:
+                            continue
+                        # Eleobert's point types are 2-D and 3-D only.
+                        if library == "eleobert" and dim not in (2, 3):
                             continue
                         if library == "arborx" and algorithm == "dbscan" and dim > 4:
                             continue
