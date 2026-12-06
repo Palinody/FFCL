@@ -61,18 +61,14 @@ void run_pargeo_dim(const Dataset& dataset, const char* workload, std::size_t th
     }
 
     if (std::strcmp(workload, "dendrogram") == 0) {
-        auto edges = parlay::sequence<pargeo::wghEdge>{};
-        {
-            auto guard = CoutSilencer{};
-            edges      = pargeo::hdbscan<Dim>(points, k);
-        }
+        // Cumulative like the FFCL row: the mutual-reachability MST is inside the timed region, so
+        // the row is "raw samples to single-linkage hierarchy", not "MST to hierarchy".
         auto guard = CoutSilencer{};
         measure("pargeo", "dendrogram", "full", dataset, 0, threads, [&] {
-            // dendrogram() takes the edge list by non-const reference, so time it on a copy.
-            auto edges_copy = edges;
-            auto nodes      = pargeo::dendrogram(edges_copy, dataset.n_samples);
+            auto edges = pargeo::hdbscan<Dim>(points, k);
+            auto nodes = pargeo::dendrogram(edges, dataset.n_samples);
             if (nodes.size() == 0) std::abort();
-        }, "from mutual-reachability MST min_pts=" + std::to_string(k));
+        }, "mutual-reachability MST + dendrogram, min_pts=" + std::to_string(k));
         return;
     }
 
@@ -117,13 +113,16 @@ int main(int argc, char** argv) {
     const auto options = parse_options(argc, argv);
     if (options.datasets_dir.empty() || options.library.empty()) {
         std::fprintf(stderr,
-                     "usage: refbench_pargeo --datasets DIR --library pargeo "
+                     "usage: refbench_pargeo --cell KEY | --datasets DIR --library pargeo "
                      "[--workload mst|dendrogram|hdbscan] [--threads N] [--k N]\n");
         return 2;
     }
 
+    if (!open_cell_output(options)) return 1;
     announce(options);
-    return for_each_dataset(options, [&](const Dataset& dataset) {
+    const auto status = for_each_dataset(options, [&](const Dataset& dataset) {
         run_pargeo(dataset, options.workload.c_str(), options.threads, options.k);
     });
+    close_cell_output(options);
+    return status;
 }

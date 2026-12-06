@@ -75,7 +75,7 @@ if(REFBENCH_ARBORX AND EXISTS "${REFS}/install/include/ArborX/ArborX.hpp")
     find_package(Kokkos REQUIRED)
     set(ArborX_DIR "${REFS}/install/share/cmake/ArborX" CACHE PATH "" FORCE)
     find_package(ArborX REQUIRED)
-    add_executable(refbench_arborx src/refbench_arborx.cpp)
+    add_executable(refbench_arborx src/refbench_arborx.cpp src/glibc_c23_compat.cpp)
     # ArborX headers include each other by bare name, so every subdirectory must be on the path.
     target_include_directories(refbench_arborx PRIVATE "${REFS}/install/include/ArborX" "${REFS}/install/include")
     target_link_libraries(refbench_arborx PRIVATE ArborX::ArborX OpenMP::OpenMP_CXX)
