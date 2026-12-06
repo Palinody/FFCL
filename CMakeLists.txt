@@ -167,6 +167,9 @@ set(HEADER_FILES
     include/ffcl/common/algorithms/Sorting.hpp
     include/ffcl/common/algorithms/NthNearest.hpp
     include/ffcl/common/algorithms/RestartDriver.hpp
+    include/ffcl/common/math/Arithmetic.hpp
+    include/ffcl/common/math/Comparison.hpp
+    include/ffcl/common/math/Infinity.hpp
     include/ffcl/common/math/statistics/Statistics.hpp
     include/ffcl/common/math/heuristics/Distances.hpp
     include/ffcl/common/math/heuristics/SilhouetteMethod.hpp
