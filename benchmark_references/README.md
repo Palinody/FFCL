@@ -83,7 +83,7 @@ FFCL against the reference libraries under `benchmark_references/`, at 10 000 sa
 | condensed k=2 | 1.00 (16.6 ms) | — | — | — | — | — | — | — |
 | condensed k=5 | 1.00 (17.1 ms) | — | — | — | — | — | — | — |
 | condensed k=10 | 1.00 (15.7 ms) | — | — | — | — | — | — | — |
-| hdbscan k=2 | 1.00 (16.9 ms) | — | 0.86 † | — | 0.75 † | — | — | — |
+| hdbscan k=2 | 1.00 (16.7 ms) | — | 0.86 † | — | 0.74 † | — | — | — |
 | hdbscan k=5 | 1.00 (17.3 ms) | — | 0.84 † | — | 0.55 † | — | — | — |
 | hdbscan k=10 | 1.00 (15.8 ms) | — | 0.61 † | — | 0.36 † | — | — | — |
 | kmeans | 1.00 (2.56 ms) | — | — | — | — | 0.09 | 0.31 | **sklearn** (0.31×, 8.17 ms) |
@@ -302,7 +302,7 @@ FFCL is fastest in **70 of 105** comparable cells, median rank **1**, median **1
 | mst | pargeo | 2.29× | 20 |
 | dendrogram | arborx | 1.23× | 30 |
 | dendrogram | pargeo | 2.21× | 20 |
-| hdbscan | arborx | 1.28× | 30 |
+| hdbscan | arborx | 1.29× | 30 |
 | hdbscan | pargeo | 2.21× | 20 |
 | kmeans | mlpack | 8.85× | 5 |
 | kmeans | sklearn | 1.94× | 5 |

@@ -93,7 +93,7 @@ Every row is cumulative: it is timed **from the raw dataset to the algorithm's r
 | condensed k=2 | 16.6 |
 | condensed k=5 | 17.1 |
 | condensed k=10 | 15.7 |
-| hdbscan k=2 | 16.9 |
+| hdbscan k=2 | 16.7 |
 | hdbscan k=5 | 17.3 |
 | hdbscan k=10 | 15.8 |
 | kmeans | 2.56 |
