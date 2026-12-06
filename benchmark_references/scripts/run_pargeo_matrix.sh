@@ -194,6 +194,9 @@ for d in $DIMS; do
             # --- FFCL, k-independent workloads ---------------------------------
             run_ffcl "$SER_BUILD" "$t" "$DIR/ffcl_ser_t${t}_base.json" -- kdtree dbscan kmeans
             run_ffcl "$PAR_BUILD" "$t" "$DIR/ffcl_par_t${t}_base.json" -- kdtree dbscan kmeans
+            # The radius row is kept in its own file so that the existing base files stay untouched.
+            run_ffcl "$SER_BUILD" "$t" "$DIR/ffcl_ser_t${t}_radius.json" -- radius
+            run_ffcl "$PAR_BUILD" "$t" "$DIR/ffcl_par_t${t}_radius.json" -- radius
 
             # --- references, k-independent workloads ---------------------------
             run_ref nanoflann "$t" "$DIR/refs/nanoflann_t${t}_base.json" 2 -- build knn
@@ -218,6 +221,12 @@ for d in $DIMS; do
                     FFCL_K_NEIGHBORS="$k" FFCL_MST_STAGES=dual -- mst hdbscan
                 run_ffcl "$PAR_BUILD" "$t" "$DIR/ffcl_par_t${t}_k${k}.json" \
                     FFCL_K_NEIGHBORS="$k" FFCL_MST_STAGES=dual -- mst hdbscan
+                # The dendrogram and condensed stages, on a precomputed MST, in their own file so the
+                # existing hdbscan rows are not re-measured.
+                run_ffcl "$SER_BUILD" "$t" "$DIR/ffcl_ser_t${t}_tree_k${k}.json" \
+                    FFCL_K_NEIGHBORS="$k" -- dendrogram
+                run_ffcl "$PAR_BUILD" "$t" "$DIR/ffcl_par_t${t}_tree_k${k}.json" \
+                    FFCL_K_NEIGHBORS="$k" -- dendrogram
                 run_ref arborx "$t" "$DIR/refs/arborx_t${t}_k${k}.json" "$k" -- mst dendrogram hdbscan
                 # pargeo instantiates hdbscan<dim>() for dim 2..20 only, and its WSPD collapses in
                 # high dimension: at 10 features it needs ~143 s per try for the seven 10 000-sample

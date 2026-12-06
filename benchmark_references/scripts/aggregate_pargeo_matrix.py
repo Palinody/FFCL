@@ -4,7 +4,10 @@
 Inputs are the JSON-lines files written by run_pargeo_matrix.sh:
 
     <matrix>/n<n>_<d>d/t<t>/ffcl_{ser,par}_t<t>_base.json       k-independent FFCL workloads
+    <matrix>/n<n>_<d>d/t<t>/ffcl_{ser,par}_t<t>_radius.json     FFCL radius search, index build excluded
     <matrix>/n<n>_<d>d/t<t>/ffcl_{ser,par}_t<t>_k<k>.json      MST (dual tree) and HDBSCAN at k
+    <matrix>/n<n>_<d>d/t<t>/ffcl_{ser,par}_t<t>_tree_k<k>.json dendrogram + condensed at k, from a
+                                                              precomputed MST
     <matrix>/n<n>_<d>d/t<t>/ffcl_{ser,par}_t<t>_single_k2.json single-tree MST, capped size
     <matrix>/n<n>_<d>d/t<t>/ffcl_{ser,par}_t<t>_kmedoids.json  KMedoids, capped size
     <matrix>/n<n>_<d>d/t<t>/refs/<lib>_t<t>_base.json          k-independent C++ references
@@ -110,6 +113,8 @@ ROWS = {
         "scipy": ("kdtree", "knn", False),
     },
     "radius": {
+        "ffcl-ser": ("kdtree", "radius", False),
+        "ffcl-par": ("kdtree", "radius", False),
         "pico_tree": ("kdtree", "radius", False),
         "arborx": ("kdtree", "radius", False),
     },
@@ -122,8 +127,14 @@ ROWS = {
         "hdbscan": ("hdbscan", "mst", True),
     },
     "dendrogram": {
+        "ffcl-ser": ("hdbscan", "dendrogram", True),
+        "ffcl-par": ("hdbscan", "dendrogram", True),
         "arborx": ("dendrogram", "full", True),
         "pargeo": ("dendrogram", "full", True),
+    },
+    "condensed": {
+        "ffcl-ser": ("hdbscan", "condensed", True),
+        "ffcl-par": ("hdbscan", "condensed", True),
     },
     "HDBSCAN": {
         "ffcl-ser": ("hdbscan", "full", True),
@@ -164,7 +175,7 @@ PARTIAL = {
     ("mlpack", "MST"): "plain Euclidean MST, not mutual reachability",
 }
 
-K_ROWS = ["MST", "dendrogram", "HDBSCAN"]
+K_ROWS = ["MST", "dendrogram", "condensed", "HDBSCAN"]
 
 # The single-tree MST is only measured at these feature counts, see the caps section.
 SINGLE_TREE_DIMS = (2, 3, 10)
@@ -238,6 +249,16 @@ def load_cell(matrix, n, dim, threads):
                   library, "MST", n, dim, threads, k, raw="ffcl")
             m.add([r for r in rows if r["algorithm"] == "hdbscan" and r["stage"] == "full"],
                   library, "HDBSCAN", n, dim, threads, k, raw="ffcl")
+            # the dendrogram and condensed stages live in their own file, measured on a precomputed MST
+            tree_stages = collect(f"{prefix}_t{threads}_tree_k{k}.json")
+            m.add([r for r in tree_stages if r["algorithm"] == "hdbscan" and r["stage"] == "dendrogram"],
+                  library, "dendrogram", n, dim, threads, k, raw="ffcl")
+            m.add([r for r in tree_stages if r["algorithm"] == "hdbscan" and r["stage"] == "condensed"],
+                  library, "condensed", n, dim, threads, k, raw="ffcl")
+        # the radius row is measured in its own file, index build excluded
+        radius = collect(f"{prefix}_t{threads}_radius.json")
+        m.add([r for r in radius if r["algorithm"] == "kdtree" and r["stage"] == "radius"],
+              library, "radius", n, dim, threads, 0, raw="ffcl")
         single = collect(f"{prefix}_t{threads}_single_k2.json")
         m.add([r for r in single if r["algorithm"] == "boruvka" and r["stage"] == "single_tree"],
               library, "MST single", n, dim, threads, 0, raw="ffcl")
@@ -472,13 +493,22 @@ def main():
         "  radius rows."
     )
     out.append(
-        "- **Conventions** kNN 1 000 queries at k = 2 with k counting the sample itself; DBSCAN radius\n"
+        "- **Conventions** kNN 1 000 queries at k = 2 with k counting the sample itself; radius 1 000\n"
+        "  queries at radius 0.5 against the whole dataset, the same radius the DBSCAN rows use, with\n"
+        "  the mean number of hits per query in the row's note; DBSCAN radius\n"
         "  0.5 with `min_pts` = 5 including the sample (FFCL is run at `min_samples` = 4, its core test\n"
         "  is strictly `size() > min_samples` and its buffer includes the query sample); KMeans 8\n"
         "  centroids, k-means++ / `n_init=1`; KMedoids 8 medoids, FasterPAM against sklearn_extra's PAM.\n"
-        "  `k` is the mutual-reachability k of the MST and HDBSCAN rows only — it is FFCL's\n"
-        "  `k_nearest_neighbors`, pargeo's `minPts`, ArborX's `core_min_size`, and hdbscan's\n"
-        "  `min_samples` + 1. The kNN rows stay at k = 2."
+        "  `k` is the mutual-reachability k of the MST, dendrogram, condensed and HDBSCAN rows only — it\n"
+        "  is FFCL's `k_nearest_neighbors`, pargeo's `minPts`, ArborX's `core_min_size`, and hdbscan's\n"
+        "  `min_samples` + 1. The kNN and radius rows stay at k = 2."
+    )
+    out.append(
+        "- **dendrogram** is the single linkage cluster tree built from a precomputed mutual-reachability\n"
+        "  MST, with the MST outside the timed region; this is what ArborX and pargeo report. **condensed**\n"
+        "  is FFCL's next stage, the condensed cluster tree built from that single linkage tree. Both FFCL\n"
+        "  constructions are serial, so their six-thread cells compare a serial stage against the parallel\n"
+        "  reference dendrograms."
     )
     out.append(
         "- **FFCL builds** `ffcl-ser` is `THREADS_ENABLED=OFF` (the CMake default), `ffcl-par` is\n"
@@ -504,13 +534,13 @@ def main():
         "row carries the scaling story |\n"
         "| KMedoids | 5 000 samples, every feature count | sklearn_extra's PAM is quadratic: at "
         "5 000 x 1-D it needs ~9 minutes for the seven sets, against 4 seconds for FFCL |\n"
-        "| MST / dendrogram / HDBSCAN at 10 features | 10 000 samples, and pargeo at k = 2 only | the "
+        "| MST / dendrogram / condensed / HDBSCAN at 10 features | 10 000 samples, and pargeo at k = 2 only | the "
         "WSPD-based references collapse in high dimension: pargeo needs 143 s per try for the seven "
         "10 000 x 10-D sets, 398 s at 20 000 and 474 s at 50 000, and ArborX 136 s at 50 000 |\n"
     )
     out.append(
         "The 10-feature column keeps the full 10 000 / 20 000 / 50 000 x k 2/5/10 x 1/6 matrix for the\n"
-        "cheap workloads (build, kNN, radius, DBSCAN, KMeans); only the three tree workloads are capped\n"
+        "cheap workloads (build, kNN, radius, DBSCAN, KMeans); only the four tree workloads are capped\n"
         "there.\n"
     )
 
@@ -825,6 +855,12 @@ def findings(measured, cells, main_sizes, dims, sizes):
         "- **kNN** is pico_tree's at one thread (FFCL 1.1 to 1.4x behind) and FFCL's parallel build at\n"
         "  six, where it beats ArborX by 1.2 to 1.5x in 2 to 4 features and loses only at 50 000 samples\n"
         "  in 1-D and 10-D.\n"
+        "- **radius** is pico_tree's and ArborX's; FFCL's tree path is the primitive DBSCAN uses but not\n"
+        "  a specialised radius index, so it is expected to trail both. The hit counts in the notes\n"
+        "  agree with the references at the same radius, which is what makes the timings comparable.\n"
+        "- **dendrogram** is ArborX's and pargeo's row. FFCL's single linkage tree is built from the same\n"
+        "  precomputed MST, so this is the like-for-like stage comparison; the **condensed** row is the\n"
+        "  next FFCL stage and has no reference counterpart.\n"
         "- **MST and HDBSCAN** are where FFCL is competitive. At one thread it beats ArborX at 10 000\n"
         "  and 20 000 samples in 2 to 4 features and by 1.6x at 10 features; ArborX takes over at\n"
         "  50 000 samples and at six threads in 2 to 4 features. Against the Python `hdbscan` library\n"
