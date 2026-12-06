@@ -1,404 +1,394 @@
-# FFCL reference-library benchmark
+# FFCL against the reference libraries
 
-FFCL against every library cloned under `benchmark_references/`, on 2-, 3- and
-4-dimensional data, for KD-tree build, kNN, radius, DBSCAN, mutual-reachability MST,
-dendrogram and HDBSCAN. The tables are a pure function of the JSON the runners write;
-nothing here is hand-edited. See [Reproducing](#reproducing) for the commands.
+FFCL against the reference libraries under `benchmark_references/`, at 10 000 samples, five feature counts, one and six threads. Every table is a pure function of the cell files; nothing is hand-edited.
 
-## Context
+## How to read this
 
 - **CPU** Intel(R) Core(TM) i5-9600KF CPU @ 3.70GHz, 6 physical cores, 6 hardware threads (no SMT), governor `performance`.
-- **Compiler** g++ (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0, `-O3 -march=native`, OpenMP on.
-- **Datasets** the 7 generated sets of `MakeClusteringDatasets.py`, 10 000 samples each,
-  at 2, 3 and 4 features. Same seed and generators, only the dimension changes; the two
-  two-feature generators (`noisy_circles`, `noisy_moons`) get independent Gaussian columns
-  at their own noise level for the higher dimensions, so no 2-D set is mixed into them.
-- **Leaf size** 40 for every tree that has one (sklearn's and hdbscan's default). mlpack's
-  DBSCAN cannot be set to it and stays at mlpack's own default of 20; that is noted where it
-  applies.
-- **Threads** 1 and 6, pinned with `taskset` to one hardware thread per physical core,
-  `OMP_NUM_THREADS` / `PARLAY_NUM_THREADS` set per row and the OpenMP threads bound to those
-  CPUs with `OMP_PROC_BIND` / `OMP_PLACES`. nanoflann, FLANN, pico_tree and mlpack are
-  single-threaded by construction.
-- **Timing** 3 tries per run, geometric mean over the 7 datasets, in ms; every multi-thread
-  row is the best of 5 whole runs, ranked by median. Index build is included in every
-  clustering row and excluded from the standalone kNN/radius rows.
-- **Conventions** kNN 1 000 queries k = 2 with k counting the sample itself; DBSCAN radius
-  0.5 with min_pts = 5 including the sample; MST over mutual reachability with k = 2;
-  HDBSCAN `min_cluster_size` = 20, `min_samples` = 1 (k = 2).
-- **FFCL builds.** `ffcl-ser` is `THREADS_ENABLED=OFF`, the CMake default; `ffcl-par` is
-  `THREADS_ENABLED=true`, with the OpenMP loops enabled. They run the same algorithm and
-  produce the same MST weight; only the loops differ.
-- **FFCL DBSCAN** is measured at `min_samples` = 4 here. FFCL's core test is strictly
-  `size() > min_samples` and its buffer includes the query sample, so 4 is what matches the
-  references' `min_pts` = 5.
-- † marks a row that is not a like-for-like comparison: ArborX stops at the HDBSCAN
-  dendrogram and does not extract flat clusters; mlpack's EMST is a plain Euclidean MST,
-  not a mutual-reachability one.
+- **Compiler** g++-16 (Ubuntu 16-20260315-1ubuntu1~22~ppa1) 16.0.1 20260315 (experimental) [trunk r16-8100-g3aca3bae8ee] for FFCL; the reference adapters build at `-O3 -march=native`.
+- **Ratio convention**: every library cell is **FFCL time ÷ library time**. `> 1` means the library is faster, `< 1` means slower, and the FFCL column is `1.00`. The FFCL cell also shows its absolute ms and the winner cell the winner's absolute ms, so `library_ms = ffcl_ms / ratio` recovers any number.
+- **Timing**: 3 tries per dataset; a cell is the geometric mean over the 7 datasets of the per-dataset mean, in ms. A multi-thread cell is the best of 3 whole runs, ranked by median.
+- **Datasets**: the 7 generated sets, 10 000 samples each, at 1, 2, 3, 4 and 10 features. `kmedoids` and the single-tree MST are capped at 5 000 samples.
+- **Leaf size**: each library's own default. FFCL's is `max(16, sqrt(n)/3)` — 33 at 10 000 samples — and the reference adapters use 40. mlpack's DBSCAN cannot be set and stays at its own 20.
+- **Threads**: 1 and 6, pinned with `taskset` to one hardware thread per physical core, `OMP_NUM_THREADS` / `PARLAY_NUM_THREADS` set per row and the OpenMP threads bound with `OMP_PROC_BIND=true OMP_PLACES=cores`. pico_tree, mlpack and the Python rows are single-threaded by construction and appear in the one-thread tables only.
+- **Cumulative rows**: every row is timed from the raw dataset to its own result, including the index build and, for the tree rows, the core distances and the MST. The two exceptions are the query-only `knn` and `radius` rows.
+- **Conventions**: kNN 1 000 queries at k = 2; radius 1 000 queries at radius 0.5; DBSCAN radius 0.5 with `min_pts` = 5 (FFCL at `min_samples` = 4); HDBSCAN `min_cluster_size` = 20; KMeans 8 centroids, k-means++ / `n_init=1`; KMedoids 8 medoids, FasterPAM. `k` is the mutual-reachability k of the MST, dendrogram, condensed and HDBSCAN rows only.
+- **† marks a partial row**: ArborX's and pargeo's HDBSCAN stop at the dendrogram, and mlpack's MST is a plain Euclidean one. Partial rows are shown but excluded from the winner column.
+- **Two references per family.** This pass measures the two best libraries for each workload: pico_tree and ArborX for build/kNN/radius, ArborX and pdbscan for DBSCAN, ArborX and pargeo for MST/dendrogram/HDBSCAN, mlpack and sklearn for KMeans. KMedoids has no reference here. nanoflann, FLANN, scipy, the Python `hdbscan` and sklearn_extra still build and can be measured one cell at a time with the per-cell CLI below.
 
-## 2-D, 1 thread
+## Tables
 
-| workload | ffcl-ser | ffcl-par | nano | flann | pico | arborx | mlpack | pdbscan | pargeo | sklearn | scipy | hdbscan | winner |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| build | 0.70 | 0.72 | 1.33 | 0.76 | 0.52 | 0.68 | 1.21 | — | — | 1.88 | 1.46 | — | **pico** (1.31x over next) |
-| kNN | 0.34 | 0.35 | 0.36 | 0.39 | 0.30 | 0.34 | 3.49 | — | — | 1.22 | 0.83 | — | **pico** (1.13x over next) |
-| radius | — | — | — | — | 0.80 | 1.75 | — | — | — | — | — | — | **pico** (2.19x over next) |
-| MST | 22.1 | 21.5 | — | — | — | 18.0 | 43.1 † | — | 20.9 | — | — | 126 | **arborx** (1.16x over next) |
-| dendrogram | — | — | — | — | — | 0.50 | — | — | 0.64 | — | — | — | **arborx** (1.29x over next) |
-| HDBSCAN | 22.6 | 22.9 | — | — | — | 18.8 † | — | — | — | — | — | 123 | **ffcl-ser** (5.45x over next) |
-| DBSCAN | 3.76 | 3.91 | — | — | — | 8.99 | 24.5 | 7.17 | — | 38.3 | — | — | **ffcl-ser** (1.91x over next) |
+## 1-D
 
-## 3-D, 1 thread
+### 10000 samples, 1 thread
 
-| workload | ffcl-ser | ffcl-par | nano | flann | pico | arborx | mlpack | pdbscan | pargeo | sklearn | scipy | hdbscan | winner |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| build | 0.75 | 0.75 | 1.48 | 0.88 | 0.61 | 0.77 | 1.36 | — | — | 2.44 | 1.50 | — | **pico** (1.23x over next) |
-| kNN | 0.47 | 0.46 | 0.56 | 0.52 | 0.47 | 0.56 | 4.90 | — | — | 1.77 | 0.92 | — | **ffcl-par** (1.01x over next) |
-| radius | — | — | — | — | 0.58 | 1.46 | — | — | — | — | — | — | **pico** (2.52x over next) |
-| MST | 41.9 | 41.3 | — | — | — | 33.5 | 77.9 † | — | 38.8 | — | — | 226 | **arborx** (1.16x over next) |
-| dendrogram | — | — | — | — | — | 0.48 | — | — | 0.67 | — | — | — | **arborx** (1.39x over next) |
-| HDBSCAN | 42.3 | 42.4 | — | — | — | 34.6 † | — | — | — | — | — | 196 | **ffcl-ser** (4.63x over next) |
-| DBSCAN | 10.5 | 10.7 | — | — | — | 12.5 | 15.8 | 12.3 | — | 39.4 | — | — | **ffcl-ser** (1.16x over next) |
-
-## 4-D, 1 thread
-
-| workload | ffcl-ser | ffcl-par | nano | flann | pico | arborx | mlpack | pdbscan | pargeo | sklearn | scipy | hdbscan | winner |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| build | 0.80 | 0.81 | 1.60 | 1.00 | 0.61 | 0.85 | 1.34 | — | — | 3.16 | 1.63 | — | **pico** (1.30x over next) |
-| kNN | 0.78 | 0.77 | 0.82 | 0.75 | 0.66 | 0.95 | 7.97 | — | — | 2.82 | 1.32 | — | **pico** (1.14x over next) |
-| radius | — | — | — | — | 0.42 | 1.11 | — | — | — | — | — | — | **pico** (2.66x over next) |
-| MST | 80.6 | 81.4 | — | — | — | 57.8 | 136 † | — | 69.9 | — | — | 349 | **arborx** (1.21x over next) |
-| dendrogram | — | — | — | — | — | 0.46 | — | — | 0.69 | — | — | — | **arborx** (1.50x over next) |
-| HDBSCAN | 81.1 | 82.0 | — | — | — | 59.1 † | — | — | — | — | — | 313 | **ffcl-ser** (3.87x over next) |
-| DBSCAN | 12.5 | 12.6 | — | — | — | 11.0 | 12.3 | 11.6 | — | 40.8 | — | — | **arborx** (1.06x over next) |
-
-## 6 threads, parallel-capable libraries only
-
-### 2-D
-
-| workload | ffcl-ser | ffcl-par | arborx | pdbscan | pargeo | winner |
+| workload | ffcl | pico | arborx | mlpack | sklearn | winner |
 |---|---|---|---|---|---|---|
-| build | 0.69 | 0.73 | 0.27 | — | — | **arborx** (2.55x over next) |
-| kNN | 0.33 | 0.07 | 0.12 | — | — | **ffcl-par** (1.64x over next) |
-| radius | — | — | 0.45 | — | — | **arborx** |
-| MST | 21.9 | 6.51 | 4.03 | — | 7.08 | **arborx** (1.62x over next) |
-| dendrogram | — | — | 0.47 | — | 0.37 | **pargeo** (1.29x over next) |
-| HDBSCAN | 22.5 | 7.28 | 5.08 † | — | — | **ffcl-par** |
-| DBSCAN | 2.06 | 1.79 | 2.41 | 2.43 | — | **ffcl-par** (1.34x over next) |
+| build | 1.00 (0.582911 ms) | 1.35 | 1.07 | — | — | **pico** (1.35×, 0.431285 ms) |
+| knn | 1.00 (0.290554 ms) | 1.23 | 1.17 | — | — | **pico** (1.23×, 0.236524 ms) |
+| radius | 1.00 (3.90 ms) | 1.25 | 0.50 | — | — | **pico** (1.25×, 3.12 ms) |
+| dbscan | 1.00 (0.316718 ms) | — | 0.23 | — | — | **arborx** (0.23×, 1.40 ms) |
+| mst k=2 | 1.00 (9.12 ms) | — | 0.90 | — | — | **arborx** (0.90×, 10.1 ms) |
+| mst k=5 | 1.00 (9.97 ms) | — | 0.98 | — | — | **arborx** (0.98×, 10.2 ms) |
+| mst k=10 | 1.00 (9.30 ms) | — | 0.77 | — | — | **arborx** (0.77×, 12.1 ms) |
+| dendrogram k=2 | 1.00 (9.85 ms) | — | 0.92 | — | — | **arborx** (0.92×, 10.7 ms) |
+| dendrogram k=5 | 1.00 (10.6 ms) | — | 0.99 | — | — | **arborx** (0.99×, 10.8 ms) |
+| dendrogram k=10 | 1.00 (9.99 ms) | — | 0.77 | — | — | **arborx** (0.77×, 13.0 ms) |
+| condensed k=2 | 1.00 (9.85 ms) | — | — | — | — | — |
+| condensed k=5 | 1.00 (10.7 ms) | — | — | — | — | — |
+| condensed k=10 | 1.00 (9.94 ms) | — | — | — | — | — |
+| hdbscan k=2 | 1.00 (10.1 ms) | — | 0.91 † | — | — | — |
+| hdbscan k=5 | 1.00 (10.9 ms) | — | 0.99 † | — | — | — |
+| hdbscan k=10 | 1.00 (10.1 ms) | — | 0.77 † | — | — | — |
+| kmeans | 1.00 (2.69 ms) | — | — | 0.08 | 0.41 | **sklearn** (0.41×, 6.53 ms) |
 
-### 3-D
+### 10000 samples, 6 threads
 
-| workload | ffcl-ser | ffcl-par | arborx | pdbscan | pargeo | winner |
-|---|---|---|---|---|---|---|
-| build | 0.75 | 0.78 | 0.32 | — | — | **arborx** (2.34x over next) |
-| kNN | 0.46 | 0.10 | 0.17 | — | — | **ffcl-par** (1.77x over next) |
-| radius | — | — | 0.38 | — | — | **arborx** |
-| MST | 41.7 | 10.5 | 7.01 | — | 12.2 | **arborx** (1.49x over next) |
-| dendrogram | — | — | 0.48 | — | 0.39 | **pargeo** (1.21x over next) |
-| HDBSCAN | 42.2 | 11.2 | 8.05 † | — | — | **ffcl-par** |
-| DBSCAN | 6.01 | 6.52 | 3.53 | 3.59 | — | **arborx** (1.02x over next) |
-
-### 4-D
-
-| workload | ffcl-ser | ffcl-par | arborx | pdbscan | pargeo | winner |
-|---|---|---|---|---|---|---|
-| build | 0.78 | 0.83 | 0.33 | — | — | **arborx** (2.34x over next) |
-| kNN | 0.75 | 0.17 | 0.25 | — | — | **ffcl-par** (1.47x over next) |
-| radius | — | — | 0.29 | — | — | **arborx** |
-| MST | 80.5 | 18.5 | 11.9 | — | 20.3 | **arborx** (1.55x over next) |
-| dendrogram | — | — | 0.44 | — | 0.40 | **pargeo** (1.09x over next) |
-| HDBSCAN | 81.0 | 19.3 | 12.9 † | — | — | **ffcl-par** |
-| DBSCAN | 7.69 | 7.73 | 3.14 | 3.33 | — | **arborx** (1.06x over next) |
-
-## By workload, 1 thread
-
-The same numbers as above, regrouped so every library that implements a workload is on
-one row. `—` means the library has no implementation for that workload.
-
-### build
-
-| library | 2-D | 3-D | 4-D |
+| workload | ffcl | arborx | winner |
 |---|---|---|---|
-| ffcl-ser | 0.70 | 0.75 | 0.80 |
-| ffcl-par | 0.72 | 0.75 | 0.81 |
-| nano | 1.33 | 1.48 | 1.60 |
-| flann | 0.76 | 0.88 | 1.00 |
-| pico | 0.52 | 0.61 | 0.61 |
-| arborx | 0.68 | 0.77 | 0.85 |
-| mlpack | 1.21 | 1.36 | 1.34 |
-| sklearn | 1.88 | 2.44 | 3.16 |
-| scipy | 1.46 | 1.50 | 1.63 |
+| build | 1.00 (0.586374 ms) | 2.60 | **arborx** (2.60×, 0.225795 ms) |
+| knn | 1.00 (0.062811 ms) | 0.62 | **arborx** (0.62×, 0.101381 ms) |
+| radius | 1.00 (0.724019 ms) | 0.39 | **arborx** (0.39×, 1.84 ms) |
+| dbscan | 1.00 (0.413177 ms) | 0.42 | **arborx** (0.42×, 0.985778 ms) |
+| mst k=2 | 1.00 (3.78 ms) | 1.31 | **arborx** (1.31×, 2.88 ms) |
+| mst k=5 | 1.00 (3.96 ms) | 1.58 | **arborx** (1.58×, 2.51 ms) |
+| mst k=10 | 1.00 (3.72 ms) | 1.10 | **arborx** (1.10×, 3.39 ms) |
+| dendrogram k=2 | 1.00 (4.75 ms) | 1.35 | **arborx** (1.35×, 3.51 ms) |
+| dendrogram k=5 | 1.00 (4.64 ms) | 1.27 | **arborx** (1.27×, 3.65 ms) |
+| dendrogram k=10 | 1.00 (4.29 ms) | 1.15 | **arborx** (1.15×, 3.72 ms) |
+| condensed k=2 | 1.00 (4.54 ms) | — | — |
+| condensed k=5 | 1.00 (4.77 ms) | — | — |
+| condensed k=10 | 1.00 (4.46 ms) | — | — |
+| hdbscan k=2 | 1.00 (4.73 ms) | 1.11 † | — |
+| hdbscan k=5 | 1.00 (4.80 ms) | 1.09 † | — |
+| hdbscan k=10 | 1.00 (4.52 ms) | 1.11 † | — |
+| kmeans | 1.00 (0.778261 ms) | — | — |
 
-### kNN
+## 2-D
 
-| library | 2-D | 3-D | 4-D |
-|---|---|---|---|
-| ffcl-ser | 0.34 | 0.47 | 0.78 |
-| ffcl-par | 0.35 | 0.46 | 0.77 |
-| nano | 0.36 | 0.56 | 0.82 |
-| flann | 0.39 | 0.52 | 0.75 |
-| pico | 0.30 | 0.47 | 0.66 |
-| arborx | 0.34 | 0.56 | 0.95 |
-| mlpack | 3.49 | 4.90 | 7.97 |
-| sklearn | 1.22 | 1.77 | 2.82 |
-| scipy | 0.83 | 0.92 | 1.32 |
+### 10000 samples, 1 thread
 
-### radius
+| workload | ffcl | pico | arborx | pdbscan | pargeo | mlpack | sklearn | winner |
+|---|---|---|---|---|---|---|---|---|
+| build | 1.00 (0.700335 ms) | 1.34 | 0.92 | — | — | — | — | **pico** (1.34×, 0.521147 ms) |
+| knn | 1.00 (0.345487 ms) | 1.03 | 1.01 | — | — | — | — | **pico** (1.03×, 0.334724 ms) |
+| radius | 1.00 (1.14 ms) | 1.37 | 0.62 | — | — | — | — | **pico** (1.37×, 0.836178 ms) |
+| dbscan | 1.00 (1.72 ms) | — | 0.19 | 0.23 | — | — | — | **pdbscan** (0.23×, 7.48 ms) |
+| mst k=2 | 1.00 (15.9 ms) | — | 0.85 | — | 0.73 | — | — | **arborx** (0.85×, 18.6 ms) |
+| mst k=5 | 1.00 (16.5 ms) | — | 0.84 | — | 0.54 | — | — | **arborx** (0.84×, 19.6 ms) |
+| mst k=10 | 1.00 (15.1 ms) | — | 0.60 | — | 0.35 | — | — | **arborx** (0.60×, 25.0 ms) |
+| dendrogram k=2 | 1.00 (16.5 ms) | — | 0.87 | — | 0.74 | — | — | **arborx** (0.87×, 19.1 ms) |
+| dendrogram k=5 | 1.00 (17.2 ms) | — | 0.86 | — | 0.55 | — | — | **arborx** (0.86×, 20.0 ms) |
+| dendrogram k=10 | 1.00 (15.7 ms) | — | 0.62 | — | 0.36 | — | — | **arborx** (0.62×, 25.4 ms) |
+| condensed k=2 | 1.00 (16.6 ms) | — | — | — | — | — | — | — |
+| condensed k=5 | 1.00 (17.1 ms) | — | — | — | — | — | — | — |
+| condensed k=10 | 1.00 (15.7 ms) | — | — | — | — | — | — | — |
+| hdbscan k=2 | 1.00 (16.9 ms) | — | 0.86 † | — | 0.75 † | — | — | — |
+| hdbscan k=5 | 1.00 (17.3 ms) | — | 0.84 † | — | 0.55 † | — | — | — |
+| hdbscan k=10 | 1.00 (15.8 ms) | — | 0.61 † | — | 0.36 † | — | — | — |
+| kmeans | 1.00 (2.56 ms) | — | — | — | — | 0.09 | 0.31 | **sklearn** (0.31×, 8.17 ms) |
 
-| library | 2-D | 3-D | 4-D |
-|---|---|---|---|
-| pico | 0.80 | 0.58 | 0.42 |
-| arborx | 1.75 | 1.46 | 1.11 |
+### 10000 samples, 6 threads
 
-### MST
+| workload | ffcl | arborx | pdbscan | pargeo | winner |
+|---|---|---|---|---|---|
+| build | 1.00 (0.660890 ms) | 1.62 | — | — | **arborx** (1.62×, 0.408250 ms) |
+| knn | 1.00 (0.073404 ms) | 0.55 | — | — | **arborx** (0.55×, 0.132879 ms) |
+| radius | 1.00 (0.228696 ms) | 0.36 | — | — | **arborx** (0.36×, 0.629072 ms) |
+| dbscan | 1.00 (0.919389 ms) | 0.35 | 0.35 | — | **pdbscan** (0.35×, 2.60 ms) |
+| mst k=2 | 1.00 (5.40 ms) | 1.07 | — | 0.73 | **arborx** (1.07×, 5.04 ms) |
+| mst k=5 | 1.00 (5.35 ms) | 1.15 | — | 0.52 | **arborx** (1.15×, 4.66 ms) |
+| mst k=10 | 1.00 (5.39 ms) | 0.87 | — | 0.40 | **arborx** (0.87×, 6.18 ms) |
+| dendrogram k=2 | 1.00 (6.07 ms) | 1.08 | — | 0.78 | **arborx** (1.08×, 5.60 ms) |
+| dendrogram k=5 | 1.00 (6.13 ms) | 1.13 | — | 0.56 | **arborx** (1.13×, 5.43 ms) |
+| dendrogram k=10 | 1.00 (6.26 ms) | 1.00 | — | 0.46 | **arborx** (1.00×, 6.23 ms) |
+| condensed k=2 | 1.00 (5.97 ms) | — | — | — | — |
+| condensed k=5 | 1.00 (6.09 ms) | — | — | — | — |
+| condensed k=10 | 1.00 (6.35 ms) | — | — | — | — |
+| hdbscan k=2 | 1.00 (6.42 ms) | 1.14 † | — | 0.83 † | — |
+| hdbscan k=5 | 1.00 (6.09 ms) | 0.99 † | — | 0.56 † | — |
+| hdbscan k=10 | 1.00 (6.20 ms) | 0.82 † | — | 0.45 † | — |
+| kmeans | 1.00 (0.863383 ms) | — | — | — | — |
 
-| library | 2-D | 3-D | 4-D |
-|---|---|---|---|
-| ffcl-ser | 22.1 | 41.9 | 80.6 |
-| ffcl-par | 21.5 | 41.3 | 81.4 |
-| arborx | 18.0 | 33.5 | 57.8 |
-| mlpack | 43.1 † | 77.9 † | 136 † |
-| pargeo | 20.9 | 38.8 | 69.9 |
-| hdbscan | 126 | 226 | 349 |
+## 3-D
 
-### dendrogram
+### 10000 samples, 1 thread
 
-| library | 2-D | 3-D | 4-D |
-|---|---|---|---|
-| arborx | 0.50 | 0.48 | 0.46 |
-| pargeo | 0.64 | 0.67 | 0.69 |
+| workload | ffcl | pico | arborx | pdbscan | pargeo | mlpack | sklearn | winner |
+|---|---|---|---|---|---|---|---|---|
+| build | 1.00 (0.706395 ms) | 1.14 | 0.88 | — | — | — | — | **pico** (1.14×, 0.619013 ms) |
+| knn | 1.00 (0.488768 ms) | 1.02 | 0.85 | — | — | — | — | **pico** (1.02×, 0.480274 ms) |
+| radius | 1.00 (0.809732 ms) | 1.38 | 0.54 | — | — | — | — | **pico** (1.38×, 0.585029 ms) |
+| dbscan | 1.00 (5.08 ms) | — | 0.39 | 0.40 | — | — | — | **pdbscan** (0.40×, 12.7 ms) |
+| mst k=2 | 1.00 (29.4 ms) | — | 0.84 | — | 0.73 | — | — | **arborx** (0.84×, 35.2 ms) |
+| mst k=5 | 1.00 (28.9 ms) | — | 0.77 | — | 0.47 | — | — | **arborx** (0.77×, 37.6 ms) |
+| mst k=10 | 1.00 (25.8 ms) | — | 0.53 | — | 0.29 | — | — | **arborx** (0.53×, 48.5 ms) |
+| dendrogram k=2 | 1.00 (29.9 ms) | — | 0.85 | — | 0.73 | — | — | **arborx** (0.85×, 35.3 ms) |
+| dendrogram k=5 | 1.00 (29.3 ms) | — | 0.77 | — | 0.46 | — | — | **arborx** (0.77×, 38.0 ms) |
+| dendrogram k=10 | 1.00 (26.5 ms) | — | 0.54 | — | 0.30 | — | — | **arborx** (0.54×, 49.0 ms) |
+| condensed k=2 | 1.00 (30.2 ms) | — | — | — | — | — | — | — |
+| condensed k=5 | 1.00 (29.4 ms) | — | — | — | — | — | — | — |
+| condensed k=10 | 1.00 (26.3 ms) | — | — | — | — | — | — | — |
+| hdbscan k=2 | 1.00 (30.2 ms) | — | 0.83 † | — | 0.74 † | — | — | — |
+| hdbscan k=5 | 1.00 (29.6 ms) | — | 0.77 † | — | 0.47 † | — | — | — |
+| hdbscan k=10 | 1.00 (26.5 ms) | — | 0.54 † | — | 0.30 † | — | — | — |
+| kmeans | 1.00 (4.73 ms) | — | — | — | — | 0.13 | 0.52 | **sklearn** (0.52×, 9.02 ms) |
 
-### HDBSCAN
+### 10000 samples, 6 threads
 
-| library | 2-D | 3-D | 4-D |
-|---|---|---|---|
-| ffcl-ser | 22.6 | 42.3 | 81.1 |
-| ffcl-par | 22.9 | 42.4 | 82.0 |
-| arborx | 18.8 † | 34.6 † | 59.1 † |
-| hdbscan | 123 | 196 | 313 |
+| workload | ffcl | arborx | pdbscan | pargeo | winner |
+|---|---|---|---|---|---|
+| build | 1.00 (0.695504 ms) | 2.06 | — | — | **arborx** (2.06×, 0.337164 ms) |
+| knn | 1.00 (0.100789 ms) | 0.59 | — | — | **arborx** (0.59×, 0.171916 ms) |
+| radius | 1.00 (0.142516 ms) | 0.34 | — | — | **arborx** (0.34×, 0.425285 ms) |
+| dbscan | 1.00 (2.94 ms) | 0.73 | 0.79 | — | **pdbscan** (0.79×, 3.72 ms) |
+| mst k=2 | 1.00 (8.25 ms) | 1.02 | — | 0.66 | **arborx** (1.02×, 8.09 ms) |
+| mst k=5 | 1.00 (7.78 ms) | 0.93 | — | 0.41 | **arborx** (0.93×, 8.33 ms) |
+| mst k=10 | 1.00 (7.36 ms) | 0.72 | — | 0.29 | **arborx** (0.72×, 10.2 ms) |
+| dendrogram k=2 | 1.00 (8.60 ms) | 1.04 | — | 0.67 | **arborx** (1.04×, 8.23 ms) |
+| dendrogram k=5 | 1.00 (8.44 ms) | 0.95 | — | 0.43 | **arborx** (0.95×, 8.85 ms) |
+| dendrogram k=10 | 1.00 (8.19 ms) | 0.76 | — | 0.32 | **arborx** (0.76×, 10.7 ms) |
+| condensed k=2 | 1.00 (8.61 ms) | — | — | — | — |
+| condensed k=5 | 1.00 (8.40 ms) | — | — | — | — |
+| condensed k=10 | 1.00 (8.10 ms) | — | — | — | — |
+| hdbscan k=2 | 1.00 (8.57 ms) | 0.99 † | — | 0.66 † | — |
+| hdbscan k=5 | 1.00 (8.49 ms) | 0.91 † | — | 0.43 † | — |
+| hdbscan k=10 | 1.00 (8.19 ms) | 0.70 † | — | 0.32 † | — |
+| kmeans | 1.00 (1.04 ms) | — | — | — | — |
 
-### DBSCAN
+## 4-D
 
-| library | 2-D | 3-D | 4-D |
-|---|---|---|---|
-| ffcl-ser | 3.76 | 10.5 | 12.5 |
-| ffcl-par | 3.91 | 10.7 | 12.6 |
-| arborx | 8.99 | 12.5 | 11.0 |
-| mlpack | 24.5 | 15.8 | 12.3 |
-| pdbscan | 7.17 | 12.3 | 11.6 |
-| sklearn | 38.3 | 39.4 | 40.8 |
+### 10000 samples, 1 thread
 
-## By workload, 6 threads
+| workload | ffcl | pico | arborx | pdbscan | pargeo | mlpack | sklearn | winner |
+|---|---|---|---|---|---|---|---|---|
+| build | 1.00 (0.744544 ms) | 1.18 | 0.88 | — | — | — | — | **pico** (1.18×, 0.628631 ms) |
+| knn | 1.00 (0.802636 ms) | 1.16 | 0.82 | — | — | — | — | **pico** (1.16×, 0.692157 ms) |
+| radius | 1.00 (0.668637 ms) | 1.48 | 0.57 | — | — | — | — | **pico** (1.48×, 0.451045 ms) |
+| dbscan | 1.00 (7.59 ms) | — | 0.69 | 0.62 | — | — | — | **arborx** (0.69×, 10.9 ms) |
+| mst k=2 | 1.00 (58.4 ms) | — | 0.96 | — | 0.80 | — | — | **arborx** (0.96×, 60.6 ms) |
+| mst k=5 | 1.00 (54.2 ms) | — | 0.81 | — | 0.50 | — | — | **arborx** (0.81×, 67.0 ms) |
+| mst k=10 | 1.00 (49.3 ms) | — | 0.59 | — | 0.29 | — | — | **arborx** (0.59×, 84.2 ms) |
+| dendrogram k=2 | 1.00 (59.5 ms) | — | 0.98 | — | 0.81 | — | — | **arborx** (0.98×, 60.8 ms) |
+| dendrogram k=5 | 1.00 (55.3 ms) | — | 0.83 | — | 0.51 | — | — | **arborx** (0.83×, 67.0 ms) |
+| dendrogram k=10 | 1.00 (49.0 ms) | — | 0.58 | — | 0.29 | — | — | **arborx** (0.58×, 85.1 ms) |
+| condensed k=2 | 1.00 (59.0 ms) | — | — | — | — | — | — | — |
+| condensed k=5 | 1.00 (55.0 ms) | — | — | — | — | — | — | — |
+| condensed k=10 | 1.00 (49.2 ms) | — | — | — | — | — | — | — |
+| hdbscan k=2 | 1.00 (59.8 ms) | — | 0.97 † | — | 0.81 † | — | — | — |
+| hdbscan k=5 | 1.00 (55.1 ms) | — | 0.82 † | — | 0.51 † | — | — | — |
+| hdbscan k=10 | 1.00 (49.1 ms) | — | 0.58 † | — | 0.29 † | — | — | — |
+| kmeans | 1.00 (5.54 ms) | — | — | — | — | 0.12 | 0.54 | **sklearn** (0.54×, 10.2 ms) |
 
-### build
+### 10000 samples, 6 threads
 
-| library | 2-D | 3-D | 4-D |
-|---|---|---|---|
-| ffcl-ser | 0.69 | 0.75 | 0.78 |
-| ffcl-par | 0.73 | 0.78 | 0.83 |
-| arborx | 0.27 | 0.32 | 0.33 |
+| workload | ffcl | arborx | pdbscan | pargeo | winner |
+|---|---|---|---|---|---|
+| build | 1.00 (0.737309 ms) | 1.73 | — | — | **arborx** (1.73×, 0.425453 ms) |
+| knn | 1.00 (0.210015 ms) | 0.79 | — | — | **arborx** (0.79×, 0.264514 ms) |
+| radius | 1.00 (0.129315 ms) | 0.40 | — | — | **arborx** (0.40×, 0.326236 ms) |
+| dbscan | 1.00 (2.91 ms) | 0.84 | 0.81 | — | **arborx** (0.84×, 3.48 ms) |
+| mst k=2 | 1.00 (14.1 ms) | 1.10 | — | 0.68 | **arborx** (1.10×, 12.9 ms) |
+| mst k=5 | 1.00 (15.0 ms) | 1.07 | — | 0.50 | **arborx** (1.07×, 14.0 ms) |
+| mst k=10 | 1.00 (13.0 ms) | 0.74 | — | 0.29 | **arborx** (0.74×, 17.6 ms) |
+| dendrogram k=2 | 1.00 (14.8 ms) | 1.09 | — | 0.69 | **arborx** (1.09×, 13.7 ms) |
+| dendrogram k=5 | 1.00 (14.7 ms) | 0.99 | — | 0.49 | **arborx** (0.99×, 14.8 ms) |
+| dendrogram k=10 | 1.00 (13.7 ms) | 0.74 | — | 0.30 | **arborx** (0.74×, 18.6 ms) |
+| condensed k=2 | 1.00 (15.8 ms) | — | — | — | — |
+| condensed k=5 | 1.00 (15.4 ms) | — | — | — | — |
+| condensed k=10 | 1.00 (13.0 ms) | — | — | — | — |
+| hdbscan k=2 | 1.00 (14.3 ms) | 1.00 † | — | 0.67 † | — |
+| hdbscan k=5 | 1.00 (15.2 ms) | 0.99 † | — | 0.50 † | — |
+| hdbscan k=10 | 1.00 (12.9 ms) | 0.69 † | — | 0.28 † | — |
+| kmeans | 1.00 (1.41 ms) | — | — | — | — |
 
-### kNN
+## 10-D
 
-| library | 2-D | 3-D | 4-D |
-|---|---|---|---|
-| ffcl-ser | 0.33 | 0.46 | 0.75 |
-| ffcl-par | 0.07 | 0.10 | 0.17 |
-| arborx | 0.12 | 0.17 | 0.25 |
+### 10000 samples, 1 thread
 
-### radius
+| workload | ffcl | pico | arborx | pdbscan | pargeo | mlpack | sklearn | winner |
+|---|---|---|---|---|---|---|---|---|
+| build | 1.00 (0.920937 ms) | 0.87 | 0.75 | — | — | — | — | **pico** (0.87×, 1.06 ms) |
+| knn | 1.00 (14.0 ms) | 1.29 | 0.88 | — | — | — | — | **pico** (1.29×, 10.8 ms) |
+| radius | 1.00 (0.931731 ms) | 1.50 | 0.59 | — | — | — | — | **pico** (1.50×, 0.622835 ms) |
+| dbscan | 1.00 (10.2 ms) | — | — | 0.53 | — | — | — | **pdbscan** (0.53×, 19.4 ms) |
+| mst k=2 | 1.00 (539 ms) | — | 0.61 | — | 0.20 | — | — | **arborx** (0.61×, 880 ms) |
+| mst k=5 | 1.00 (494 ms) | — | 0.53 | — | — | — | — | **arborx** (0.53×, 927 ms) |
+| mst k=10 | 1.00 (431 ms) | — | 0.43 | — | — | — | — | **arborx** (0.43×, 998 ms) |
+| dendrogram k=2 | 1.00 (555 ms) | — | 0.63 | — | 0.20 | — | — | **arborx** (0.63×, 880 ms) |
+| dendrogram k=5 | 1.00 (496 ms) | — | 0.53 | — | — | — | — | **arborx** (0.53×, 928 ms) |
+| dendrogram k=10 | 1.00 (436 ms) | — | 0.44 | — | — | — | — | **arborx** (0.44×, 1001 ms) |
+| condensed k=2 | 1.00 (550 ms) | — | — | — | — | — | — | — |
+| condensed k=5 | 1.00 (498 ms) | — | — | — | — | — | — | — |
+| condensed k=10 | 1.00 (427 ms) | — | — | — | — | — | — | — |
+| hdbscan k=2 | 1.00 (556 ms) | — | 0.63 † | — | 0.21 † | — | — | — |
+| hdbscan k=5 | 1.00 (484 ms) | — | 0.52 † | — | — | — | — | — |
+| hdbscan k=10 | 1.00 (421 ms) | — | 0.42 † | — | — | — | — | — |
+| kmeans | 1.00 (13.5 ms) | — | — | — | — | 0.16 | 0.99 | **sklearn** (0.99×, 13.7 ms) |
 
-| library | 2-D | 3-D | 4-D |
-|---|---|---|---|
-| arborx | 0.45 | 0.38 | 0.29 |
+### 10000 samples, 6 threads
 
-### MST
+| workload | ffcl | arborx | pdbscan | pargeo | winner |
+|---|---|---|---|---|---|
+| build | 1.00 (0.914401 ms) | 1.48 | — | — | **arborx** (1.48×, 0.615851 ms) |
+| knn | 1.00 (2.49 ms) | 0.72 | — | — | **arborx** (0.72×, 3.44 ms) |
+| radius | 1.00 (0.165380 ms) | 0.43 | — | — | **arborx** (0.43×, 0.387327 ms) |
+| dbscan | 1.00 (4.08 ms) | — | 0.86 | — | **pdbscan** (0.86×, 4.75 ms) |
+| mst k=2 | 1.00 (117 ms) | 0.64 | — | 0.18 | **arborx** (0.64×, 182 ms) |
+| mst k=5 | 1.00 (102 ms) | 0.55 | — | — | **arborx** (0.55×, 186 ms) |
+| mst k=10 | 1.00 (87.9 ms) | 0.43 | — | — | **arborx** (0.43×, 203 ms) |
+| dendrogram k=2 | 1.00 (124 ms) | 0.68 | — | 0.19 | **arborx** (0.68×, 182 ms) |
+| dendrogram k=5 | 1.00 (104 ms) | 0.55 | — | — | **arborx** (0.55×, 187 ms) |
+| dendrogram k=10 | 1.00 (89.0 ms) | 0.44 | — | — | **arborx** (0.44×, 201 ms) |
+| condensed k=2 | 1.00 (118 ms) | — | — | — | — |
+| condensed k=5 | 1.00 (103 ms) | — | — | — | — |
+| condensed k=10 | 1.00 (89.0 ms) | — | — | — | — |
+| hdbscan k=2 | 1.00 (119 ms) | 0.65 † | — | 0.19 † | — |
+| hdbscan k=5 | 1.00 (104 ms) | 0.55 † | — | — | — |
+| hdbscan k=10 | 1.00 (89.1 ms) | 0.44 † | — | — | — |
+| kmeans | 1.00 (2.80 ms) | — | — | — | — |
 
-| library | 2-D | 3-D | 4-D |
-|---|---|---|---|
-| ffcl-ser | 21.9 | 41.7 | 80.5 |
-| ffcl-par | 6.51 | 10.5 | 18.5 |
-| arborx | 4.03 | 7.01 | 11.9 |
-| pargeo | 7.08 | 12.2 | 20.3 |
+## Capped rows, 5 000 samples
 
-### dendrogram
+The single-tree MST is quadratic in the sample count and KMedoids builds a full distance matrix, so both are measured at 5 000 samples only. The single-tree MST is at k = 2. Neither has a reference in this pass.
 
-| library | 2-D | 3-D | 4-D |
-|---|---|---|---|
-| arborx | 0.47 | 0.48 | 0.44 |
-| pargeo | 0.37 | 0.39 | 0.40 |
+### 1 thread
 
-### HDBSCAN
+| dim | mst_single k=2 | kmedoids |
+|---|---|---|
+| 1 | 28.2 | 243 |
+| 2 | 15.2 | 205 |
+| 3 | 27.3 | 219 |
+| 4 | 53.4 | 206 |
+| 10 | 283 | 222 |
 
-| library | 2-D | 3-D | 4-D |
-|---|---|---|---|
-| ffcl-ser | 22.5 | 42.2 | 81.0 |
-| ffcl-par | 7.28 | 11.2 | 19.3 |
-| arborx | 5.08 † | 8.05 † | 12.9 † |
+### 6 threads
 
-### DBSCAN
-
-| library | 2-D | 3-D | 4-D |
-|---|---|---|---|
-| ffcl-ser | 2.06 | 6.01 | 7.69 |
-| ffcl-par | 1.79 | 6.52 | 7.73 |
-| arborx | 2.41 | 3.53 | 3.14 |
-| pdbscan | 2.43 | 3.59 | 3.33 |
+| dim | mst_single k=2 | kmedoids |
+|---|---|---|
+| 1 | 28.1 | 78.0 |
+| 2 | 14.1 | 75.4 |
+| 3 | 25.9 | 77.0 |
+| 4 | 49.7 | 74.8 |
+| 10 | 245 | 71.6 |
 
 ## Findings
 
-**The parallel build scales.** `THREADS_ENABLED=true` runs the Boruvka loops on OpenMP
-threads. At one thread it matches the serial build; at six it is
-3.4x, 4.0x, 4.4x faster on the MST at 2-, 3- and 4-D than the serial build on one
-thread, and HDBSCAN follows it.
+FFCL is fastest in **70 of 105** comparable cells, median rank **1**, median **1.08×** off the best measured library.
 
-| workload | 2-D ser | 2-D par | 3-D ser | 3-D par | 4-D ser | 4-D par |
-|---|---|---|---|---|---|---|
-| MST dual, 1 thread | 22.1 | 21.5 | 41.9 | 41.3 | 80.6 | 81.4 |
-| MST dual, 6 threads | 21.9 | 6.51 | 41.7 | 10.5 | 80.5 | 18.5 |
-| HDBSCAN full, 1 thread | 22.6 | 22.9 | 42.3 | 42.4 | 81.1 | 82.0 |
-| HDBSCAN full, 6 threads | 22.5 | 7.28 | 42.2 | 11.2 | 81.0 | 19.3 |
-| DBSCAN, 1 thread | 3.76 | 3.91 | 10.5 | 10.7 | 12.5 | 12.6 |
-| DBSCAN, 6 threads | 2.06 | 1.79 | 6.01 | 6.52 | 7.69 | 7.73 |
+| workload | FFCL median rank | fastest measured reference |
+|---|---|---|
+| build | 2 | arborx (5/10) |
+| knn | 2 | pico (5/10) |
+| radius | 2 | pico (5/10) |
+| dbscan | 1 | pdbscan (6/10) |
+| mst | 1 | arborx (30/30) |
+| dendrogram | 1 | arborx (30/30) |
+| kmeans | 1 | sklearn (5/5) |
 
-**FFCL is not the leader against the specialised C++ trees, but it is close on MST.**
-pico_tree wins the build at every dimension and the kNN query at 2-D and 4-D on one
-thread; ArborX wins the MST and the dendrogram. FFCL's own wins are the threaded kNN row,
-full HDBSCAN against the Python `hdbscan` at every dimension, and DBSCAN at 2-D and 3-D.
+### By workload
 
-**kNN.** FFCL (serial) is
-1.13x, 1.00x, 1.19x
-behind pico_tree and
-1.05x, 1.20x, 1.04x
-faster than nanoflann at 2-, 3- and 4-D. It beats sklearn by
-3.55x at 2-D, 3.79x at 3-D, 3.59x at 4-D and scipy by
-2.40x at 2-D, 1.97x at 3-D, 1.68x at 4-D.
-It is
-2nd of 9 at 2-D, 2nd of 9 at 3-D, 4th of 9 at 4-D.
-At six threads the parallel build's kNN row is the fastest at
-2-D (0.07 ms against ArborX's 0.12), 3-D (0.10 ms against ArborX's 0.17), 4-D (0.17 ms against ArborX's 0.25).
+| workload | against | FFCL speedup (geometric mean) | cells |
+|---|---|---|---|
+| build | pico | 0.86× | 5 |
+| build | arborx | 0.77× | 10 |
+| knn | pico | 0.88× | 5 |
+| knn | arborx | 1.28× | 10 |
+| radius | pico | 0.72× | 5 |
+| radius | arborx | 2.16× | 10 |
+| dbscan | arborx | 2.36× | 8 |
+| dbscan | pdbscan | 1.90× | 8 |
+| mst | arborx | 1.24× | 30 |
+| mst | pargeo | 2.29× | 20 |
+| dendrogram | arborx | 1.23× | 30 |
+| dendrogram | pargeo | 2.21× | 20 |
+| hdbscan | arborx | 1.28× | 30 |
+| hdbscan | pargeo | 2.21× | 20 |
+| kmeans | mlpack | 8.85× | 5 |
+| kmeans | sklearn | 1.94× | 5 |
 
-**Build.** FFCL builds in
-0.70 ms at 2-D, 0.75 ms at 3-D, 0.80 ms at 4-D, against
-0.52, 0.61, 0.61 ms for pico_tree and
-0.68, 0.77, 0.85 ms for ArborX. It is
-3rd of 9 at 2-D, 2nd of 9 at 3-D, 2nd of 9 at 4-D.
+A speedup above 1 means FFCL is faster than that library on that row.
 
+Cells where a measured library is more than 1.5× faster than FFCL:
 
-**MST.** With the serial build FFCL takes
-22 ms at 2-D, 42 ms at 3-D, 81 ms at 4-D,
-against ArborX's
-18, 33, 58 ms and pargeo's
-21, 39, 70 ms. FFCL is
-1.23x, 1.25x, 1.39x
-behind ArborX and essentially tied with pargeo, while being
-5.7x, 5.4x, 4.3x
-faster than the Python `hdbscan`. With six threads the parallel build is the second
-fastest MST behind ArborX at every dimension (
-6.51 ms at 2-D, 10.47 ms at 3-D, 18.49 ms at 4-D).
+| library | row | samples | features | threads | ratio |
+|---|---|---|---|---|---|
+| mlpack | kmeans | 10000 | 1 | 1 | 0.08 |
+| mlpack | kmeans | 10000 | 2 | 1 | 0.09 |
+| mlpack | kmeans | 10000 | 4 | 1 | 0.12 |
+| mlpack | kmeans | 10000 | 3 | 1 | 0.13 |
+| mlpack | kmeans | 10000 | 10 | 1 | 0.16 |
+| pargeo | mst k=2 | 10000 | 10 | 6 | 0.18 |
+| arborx | dbscan | 10000 | 2 | 1 | 0.19 |
+| pargeo | dendrogram k=2 | 10000 | 10 | 6 | 0.19 |
+| pargeo | mst k=2 | 10000 | 10 | 1 | 0.20 |
+| pargeo | dendrogram k=2 | 10000 | 10 | 1 | 0.20 |
+| arborx | dbscan | 10000 | 1 | 1 | 0.23 |
+| pdbscan | dbscan | 10000 | 2 | 1 | 0.23 |
+| pargeo | dendrogram k=10 | 10000 | 4 | 1 | 0.29 |
+| pargeo | mst k=10 | 10000 | 4 | 6 | 0.29 |
+| pargeo | mst k=10 | 10000 | 3 | 6 | 0.29 |
 
-**HDBSCAN.** FFCL (serial) is
-5.45x faster at 2-D, 4.63x faster at 3-D, 3.87x faster at 4-D
-than the Python `hdbscan` library. ArborX's HDBSCAN row is the dendrogram only, so its
-lead is not like-for-like.
+## What this replaced
 
-**DBSCAN.** With the conventions matched, FFCL wins 2-D (
-3.76 ms vs pdbscan 7.17)
-and 3-D (
-10.5 ms vs pdbscan 12.3),
-and loses 4-D to ArborX and pdbscan (
-12.5 ms vs 11.0 and 11.6). DBSCAN is threaded in both builds.
-
-**Leaf 16.** Dual-tree MST, leaf 40 against leaf 16, 1 thread:
-
-| build | 2-D l40 | 2-D l16 | 3-D l40 | 3-D l16 | 4-D l40 | 4-D l16 |
-|---|---|---|---|---|---|---|
-| serial | 22.1 | 20.5 | 41.9 | 42.9 | 80.6 | 88.3 |
-| parallel | 21.5 | 19.7 | 41.3 | 42.1 | 81.4 | 88.3 |
-
-Leaf 16 is within 10% of leaf 40 for the MST in both builds, and the gap is the same in
-each: a little faster at 2-D, a little slower at 4-D. It helps kNN by up to 8% and hurts
-the build by 1.2x.
-
-**DBSCAN convention.** FFCL's core test is strictly `size() > min_samples` and its radius
-buffer includes the query sample, so `min_samples` = 4 is the value that matches the
-references' `min_pts` = 5. The tables use 4 throughout.
+The two former reports, `ffcl-benchmark-report.md` (the scaling matrix) and `ffcl-nine-steps-report.md` (the before/after of the nine upstream-gap changes), were folded into this one document and deleted. The scaling matrix is the tables above; the nine-steps before/after numbers belonged to a different branch and are not reproducible from this checkout, so they are not carried over as a table.
+The old runners and aggregators (`run_references.sh`, `run_ffcl_dbscan4.sh`, `run_pargeo_matrix.sh`, `run_matrix.sh`, `aggregate_references.py`, `aggregate_pargeo_matrix.py`, `CompareHDBSCAN.py` and the `BoruvkasRunner` driver) were removed: they each re-ran a whole matrix and merged ad-hoc files, which the per-cell CLI and the cell store replace. One cell is now one command and one file.
 
 ## Reproducing
 
 ```sh
-# library, tests and FFCL benchmark
-cmake -B build . && cmake --build build -j6
-cmake -B test/build -DMODE=gtest . && cmake --build test/build -j6 && ctest --test-dir test/build
-cmake -B benchmark/build -DMODE=benchmark . && cmake --build benchmark/build -j6
+# datasets
+for d in 1 2 3 4 10; do
+  FFCL_MAKE_MNIST=0 FFCL_N_SAMPLES=10000 FFCL_N_FEATURES=$d \
+    FFCL_DATASETS_ROOT=benchmark/bin/datasets_n10000_${d}d \
+    python3 benchmark/scripts/MakeClusteringDatasets.py
+done
+for d in 1 2 3 4 10; do
+  FFCL_MAKE_MNIST=0 FFCL_N_SAMPLES=5000 FFCL_N_FEATURES=$d \
+    FFCL_DATASETS_ROOT=benchmark/bin/datasets_n5000_${d}d \
+    python3 benchmark/scripts/MakeClusteringDatasets.py
+done
 
-# the reference adapters
-cmake -B benchmark_references/build benchmark_references
-cmake --build benchmark_references/build -j6
+# FFCL cells
+cmake -B benchmark/build -DMODE=benchmark -DTHREADS_ENABLED=true . && cmake --build benchmark/build -j
+./benchmark/scripts/run_cells.sh benchmark/build
 
-# FFCL rows: serial (default) and parallel (THREADS_ENABLED=true) builds, leaf 40 and 16
-python3 benchmark/scripts/MakeClusteringDatasets.py
-FFCL_N_FEATURES=3 FFCL_DATASETS_ROOT=benchmark/bin/datasets_3d python3 benchmark/scripts/MakeClusteringDatasets.py
-FFCL_N_FEATURES=4 FFCL_DATASETS_ROOT=benchmark/bin/datasets_4d python3 benchmark/scripts/MakeClusteringDatasets.py
-./benchmark/scripts/run_matrix.sh benchmark/build     benchmark_references/bin/results/matrix/ser
-./benchmark/scripts/run_matrix.sh benchmark/build-par benchmark_references/bin/results/matrix/par
+# reference cells
+cmake -B benchmark_references/build benchmark_references && cmake --build benchmark_references/build -j
+./benchmark_references/scripts/run_cells.sh benchmark_references/build
 
-# reference rows, plus the Python references
-./benchmark_references/scripts/run_references.sh benchmark_references/build benchmark_references/bin/results/matrix
-
-# FFCL DBSCAN at min_samples=4, both builds
-./benchmark_references/scripts/run_ffcl_dbscan4.sh benchmark/build     benchmark_references/bin/results/matrix/dbscan4
-./benchmark_references/scripts/run_ffcl_dbscan4.sh benchmark/build-par benchmark_references/bin/results/matrix/dbscan4_par
-
-python3 benchmark_references/scripts/aggregate_references.py   # writes benchmark_references/README.md
+python3 benchmark_references/scripts/make_tables.py   # -> benchmark_references/README.md
 ```
 
-The Python reference rows need numpy, sklearn, scipy and hdbscan. The runners take the
-interpreter from `FFCL_PYTHON`, check every package before measuring and delete the stale
-`reference_<d>d.json` first, so a missing package stops the run instead of silently reusing an
-older file:
+The Python rows need numpy, scipy, scikit-learn, hdbscan and scikit-learn-extra. The runner uses `benchmark_references/.venv/bin/python` when it exists, else `FFCL_PYTHON`.
+
+### Recomputing one cell
+
+Every cell is independent and its file name is its key. Copy a key from a table and run it alone; only that cell file is overwritten, then the table is rebuilt from all of them. This is also how the libraries left out of this pass are measured.
 
 ```sh
-FFCL_PYTHON=/path/to/venv/bin/python ./benchmark_references/scripts/run_references.sh \
-    benchmark_references/build benchmark_references/bin/results/matrix
+# FFCL
+OMP_NUM_THREADS=1 OMP_PROC_BIND=true OMP_PLACES=cores \
+  taskset -c 0 ./benchmark/build/ffcl_benchmark cell ffcl__hdbscan__k2__d2__n10000__t1__leaf33
+
+# a C++ reference
+OMP_NUM_THREADS=1 taskset -c 0 ./benchmark_references/build/refbench_nanoflann \
+  --cell nanoflann__knn__k0__d2__n10000__t1__leaf40
+
+# a Python reference
+benchmark_references/.venv/bin/python benchmark_references/scripts/benchmark_reference.py \
+  --cell hdbscan__hdbscan__k2__d2__n10000__t1__leaf40
+
+python3 benchmark_references/scripts/make_tables.py
 ```
-## Caveats and what did not work
 
-- **mlpack's MST is a plain Euclidean MST**, not a mutual-reachability one. It is still
-  slower than FFCL's MR-MST (
-43 vs 22 ms at 2-D, 78 vs 42 ms at 3-D, 136 vs 81 ms at 4-D
-) despite doing less work, so it is not the interesting comparison it looks like.
+The key is `<library>__<algorithm>__k<k>__d<dim>__n<samples>__t<threads>__leaf<leaf>`.
 
-- **ArborX's HDBSCAN stops at the dendrogram.** It has no flat-cluster extraction, so its
-  HDBSCAN row is the dendrogram construction only and is marked †.
+## Caveats
 
-- **ArborX runs in single precision.** `ArborX::Point<D>` is `float` by default, and the
-  mutual-reachability code (`cluster/detail/ArborX_MutualReachabilityDistance.hpp`)
-  hardcodes `float` core distances, so `Point<D, double>` does not even compile for the MST
-  and HDBSCAN rows. The adapter converts the double datasets once, outside the timed region.
-  Every other library and FFCL use double. Against mlpack's double-precision DBSCAN at
-  radius 0.5 and `min_pts` = 5, ArborX agrees exactly on `aniso`, `blobs` and
-  `noisy_circles` and differs by 2-3 clusters and 5-10 noise points out of 10 000 on the
-  other four sets. Timing is unaffected.
-
-- **pico_tree and pargeo have no DBSCAN.** pico_tree's radius row is the DBSCAN primitive,
-  not a full DBSCAN; pargeo only does MST and dendrogram.
-
-- **mlpack's DBSCAN uses leaf 20**, mlpack's own default. Its public constructor does not
-  expose the leaf size and `Cluster()` rebuilds the tree regardless, so that row is not at
-  the reference leaf of 40. The EMST row is, through `DualTreeBoruvka(Tree*)`.
-
-- **One executable per library.** Linking mlpack/armadillo into the same binary as
-  nanoflann slowed the nanoflann 4-D kNN loop from 0.68 to 0.86 ms (26%), which would have
-  biased the table. Each library builds and runs on its own.
-
-- **pdbscan and pargeo cannot share a binary.** Both vendor a different parlay scheduler;
-  linking both makes the scheduler singleton resolve to the wrong layout and segfaults.
-
-- **FLANN must use `KDTreeSingleIndexParams(leaf)`**, not `KDTreeIndexParams(leaf)`. The
-  latter's argument is the number of randomised trees, which turns the ~0.8 ms build row
-  into ~80 ms. `refbench_flann` uses the single-tree params.
-
-- **`perf` is unusable** (`perf_event_paranoid` = 4), so everything here is wall-clock by
-  ablation, not a profile.
+- **mlpack's MST is a plain Euclidean MST**, not a mutual-reachability one, so its row is marked †.
+- **ArborX's HDBSCAN stops at the dendrogram** (no flat-cluster extraction) and **pargeo's stops at the dendrogram** (no condensed tree, no labels), so both are marked †. There is no full HDBSCAN reference in this pass; the Python `hdbscan` row can be added per cell.
+- **ArborX runs in single precision.** `ArborX::Point<D>` is `float` by default and the mutual-reachability code hardcodes `float` core distances. The adapter converts the double datasets once, outside the timed region; every other library and FFCL use double.
+- **Empty cells on purpose**: pargeo and pdbscan have no 1-D row (pargeo instantiates `hdbscan<dim>()` for dim 2 to 20, pdbscan's grid needs two features); ArborX's DBSCAN is grid based and refuses more than a handful of dimensions; pico_tree is a kNN/radius index only.
+- **One executable per library**, because linking mlpack/armadillo next to nanoflann slowed the nanoflann 4-D kNN loop by 26%, and pdbscan and pargeo vendor clashing parlay schedulers.
 

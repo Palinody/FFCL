@@ -158,9 +158,12 @@ cmake -B build . && cmake --build build -j                        # library -> b
 CXX=clang++ cmake -B build-clang . && cmake --build build-clang -j # the same library with clang
 cmake -B test/build -DMODE=gtest . && cmake --build test/build -j # unit tests
 ctest --test-dir test/build
-cmake -B benchmark/build -DMODE=benchmark . && cmake --build benchmark/build -j
-cmake -B benchmark/build-par -DMODE=benchmark -DTHREADS_ENABLED=true .   # OpenMP rows
+cmake -B benchmark/build -DMODE=benchmark -DTHREADS_ENABLED=true . && cmake --build benchmark/build -j
+./benchmark/scripts/run_cells.sh benchmark/build        # one cell file per key
+python3 benchmark/scripts/make_tables.py               # -> benchmark/README.md
 cmake -S benchmark_references -B benchmark_references/build && cmake --build benchmark_references/build -j
+./benchmark_references/scripts/run_cells.sh benchmark_references/build
+python3 benchmark_references/scripts/make_tables.py    # -> benchmark_references/README.md
 ```
 
 The library builds with g++ and clang++; the unit tests and the benchmark with g++ only (CMake stops
@@ -327,7 +330,8 @@ to 1.58× the k = 10 time at one thread — because a smaller k starts Borůvka 
 The 1-D clustering cells have no label comparison against a reference yet; only the k-NN answers were
 checked, and those matched a brute-force scan exactly. Full tables:
 [`benchmark/README.md`](benchmark/README.md) and
-[`benchmark_references/README.md`](benchmark_references/README.md), both regenerated from the raw JSON.
+[`benchmark_references/README.md`](benchmark_references/README.md), both regenerated from the per-cell
+files under `benchmark/bin/results/cells/` and `benchmark_references/bin/results/cells/`.
 ## Limitations
 Two gaps are known and deliberately left open rather than papered over.
 
