@@ -79,12 +79,14 @@ void run(const Dataset& dataset, const char* workload, std::size_t threads, std:
 
     if (std::strcmp(workload, "kmeans") == 0) {
         measure("mlpack", "kmeans", "full", dataset, 0, threads, [&] {
-            // mlpack's default initialisation is k-means++ with one trial, like sklearn's n_init=1.
+            // mlpack's defaults are not sklearn's: SampleInitialization picks random sampled points, not
+            // k-means++ centroids, and the iteration cap is 1000 against FFCL's and sklearn's 100. See the
+            // KMeans note in benchmark_references/README.md.
             auto kmeans      = mlpack::KMeans<>();
             auto assignments = arma::Row<size_t>{};
             kmeans.Cluster(data, 8, assignments);
             if (assignments.n_elem == 0) std::abort();
-        }, "n_centroids=8 init=kmeans++ (mlpack default)");
+        }, "n_centroids=8 init=random-sample max_iter=1000 tol=1e-5 (mlpack defaults)");
         return;
     }
 
