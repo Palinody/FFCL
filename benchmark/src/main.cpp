@@ -1,123 +1,113 @@
 // FFCL benchmark entry point.
 //
-// Writes one JSON line per measurement into benchmark/bin/results/ffcl.json, which
-// benchmark/scripts/make_tables.py renders into benchmark/README.md. The comparison against other
-// libraries lives in benchmark_references/ and reads the same file.
+//   ffcl_benchmark cell <key>
+//
+// computes exactly one cell and writes benchmark/bin/results/cells/<key>.json, overwriting only that
+// file. The key is
+//
+//   ffcl__<algorithm>__k<k>__d<dim>__n<samples>__t<threads>__leaf<leaf>
+//
+// for example `ffcl__hdbscan__k2__d2__n10000__t1__leaf33`. The table scripts read the cell files and
+// render benchmark/README.md and, together with the reference cells, benchmark_references/README.md.
+#include "ffcl/benchmark/Cell.hpp"
 #include "ffcl/benchmark/Dataset.hpp"
+#include "ffcl/benchmark/Harness.hpp"
 
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <string>
 
+#if defined(_OPENMP) && THREADS_ENABLED == true
+#include <omp.h>
+#endif
+
 namespace ffcl::benchmark {
 
-void benchmark_kdtree(std::ostream& results, std::size_t n_queries, std::size_t k_nearest_neighbors);
-void benchmark_radius(std::ostream& results, std::size_t n_queries, float radius);
-void benchmark_dbscan(std::ostream& results, float radius, std::size_t min_samples);
-void benchmark_hdbscan(std::ostream& results, std::size_t k_nearest_neighbors, std::size_t min_cluster_size);
-void benchmark_hdbscan_stages(std::ostream& results, std::size_t k_nearest_neighbors, std::size_t min_cluster_size);
-void benchmark_kmeans(std::ostream& results, std::size_t n_centroids);
-void benchmark_kmedoids(std::ostream& results, std::size_t n_medoids);
-void benchmark_minimum_spanning_tree(std::ostream& results, std::size_t k_nearest_neighbors);
+void run_build_cell(const Cell& cell, std::ostream& results);
+void run_knn_cell(const Cell& cell, std::ostream& results);
+void run_radius_cell(const Cell& cell, std::ostream& results);
+void run_dbscan_cell(const Cell& cell, std::ostream& results);
+void run_mst_cell(const Cell& cell, std::ostream& results);
+void run_mst_single_cell(const Cell& cell, std::ostream& results);
+void run_dendrogram_cell(const Cell& cell, std::ostream& results);
+void run_condensed_cell(const Cell& cell, std::ostream& results);
+void run_hdbscan_cell(const Cell& cell, std::ostream& results);
+void run_kmeans_cell(const Cell& cell, std::ostream& results);
+void run_kmedoids_cell(const Cell& cell, std::ostream& results);
+
+void run_cell(const Cell& cell, std::ostream& results) {
+    if (cell.algorithm == "build") {
+        run_build_cell(cell, results);
+    } else if (cell.algorithm == "knn") {
+        run_knn_cell(cell, results);
+    } else if (cell.algorithm == "radius") {
+        run_radius_cell(cell, results);
+    } else if (cell.algorithm == "dbscan") {
+        run_dbscan_cell(cell, results);
+    } else if (cell.algorithm == "mst") {
+        run_mst_cell(cell, results);
+    } else if (cell.algorithm == "mst_single") {
+        run_mst_single_cell(cell, results);
+    } else if (cell.algorithm == "dendrogram") {
+        run_dendrogram_cell(cell, results);
+    } else if (cell.algorithm == "condensed") {
+        run_condensed_cell(cell, results);
+    } else if (cell.algorithm == "hdbscan") {
+        run_hdbscan_cell(cell, results);
+    } else if (cell.algorithm == "kmeans") {
+        run_kmeans_cell(cell, results);
+    } else if (cell.algorithm == "kmedoids") {
+        run_kmedoids_cell(cell, results);
+    } else {
+        throw std::runtime_error("unknown algorithm '" + cell.algorithm + "'");
+    }
+}
 
 }  // namespace ffcl::benchmark
 
-namespace {
-
-// Parameters shared with benchmark_references/scripts/benchmark_reference.py. Keep the two in sync:
-// the tables are only meaningful when both sides use the same settings.
-constexpr std::size_t kNQueries         = 1000;
-constexpr std::size_t kNearestNeighbors = 2;
-constexpr std::size_t kMinClusterSize   = 20;
-constexpr std::size_t kNCentroids       = 8;
-constexpr std::size_t kNMedoids         = 8;
-constexpr float       kDbscanRadius     = 0.5f;
-constexpr std::size_t kDbscanMinSamples = 5;
-
-// FFCL_K_NEIGHBORS overrides the mutual-reachability k of the MST and HDBSCAN rows, so that one build can
-// be measured at several k without a rebuild.
-auto k_neighbors() -> std::size_t {
-    if (const auto* value = std::getenv("FFCL_K_NEIGHBORS")) {
-        return std::stoul(value);
-    }
-    return kNearestNeighbors;
-}
-
-// FFCL's core test is strictly `size() > min_samples` and its radius buffer includes the query
-// sample, so min_samples = 5 means 6 points including itself. FFCL_DBSCAN_MIN_SAMPLES overrides the
-// default, which is what the reference suite uses to match its own min_pts convention.
-auto dbscan_min_samples() -> std::size_t {
-    if (const auto* value = std::getenv("FFCL_DBSCAN_MIN_SAMPLES")) {
-        return std::stoul(value);
-    }
-    return kDbscanMinSamples;
-}
-
-}  // namespace
-
 int main(int argument_count, char** argument_values) {
-    const auto selected =
-        argument_count > 1 ? std::string(argument_values[1]) : std::string{"all"};
-
     ffcl::benchmark::set_repository_root_from_executable(argument_values[0]);
 
-    const auto results_root = ffcl::benchmark::results_root();
-
-    std::error_code error_code;
-    std::filesystem::create_directories(results_root, error_code);
-
-    auto results =
-        std::ofstream(results_root / "ffcl.json", std::ios::out | std::ios::trunc);
-
-    if (!results.is_open()) {
-        std::cerr << "cannot write " << (results_root / "ffcl.json") << "\n";
-        return 1;
+    if (argument_count != 3 || std::string{argument_values[1]} != "cell") {
+        std::cerr << "usage: " << argument_values[0] << " cell <library>__<algorithm>__k<k>__d<dim>__n<n>__t<threads>__leaf<leaf>\n"
+                  << "  e.g. " << argument_values[0] << " cell ffcl__hdbscan__k2__d2__n10000__t1__leaf33\n";
+        return 2;
     }
-    const auto wanted = [&](const char* name) {
-        return selected == "all" || selected == name;
-    };
 
     try {
-        if (wanted("kdtree")) {
-            std::cout << "kdtree...\n" << std::flush;
-            ffcl::benchmark::benchmark_kdtree(results, kNQueries, kNearestNeighbors);
+        const auto cell = ffcl::benchmark::parse_cell_key(argument_values[2]);
+
+        if (cell.library != "ffcl") {
+            throw std::runtime_error("this binary only computes ffcl cells, got library '" + cell.library + "'");
         }
-        if (wanted("radius")) {
-            std::cout << "radius...\n" << std::flush;
-            ffcl::benchmark::benchmark_radius(results, kNQueries, kDbscanRadius);
+        if (ffcl::benchmark::uses_tree(cell.algorithm) && cell.leaf == 0) {
+            throw std::runtime_error("algorithm '" + cell.algorithm + "' needs a non-zero leaf size");
         }
-        if (wanted("mst")) {
-            std::cout << "boruvka (single tree / dual tree)...\n" << std::flush;
-            ffcl::benchmark::benchmark_minimum_spanning_tree(results, k_neighbors());
+
+#if defined(_OPENMP) && THREADS_ENABLED == true
+        omp_set_num_threads(static_cast<int>(cell.threads));
+#endif
+
+        const auto path = ffcl::benchmark::cell_path(cell);
+
+        std::error_code error_code;
+        std::filesystem::create_directories(path.parent_path(), error_code);
+
+        auto results = std::ofstream(path, std::ios::out | std::ios::trunc);
+        if (!results.is_open()) {
+            std::cerr << "cannot write " << path << "\n";
+            return 1;
         }
-        if (wanted("hdbscan")) {
-            std::cout << "hdbscan...\n" << std::flush;
-            ffcl::benchmark::benchmark_hdbscan(results, k_neighbors(), kMinClusterSize);
-        }
-        if (wanted("dendrogram")) {
-            std::cout << "hdbscan stages (dendrogram / condensed)...\n" << std::flush;
-            ffcl::benchmark::benchmark_hdbscan_stages(results, k_neighbors(), kMinClusterSize);
-        }
-        if (wanted("dbscan")) {
-            std::cout << "dbscan...\n" << std::flush;
-            ffcl::benchmark::benchmark_dbscan(results, kDbscanRadius, dbscan_min_samples());
-        }
-        if (wanted("kmeans")) {
-            std::cout << "kmeans...\n" << std::flush;
-            ffcl::benchmark::benchmark_kmeans(results, kNCentroids);
-        }
-        if (wanted("kmedoids")) {
-            std::cout << "kmedoids...\n" << std::flush;
-            ffcl::benchmark::benchmark_kmedoids(results, kNMedoids);
-        }
+
+        std::cout << cell.key() << "...\n" << std::flush;
+        ffcl::benchmark::run_cell(cell, results);
+        std::cout << "wrote " << path << "\n";
     } catch (const std::exception& exception) {
         std::cerr << "error: " << exception.what() << "\n";
         return 1;
     }
-    std::cout << "results written to " << (results_root / "ffcl.json") << "\n";
 
     return 0;
 }

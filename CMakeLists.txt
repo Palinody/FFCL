@@ -17,8 +17,9 @@ project(ffcl)
 #    library:     cmake -B build .                        && cmake --build build
 #                 CXX=clang++ cmake -B build-clang .      && cmake --build build-clang
 #    unit tests:  cmake -B test/build -DMODE=gtest .      && cmake --build test/build && ctest --test-dir test/build
-#    benchmark:   cmake -B benchmark/build -DMODE=benchmark . && cmake --build benchmark/build
-#                 ./benchmark/build/ffcl_benchmark all
+#    benchmark:   cmake -B benchmark/build -DMODE=benchmark -DTHREADS_ENABLED=true . && cmake --build benchmark/build
+#                 ./benchmark/build/ffcl_benchmark cell <library>__<algorithm>__k<k>__d<dim>__n<n>__t<threads>__leaf<leaf>
+#                 ./benchmark/scripts/run_cells.sh benchmark/build   (the whole matrix)
 #
 #  The comparison against other libraries is a separate project in benchmark_references/.
 #
@@ -413,9 +414,4 @@ if(MODE STREQUAL "benchmark")
     # any build directory (benchmark/build included).
     target_compile_definitions(ffcl_benchmark PRIVATE FFCL_REPO_ROOT="${CMAKE_SOURCE_DIR}"
                                                       FFCL_BENCH_EXTENTS=${FFCL_BENCH_EXTENTS_VALUE})
-
-    # Single-dataset driver, used for ad-hoc timings.
-    add_executable(BoruvkasRunner benchmark/src/tools/BoruvkasRunner.cpp)
-    target_link_libraries(BoruvkasRunner PUBLIC ${PROJECT_NAME} OpenMP::OpenMP_CXX)
-    target_compile_definitions(BoruvkasRunner PRIVATE FFCL_REPO_ROOT="${CMAKE_SOURCE_DIR}")
 endif()

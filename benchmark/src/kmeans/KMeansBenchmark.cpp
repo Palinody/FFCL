@@ -1,6 +1,8 @@
+#include "ffcl/benchmark/Cell.hpp"
 #include "ffcl/benchmark/Dataset.hpp"
 #include "ffcl/benchmark/Harness.hpp"
 #include "ffcl/benchmark/Indexer.hpp"
+#include "ffcl/benchmark/Params.hpp"
 
 #include "ffcl/kmeans/KMeans.hpp"
 
@@ -9,31 +11,21 @@
 
 namespace ffcl::benchmark {
 
-void benchmark_kmeans(std::ostream& results, std::size_t n_centroids) {
-    for (const auto& name : all_dataset_names()) {
-        const auto dataset = load_dataset(name);
-
-        // the dataset viewed with the configured extents; a dataset that does not fit them writes no row
+// KMeans from the raw samples: no tree, so the leaf in the key is 0.
+void run_kmeans_cell(const Cell& cell, std::ostream& results) {
+    for_each_cell_dataset(cell, [&](const Dataset& dataset) {
         with_configured_view_type(dataset.n_samples, dataset.n_features, [&]<typename Samples>() {
+            auto measurement = measurement_for(cell, dataset, "full",
+                                              "n_centroids=" + std::to_string(k_n_centroids) + " init=kmeans++");
 
-        auto measurement  = Measurement{};
-        measurement.library   = "ffcl";
-        measurement.algorithm = "kmeans";
-        measurement.stage     = "full";
-        measurement.dataset   = name;
-        measurement.n         = dataset.n_samples;
-        measurement.leaf      = 0;  // KMeans does not use a KDTree
-        measurement.threads   = 1;
-        measurement.note      = "n_centroids=" + std::to_string(n_centroids) + " init=kmeans++";
+            measure_and_emit(results, measurement, [&] {
+                auto kmeans = KMeans<float>(k_n_centroids);
 
-        measure_and_emit(results, measurement, [&] {
-            auto kmeans = KMeans<float>(n_centroids);
-
-            const auto centroids = kmeans.fit(make_const_view<Samples>(dataset.data, dataset.n_features));
-            (void)centroids;
+                const auto centroids = kmeans.fit(make_const_view<Samples>(dataset.data, dataset.n_features));
+                (void)centroids;
+            });
         });
-        });
-    }
+    });
 }
 
 }  // namespace ffcl::benchmark
