@@ -42,9 +42,10 @@ nothing here is hand-edited. See [Reproducing](#reproducing) for the commands.
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | build | 0.70 | 0.72 | 1.33 | 0.76 | 0.52 | 0.68 | 1.21 | — | — | 1.88 | 1.46 | — | **pico** (1.31x over next) |
 | kNN | 0.34 | 0.35 | 0.36 | 0.39 | 0.30 | 0.34 | 3.49 | — | — | 1.22 | 0.83 | — | **pico** (1.13x over next) |
-| radius | — | — | — | — | 0.80 | 1.75 | — | — | — | — | — | — | **pico** (2.19x over next) |
+| radius | 1.08 | 1.08 | — | — | 0.80 | 1.75 | — | — | — | — | — | — | **pico** (1.36x over next) |
 | MST | 22.1 | 21.5 | — | — | — | 18.0 | 43.1 † | — | 20.9 | — | — | 126 | **arborx** (1.16x over next) |
-| dendrogram | — | — | — | — | — | 0.50 | — | — | 0.64 | — | — | — | **arborx** (1.29x over next) |
+| dendrogram | 0.70 | 0.69 | — | — | — | 0.50 | — | — | 0.64 | — | — | — | **arborx** (1.29x over next) |
+| condensed | 0.02 | 0.02 | — | — | — | — | — | — | — | — | — | — | **ffcl-par** |
 | HDBSCAN | 22.6 | 22.9 | — | — | — | 18.8 † | — | — | — | — | — | 123 | **ffcl-ser** (5.45x over next) |
 | DBSCAN | 3.76 | 3.91 | — | — | — | 8.99 | 24.5 | 7.17 | — | 38.3 | — | — | **ffcl-ser** (1.91x over next) |
 
@@ -54,9 +55,10 @@ nothing here is hand-edited. See [Reproducing](#reproducing) for the commands.
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | build | 0.75 | 0.75 | 1.48 | 0.88 | 0.61 | 0.77 | 1.36 | — | — | 2.44 | 1.50 | — | **pico** (1.23x over next) |
 | kNN | 0.47 | 0.46 | 0.56 | 0.52 | 0.47 | 0.56 | 4.90 | — | — | 1.77 | 0.92 | — | **ffcl-par** (1.01x over next) |
-| radius | — | — | — | — | 0.58 | 1.46 | — | — | — | — | — | — | **pico** (2.52x over next) |
+| radius | 0.73 | 0.70 | — | — | 0.58 | 1.46 | — | — | — | — | — | — | **pico** (1.21x over next) |
 | MST | 41.9 | 41.3 | — | — | — | 33.5 | 77.9 † | — | 38.8 | — | — | 226 | **arborx** (1.16x over next) |
-| dendrogram | — | — | — | — | — | 0.48 | — | — | 0.67 | — | — | — | **arborx** (1.39x over next) |
+| dendrogram | 0.72 | 0.68 | — | — | — | 0.48 | — | — | 0.67 | — | — | — | **arborx** (1.39x over next) |
+| condensed | 0.02 | 0.02 | — | — | — | — | — | — | — | — | — | — | **ffcl-par** |
 | HDBSCAN | 42.3 | 42.4 | — | — | — | 34.6 † | — | — | — | — | — | 196 | **ffcl-ser** (4.63x over next) |
 | DBSCAN | 10.5 | 10.7 | — | — | — | 12.5 | 15.8 | 12.3 | — | 39.4 | — | — | **ffcl-ser** (1.16x over next) |
 
@@ -66,9 +68,10 @@ nothing here is hand-edited. See [Reproducing](#reproducing) for the commands.
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | build | 0.80 | 0.81 | 1.60 | 1.00 | 0.61 | 0.85 | 1.34 | — | — | 3.16 | 1.63 | — | **pico** (1.30x over next) |
 | kNN | 0.78 | 0.77 | 0.82 | 0.75 | 0.66 | 0.95 | 7.97 | — | — | 2.82 | 1.32 | — | **pico** (1.14x over next) |
-| radius | — | — | — | — | 0.42 | 1.11 | — | — | — | — | — | — | **pico** (2.66x over next) |
+| radius | 0.60 | 0.61 | — | — | 0.42 | 1.11 | — | — | — | — | — | — | **pico** (1.44x over next) |
 | MST | 80.6 | 81.4 | — | — | — | 57.8 | 136 † | — | 69.9 | — | — | 349 | **arborx** (1.21x over next) |
-| dendrogram | — | — | — | — | — | 0.46 | — | — | 0.69 | — | — | — | **arborx** (1.50x over next) |
+| dendrogram | 0.70 | 0.67 | — | — | — | 0.46 | — | — | 0.69 | — | — | — | **arborx** (1.46x over next) |
+| condensed | 0.02 | 0.02 | — | — | — | — | — | — | — | — | — | — | **ffcl-par** |
 | HDBSCAN | 81.1 | 82.0 | — | — | — | 59.1 † | — | — | — | — | — | 313 | **ffcl-ser** (3.87x over next) |
 | DBSCAN | 12.5 | 12.6 | — | — | — | 11.0 | 12.3 | 11.6 | — | 40.8 | — | — | **arborx** (1.06x over next) |
 
@@ -80,9 +83,10 @@ nothing here is hand-edited. See [Reproducing](#reproducing) for the commands.
 |---|---|---|---|---|---|---|
 | build | 0.69 | 0.73 | 0.27 | — | — | **arborx** (2.55x over next) |
 | kNN | 0.33 | 0.07 | 0.12 | — | — | **ffcl-par** (1.64x over next) |
-| radius | — | — | 0.45 | — | — | **arborx** |
+| radius | 1.08 | 0.20 | 0.45 | — | — | **ffcl-par** (2.22x over next) |
 | MST | 21.9 | 6.51 | 4.03 | — | 7.08 | **arborx** (1.62x over next) |
-| dendrogram | — | — | 0.47 | — | 0.37 | **pargeo** (1.29x over next) |
+| dendrogram | 0.70 | 0.68 | 0.47 | — | 0.37 | **pargeo** (1.29x over next) |
+| condensed | 0.02 | 0.02 | — | — | — | **ffcl-ser** |
 | HDBSCAN | 22.5 | 7.28 | 5.08 † | — | — | **ffcl-par** |
 | DBSCAN | 2.06 | 1.79 | 2.41 | 2.43 | — | **ffcl-par** (1.34x over next) |
 
@@ -92,9 +96,10 @@ nothing here is hand-edited. See [Reproducing](#reproducing) for the commands.
 |---|---|---|---|---|---|---|
 | build | 0.75 | 0.78 | 0.32 | — | — | **arborx** (2.34x over next) |
 | kNN | 0.46 | 0.10 | 0.17 | — | — | **ffcl-par** (1.77x over next) |
-| radius | — | — | 0.38 | — | — | **arborx** |
+| radius | 0.69 | 0.13 | 0.38 | — | — | **ffcl-par** (2.95x over next) |
 | MST | 41.7 | 10.5 | 7.01 | — | 12.2 | **arborx** (1.49x over next) |
-| dendrogram | — | — | 0.48 | — | 0.39 | **pargeo** (1.21x over next) |
+| dendrogram | 0.69 | 0.69 | 0.48 | — | 0.39 | **pargeo** (1.21x over next) |
+| condensed | 0.02 | 0.02 | — | — | — | **ffcl-ser** |
 | HDBSCAN | 42.2 | 11.2 | 8.05 † | — | — | **ffcl-par** |
 | DBSCAN | 6.01 | 6.52 | 3.53 | 3.59 | — | **arborx** (1.02x over next) |
 
@@ -104,9 +109,10 @@ nothing here is hand-edited. See [Reproducing](#reproducing) for the commands.
 |---|---|---|---|---|---|---|
 | build | 0.78 | 0.83 | 0.33 | — | — | **arborx** (2.34x over next) |
 | kNN | 0.75 | 0.17 | 0.25 | — | — | **ffcl-par** (1.47x over next) |
-| radius | — | — | 0.29 | — | — | **arborx** |
+| radius | 0.58 | 0.11 | 0.29 | — | — | **ffcl-par** (2.59x over next) |
 | MST | 80.5 | 18.5 | 11.9 | — | 20.3 | **arborx** (1.55x over next) |
-| dendrogram | — | — | 0.44 | — | 0.40 | **pargeo** (1.09x over next) |
+| dendrogram | 0.69 | 0.69 | 0.44 | — | 0.40 | **pargeo** (1.09x over next) |
+| condensed | 0.02 | 0.02 | — | — | — | **ffcl-ser** |
 | HDBSCAN | 81.0 | 19.3 | 12.9 † | — | — | **ffcl-par** |
 | DBSCAN | 7.69 | 7.73 | 3.14 | 3.33 | — | **arborx** (1.06x over next) |
 
@@ -147,6 +153,8 @@ one row. `—` means the library has no implementation for that workload.
 
 | library | 2-D | 3-D | 4-D |
 |---|---|---|---|
+| ffcl-ser | 1.08 | 0.73 | 0.60 |
+| ffcl-par | 1.08 | 0.70 | 0.61 |
 | pico | 0.80 | 0.58 | 0.42 |
 | arborx | 1.75 | 1.46 | 1.11 |
 
@@ -165,8 +173,17 @@ one row. `—` means the library has no implementation for that workload.
 
 | library | 2-D | 3-D | 4-D |
 |---|---|---|---|
+| ffcl-ser | 0.70 | 0.72 | 0.70 |
+| ffcl-par | 0.69 | 0.68 | 0.67 |
 | arborx | 0.50 | 0.48 | 0.46 |
 | pargeo | 0.64 | 0.67 | 0.69 |
+
+### condensed
+
+| library | 2-D | 3-D | 4-D |
+|---|---|---|---|
+| ffcl-ser | 0.02 | 0.02 | 0.02 |
+| ffcl-par | 0.02 | 0.02 | 0.02 |
 
 ### HDBSCAN
 
@@ -210,6 +227,8 @@ one row. `—` means the library has no implementation for that workload.
 
 | library | 2-D | 3-D | 4-D |
 |---|---|---|---|
+| ffcl-ser | 1.08 | 0.69 | 0.58 |
+| ffcl-par | 0.20 | 0.13 | 0.11 |
 | arborx | 0.45 | 0.38 | 0.29 |
 
 ### MST
@@ -225,8 +244,17 @@ one row. `—` means the library has no implementation for that workload.
 
 | library | 2-D | 3-D | 4-D |
 |---|---|---|---|
+| ffcl-ser | 0.70 | 0.69 | 0.69 |
+| ffcl-par | 0.68 | 0.69 | 0.69 |
 | arborx | 0.47 | 0.48 | 0.44 |
 | pargeo | 0.37 | 0.39 | 0.40 |
+
+### condensed
+
+| library | 2-D | 3-D | 4-D |
+|---|---|---|---|
+| ffcl-ser | 0.02 | 0.02 | 0.02 |
+| ffcl-par | 0.02 | 0.02 | 0.02 |
 
 ### HDBSCAN
 
@@ -265,6 +293,13 @@ thread, and HDBSCAN follows it.
 pico_tree wins the build at every dimension and the kNN query at 2-D and 4-D on one
 thread; ArborX wins the MST and the dendrogram. FFCL's own wins are the threaded kNN row,
 full HDBSCAN against the Python `hdbscan` at every dimension, and DBSCAN at 2-D and 3-D.
+
+**Radius and dendrogram.** FFCL's radius row is the tree path DBSCAN uses, not a
+specialised radius index, so pico_tree and ArborX stay ahead at one thread (the parallel
+build takes the radius row at six); the mean hit count in each
+row's note matches theirs at the same radius. The dendrogram row is the single linkage tree
+built from the same precomputed mutual-reachability MST the references use, and the
+condensed row is FFCL's next stage, which neither reference reports.
 
 **kNN.** FFCL (serial) is
 1.13x, 1.00x, 1.19x
