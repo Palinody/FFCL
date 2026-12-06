@@ -1,5 +1,5 @@
 // pdbscan (Wang, Gu, Shun — "Theoretically-Efficient and Practical Parallel DBSCAN") adapter.
-// Separate executable: its bundled parlay scheduler clashes with pargeo hdbscan's copy.
+// Separate executable: its bundled parlay scheduler clashes with wangyiqiu hdbscan's copy.
 #include "refbench_common.hpp"
 
 #include "dbscan/capi.h"
@@ -20,8 +20,8 @@ void run_pdbscan(const Dataset& dataset, const char* workload, std::size_t threa
     const auto n   = dataset.n_samples;
     const auto dim = dataset.n_features;
     // The C API wants a mutable double buffer; it does not modify it, so a copy is enough.
-    auto data  = dataset.data;
-    auto core  = std::vector<char>(n);
+    auto data   = dataset.data;
+    auto core   = std::vector<char>(n);
     auto labels = std::vector<int>(n);
 
     measure("pdbscan", "dbscan", "full", dataset, 0, threads, [&] {
@@ -37,15 +37,20 @@ void run_pdbscan(const Dataset& dataset, const char* workload, std::size_t threa
 int main(int argc, char** argv) {
     const auto options = parse_options(argc, argv);
     if (options.datasets_dir.empty() || options.library.empty()) {
-        std::fprintf(stderr, "usage: refbench_pdbscan --datasets DIR --library pdbscan [--workload dbscan]\n");
+        std::fprintf(stderr, "usage: refbench_pdbscan --cell KEY | --datasets DIR --library pdbscan [--workload dbscan]\n");
         return 2;
     }
 
     parlay::internal::start_scheduler();
+    if (!open_cell_output(options)) {
+        parlay::internal::stop_scheduler();
+        return 1;
+    }
     announce(options);
     const auto status = for_each_dataset(options, [&](const Dataset& dataset) {
         run_pdbscan(dataset, options.workload.c_str(), options.threads);
     });
+    close_cell_output(options);
     parlay::internal::stop_scheduler();
     return status;
 }

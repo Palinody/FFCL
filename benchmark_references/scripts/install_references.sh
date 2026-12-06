@@ -37,7 +37,7 @@ MLPACK_REF=4.7.0
 KOKKOS_REF=5.3.0
 ARBORX_REF=1fc2cc9dbb09197a3b1e22b90fc5934495329d2a  # 2.1.99
 PDBSCAN_REF=5c7fdd568e4f0fc0327280bc4a78c994fefb571e  # v1.0.0
-PARGEO_HDBSCAN_REF=e120dcfbd20283542d5bcd359cf6a1c10296058b
+WANGYIQIU_HDBSCAN_REF=e120dcfbd20283542d5bcd359cf6a1c10296058b
 
 # FLANN and armadillo are linked; ensmallen is the header mlpack needs and lz4 is FLANN's.
 APT_PACKAGES="libflann-dev libarmadillo-dev libensmallen-dev liblz4-dev libblas-dev liblapack-dev"
@@ -237,7 +237,7 @@ verify() {
         "mlpack:refbench: mlpack"
         "arborx:refbench: ArborX"
         "pdbscan:refbench: pdbscan"
-        "pargeo hdbscan:refbench: pargeo hdbscan"
+        "wangyiqiu hdbscan:refbench: wangyiqiu hdbscan"
     )
     local missing=()
     local pair name message
@@ -309,12 +309,12 @@ main() {
     install_arborx
 
     # mlpack 4 is header-only: the adapter compiles it straight from the clone against the system
-    # armadillo and ensmallen. pdbscan and pargeo hdbscan ship their sources and are compiled by the
-    # reference project too; pargeo hdbscan needs its parlay submodule.
+    # armadillo and ensmallen. pdbscan and wangyiqiu hdbscan ship their sources and are compiled by the
+    # reference project too; wangyiqiu hdbscan needs its parlay submodule.
     step "libraries compiled by the reference project, cloned only"
     clone_at mlpack https://github.com/mlpack/mlpack "$MLPACK_REF" src/mlpack/core.hpp
     clone_at dbscan https://github.com/wangyiqiu/dbscan-python "$PDBSCAN_REF" include/dbscan/capi.h
-    clone_at hdbscan https://github.com/wangyiqiu/hdbscan "$PARGEO_HDBSCAN_REF" \
+    clone_at hdbscan https://github.com/wangyiqiu/hdbscan "$WANGYIQIU_HDBSCAN_REF" \
         include/hdbscan/hdbscan.h yes
 
     if $SKIP_PYTHON; then

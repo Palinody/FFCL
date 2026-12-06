@@ -6,7 +6,7 @@
 #   cmake --build benchmark_references/build -j
 #
 # One executable per library, for two reasons:
-#   * pdbscan and pargeo hdbscan each vendor a different parlay scheduler; linking both into one
+#   * pdbscan and wangyiqiu hdbscan each vendor a different parlay scheduler; linking both into one
 #     binary makes the scheduler singleton resolve to the wrong layout (observed: segfault).
 #   * linking mlpack/armadillo into a shared binary measurably slows the nanoflann hot loop
 #     (4-D kNN 0.68 -> 0.86 ms), so every library is measured in a clean binary.
@@ -77,7 +77,7 @@ if(REFBENCH_ARBORX AND EXISTS "${REFS}/install/include/ArborX/ArborX.hpp")
     find_package(Kokkos REQUIRED)
     set(ArborX_DIR "${REFS}/install/share/cmake/ArborX" CACHE PATH "" FORCE)
     find_package(ArborX REQUIRED)
-    add_executable(refbench_arborx src/refbench_arborx.cpp)
+    add_executable(refbench_arborx src/refbench_arborx.cpp src/glibc_c23_compat.cpp)
     # ArborX headers include each other by bare name, so every subdirectory must be on the path.
     target_include_directories(refbench_arborx PRIVATE "${REFS}/install/include/ArborX" "${REFS}/install/include")
     target_link_libraries(refbench_arborx PRIVATE ArborX::ArborX OpenMP::OpenMP_CXX)
@@ -93,21 +93,22 @@ if(EXISTS "${REFS}/dbscan/include/dbscan/capi.h")
     message("refbench: pdbscan")
 endif()
 
-# ---- pargeo hdbscan (headers + two sources, bundled parlay) ----------------------------------
+# ---- wangyiqiu hdbscan (headers + two sources, bundled parlay) ----------------------------------
 if(EXISTS "${REFS}/hdbscan/include/hdbscan/hdbscan.h")
-    add_executable(refbench_pargeo
-        src/refbench_pargeo.cpp
+    add_executable(refbench_wangyiqiu
+        src/refbench_wangyiqiu.cpp
         "${REFS}/hdbscan/src/hdbscan.cpp"
         "${REFS}/hdbscan/src/dendrogram.cpp")
-    target_include_directories(refbench_pargeo PRIVATE "${REFS}/hdbscan/include")
-    target_compile_options(refbench_pargeo PRIVATE -DHOMEGROWN -pthread)
-    target_link_libraries(refbench_pargeo PRIVATE pthread)
-    message("refbench: pargeo hdbscan")
+    target_include_directories(refbench_wangyiqiu PRIVATE "${REFS}/hdbscan/include")
+    target_compile_options(refbench_wangyiqiu PRIVATE -DHOMEGROWN -pthread)
+    target_link_libraries(refbench_wangyiqiu PRIVATE pthread)
+    message("refbench: wangyiqiu hdbscan")
 endif()
 
 # ---- Lallapallooza clustering (header only, C++20, citor thread pool) -------------------------
-# C++20 is raised on this target only; the rest of the project stays at C++17. citor is header-only
-# and pinned next to the clone, which keeps the configure offline.
+# The library is C++20 and wants its AVX2 kernels enabled explicitly; the rest of the project stays at
+# C++17, so the standard is raised on this target only. citor is header-only and pinned next to the
+# clone, which keeps the configure offline.
 if(REFBENCH_CLUSTERING
    AND EXISTS "${REFS}/clustering/include/clustering/dbscan.h"
    AND EXISTS "${REFS}/citor/include/citor/thread_pool.h")
