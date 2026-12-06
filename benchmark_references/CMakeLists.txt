@@ -29,6 +29,8 @@ option(REFBENCH_FLANN "build the FLANN adapter" ON)
 option(REFBENCH_PICO_TREE "build the pico_tree adapter" ON)
 option(REFBENCH_MLPACK "build the mlpack adapter" ON)
 option(REFBENCH_ARBORX "build the ArborX adapter" ON)
+option(REFBENCH_CLUSTERING "build the Lallapallooza clustering adapter" ON)
+option(REFBENCH_ELEOBERT "build the Eleobert dbscan adapter" ON)
 
 # The clones sit next to this file, so the whole reference project is self-contained under
 # benchmark_references/.
@@ -101,4 +103,30 @@ if(EXISTS "${REFS}/hdbscan/include/hdbscan/hdbscan.h")
     target_compile_options(refbench_pargeo PRIVATE -DHOMEGROWN -pthread)
     target_link_libraries(refbench_pargeo PRIVATE pthread)
     message("refbench: pargeo hdbscan")
+endif()
+
+# ---- Lallapallooza clustering (header only, C++20, citor thread pool) -------------------------
+# C++20 is raised on this target only; the rest of the project stays at C++17. citor is header-only
+# and pinned next to the clone, which keeps the configure offline.
+if(REFBENCH_CLUSTERING
+   AND EXISTS "${REFS}/clustering/include/clustering/dbscan.h"
+   AND EXISTS "${REFS}/citor/include/citor/thread_pool.h")
+    add_executable(refbench_clustering src/refbench_clustering.cpp)
+    target_include_directories(refbench_clustering PRIVATE
+        "${REFS}/clustering/include"
+        "${REFS}/citor/include")
+    target_compile_features(refbench_clustering PRIVATE cxx_std_20)
+    target_compile_options(refbench_clustering PRIVATE -mavx2 -mfma -DCLUSTERING_USE_AVX2 -pthread)
+    target_link_libraries(refbench_clustering PRIVATE OpenMP::OpenMP_CXX pthread)
+    message("refbench: clustering")
+endif()
+
+# ---- Eleobert dbscan (source + bundled nanoflann, 2-D and 3-D only) --------------------------
+if(REFBENCH_ELEOBERT AND EXISTS "${REFS}/eleobert/dbscan.hpp")
+    add_executable(refbench_eleobert src/refbench_eleobert.cpp "${REFS}/eleobert/dbscan.cpp")
+    target_include_directories(refbench_eleobert PRIVATE
+        "${REFS}/eleobert"
+        "${REFS}/eleobert/vendor")
+    target_compile_features(refbench_eleobert PRIVATE cxx_std_20)
+    message("refbench: eleobert dbscan")
 endif()
