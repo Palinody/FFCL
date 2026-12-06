@@ -6,7 +6,7 @@ FFCL against the reference libraries under `benchmark_references/`, at 10 000 sa
 
 - **CPU** Intel(R) Core(TM) i5-9600KF CPU @ 3.70GHz, 6 physical cores, 6 hardware threads (no SMT), governor `performance`.
 - **Compiler** g++-16 (Ubuntu 16-20260315-1ubuntu1~22~ppa1) 16.0.1 20260315 (experimental) [trunk r16-8100-g3aca3bae8ee] for FFCL; the reference adapters build at `-O3 -march=native`.
-- **Ratio convention**: every library cell is **FFCL time ÷ library time**. `> 1` means the library is faster, `< 1` means slower, and the FFCL column is `1.00`. The FFCL cell also shows its absolute ms and the winner cell the winner's absolute ms, so `library_ms = ffcl_ms / ratio` recovers any number.
+- **Ratio convention**: every library cell is **library time ÷ FFCL time**. `< 1` means the library is faster, `> 1` means slower, and the FFCL column is `1.00`. The winner is the smallest ratio in the row, so `winner_ms = winner_ratio × ffcl_ms` recovers the winner's absolute time from the two cells shown.
 - **Timing**: 3 tries per dataset; a cell is the geometric mean over the 7 datasets of the per-dataset mean, in ms. A multi-thread cell is the best of 3 whole runs, ranked by median.
 - **Datasets**: the 7 generated sets, 10 000 samples each, at 1, 2, 3, 4 and 10 features. `kmedoids` and the single-tree MST are capped at 5 000 samples.
 - **Leaf size**: each library's own default. FFCL's is `max(16, sqrt(n)/3)` — 33 at 10 000 samples — and the reference adapters use 40. mlpack's DBSCAN cannot be set and stays at its own 20.
@@ -26,38 +26,38 @@ FFCL against the reference libraries under `benchmark_references/`, at 10 000 sa
 
 | workload | ffcl | pico | arborx | pdbscan | pargeo | mlpack | sklearn | winner |
 |---|---|---|---|---|---|---|---|---|
-| build | 1.00 (0.582911 ms) | 1.35 | 1.07 | — | — | — | — | **pico** (1.35×, 0.431285 ms) |
-| knn | 1.00 (0.290554 ms) | 1.23 | 1.17 | — | — | — | — | **pico** (1.23×, 0.236524 ms) |
-| radius | 1.00 (3.90 ms) | 1.25 | 0.50 | — | — | — | — | **pico** (1.25×, 3.12 ms) |
-| dbscan | 1.00 (0.316718 ms) | — | 0.23 | — | — | — | — | **ffcl** (1.00×, 0.316718 ms) |
-| mst k=2 | 1.00 (9.12 ms) | — | 0.90 | — | — | — | — | **ffcl** (1.00×, 9.12 ms) |
-| mst k=5 | 1.00 (9.97 ms) | — | 0.98 | — | — | — | — | **ffcl** (1.00×, 9.97 ms) |
-| mst k=10 | 1.00 (9.30 ms) | — | 0.77 | — | — | — | — | **ffcl** (1.00×, 9.30 ms) |
-| dendrogram k=2 | 1.00 (9.85 ms) | — | 0.92 | — | — | — | — | **ffcl** (1.00×, 9.85 ms) |
-| dendrogram k=5 | 1.00 (10.6 ms) | — | 0.99 | — | — | — | — | **ffcl** (1.00×, 10.6 ms) |
-| dendrogram k=10 | 1.00 (9.99 ms) | — | 0.77 | — | — | — | — | **ffcl** (1.00×, 9.99 ms) |
+| build | 1.00 (0.582911 ms) | 0.74 | 0.93 | — | — | — | — | **pico** (0.74×, 0.431285 ms) |
+| knn | 1.00 (0.290554 ms) | 0.81 | 0.86 | — | — | — | — | **pico** (0.81×, 0.236524 ms) |
+| radius | 1.00 (3.90 ms) | 0.80 | 1.98 | — | — | — | — | **pico** (0.80×, 3.12 ms) |
+| dbscan | 1.00 (0.316718 ms) | — | 4.43 | — | — | — | — | **ffcl** (1.00×, 0.316718 ms) |
+| mst k=2 | 1.00 (9.12 ms) | — | 1.11 | — | — | — | — | **ffcl** (1.00×, 9.12 ms) |
+| mst k=5 | 1.00 (9.97 ms) | — | 1.02 | — | — | — | — | **ffcl** (1.00×, 9.97 ms) |
+| mst k=10 | 1.00 (9.30 ms) | — | 1.30 | — | — | — | — | **ffcl** (1.00×, 9.30 ms) |
+| dendrogram k=2 | 1.00 (9.85 ms) | — | 1.08 | — | — | — | — | **ffcl** (1.00×, 9.85 ms) |
+| dendrogram k=5 | 1.00 (10.6 ms) | — | 1.01 | — | — | — | — | **ffcl** (1.00×, 10.6 ms) |
+| dendrogram k=10 | 1.00 (9.99 ms) | — | 1.30 | — | — | — | — | **ffcl** (1.00×, 9.99 ms) |
 | condensed k=2 ‡ | 1.00 (9.85 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 9.85 ms) |
 | condensed k=5 ‡ | 1.00 (10.7 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 10.7 ms) |
 | condensed k=10 ‡ | 1.00 (9.94 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 9.94 ms) |
 | hdbscan k=2 ‡ | 1.00 (10.1 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 10.1 ms) |
 | hdbscan k=5 ‡ | 1.00 (10.9 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 10.9 ms) |
 | hdbscan k=10 ‡ | 1.00 (10.1 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 10.1 ms) |
-| kmeans | 1.00 (2.69 ms) | — | — | — | — | 0.08 | 0.41 | **ffcl** (1.00×, 2.69 ms) |
+| kmeans | 1.00 (2.69 ms) | — | — | — | — | 12.25 | 2.42 | **ffcl** (1.00×, 2.69 ms) |
 
 ### 10000 samples, 6 threads
 
 | workload | ffcl | pico | arborx | pdbscan | pargeo | mlpack | sklearn | winner |
 |---|---|---|---|---|---|---|---|---|
-| build | 1.00 (0.586374 ms) | — | 2.60 | — | — | — | — | **arborx** (2.60×, 0.225795 ms) |
-| knn | 1.00 (0.062811 ms) | — | 0.62 | — | — | — | — | **ffcl** (1.00×, 0.062811 ms) |
-| radius | 1.00 (0.724019 ms) | — | 0.39 | — | — | — | — | **ffcl** (1.00×, 0.724019 ms) |
-| dbscan | 1.00 (0.413177 ms) | — | 0.42 | — | — | — | — | **ffcl** (1.00×, 0.413177 ms) |
-| mst k=2 | 1.00 (3.78 ms) | — | 1.31 | — | — | — | — | **arborx** (1.31×, 2.88 ms) |
-| mst k=5 | 1.00 (3.96 ms) | — | 1.58 | — | — | — | — | **arborx** (1.58×, 2.51 ms) |
-| mst k=10 | 1.00 (3.72 ms) | — | 1.10 | — | — | — | — | **arborx** (1.10×, 3.39 ms) |
-| dendrogram k=2 | 1.00 (4.75 ms) | — | 1.35 | — | — | — | — | **arborx** (1.35×, 3.51 ms) |
-| dendrogram k=5 | 1.00 (4.64 ms) | — | 1.27 | — | — | — | — | **arborx** (1.27×, 3.65 ms) |
-| dendrogram k=10 | 1.00 (4.29 ms) | — | 1.15 | — | — | — | — | **arborx** (1.15×, 3.72 ms) |
+| build | 1.00 (0.586374 ms) | — | 0.39 | — | — | — | — | **arborx** (0.39×, 0.225795 ms) |
+| knn | 1.00 (0.062811 ms) | — | 1.61 | — | — | — | — | **ffcl** (1.00×, 0.062811 ms) |
+| radius | 1.00 (0.724019 ms) | — | 2.54 | — | — | — | — | **ffcl** (1.00×, 0.724019 ms) |
+| dbscan | 1.00 (0.413177 ms) | — | 2.39 | — | — | — | — | **ffcl** (1.00×, 0.413177 ms) |
+| mst k=2 | 1.00 (3.78 ms) | — | 0.76 | — | — | — | — | **arborx** (0.76×, 2.88 ms) |
+| mst k=5 | 1.00 (3.96 ms) | — | 0.63 | — | — | — | — | **arborx** (0.63×, 2.51 ms) |
+| mst k=10 | 1.00 (3.72 ms) | — | 0.91 | — | — | — | — | **arborx** (0.91×, 3.39 ms) |
+| dendrogram k=2 | 1.00 (4.75 ms) | — | 0.74 | — | — | — | — | **arborx** (0.74×, 3.51 ms) |
+| dendrogram k=5 | 1.00 (4.64 ms) | — | 0.79 | — | — | — | — | **arborx** (0.79×, 3.65 ms) |
+| dendrogram k=10 | 1.00 (4.29 ms) | — | 0.87 | — | — | — | — | **arborx** (0.87×, 3.72 ms) |
 | condensed k=2 ‡ | 1.00 (4.54 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 4.54 ms) |
 | condensed k=5 ‡ | 1.00 (4.77 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 4.77 ms) |
 | condensed k=10 ‡ | 1.00 (4.46 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 4.46 ms) |
@@ -72,38 +72,38 @@ FFCL against the reference libraries under `benchmark_references/`, at 10 000 sa
 
 | workload | ffcl | pico | arborx | pdbscan | pargeo | mlpack | sklearn | winner |
 |---|---|---|---|---|---|---|---|---|
-| build | 1.00 (0.700335 ms) | 1.34 | 0.92 | — | — | — | — | **pico** (1.34×, 0.521147 ms) |
-| knn | 1.00 (0.345487 ms) | 1.03 | 1.01 | — | — | — | — | **pico** (1.03×, 0.334724 ms) |
-| radius | 1.00 (1.14 ms) | 1.37 | 0.62 | — | — | — | — | **pico** (1.37×, 0.836178 ms) |
-| dbscan | 1.00 (1.72 ms) | — | 0.19 | 0.23 | — | — | — | **ffcl** (1.00×, 1.72 ms) |
-| mst k=2 | 1.00 (15.9 ms) | — | 0.85 | — | 0.73 | — | — | **ffcl** (1.00×, 15.9 ms) |
-| mst k=5 | 1.00 (16.5 ms) | — | 0.84 | — | 0.54 | — | — | **ffcl** (1.00×, 16.5 ms) |
-| mst k=10 | 1.00 (15.1 ms) | — | 0.60 | — | 0.35 | — | — | **ffcl** (1.00×, 15.1 ms) |
-| dendrogram k=2 | 1.00 (16.5 ms) | — | 0.87 | — | 0.74 | — | — | **ffcl** (1.00×, 16.5 ms) |
-| dendrogram k=5 | 1.00 (17.2 ms) | — | 0.86 | — | 0.55 | — | — | **ffcl** (1.00×, 17.2 ms) |
-| dendrogram k=10 | 1.00 (15.7 ms) | — | 0.62 | — | 0.36 | — | — | **ffcl** (1.00×, 15.7 ms) |
+| build | 1.00 (0.700335 ms) | 0.74 | 1.08 | — | — | — | — | **pico** (0.74×, 0.521147 ms) |
+| knn | 1.00 (0.345487 ms) | 0.97 | 0.99 | — | — | — | — | **pico** (0.97×, 0.334724 ms) |
+| radius | 1.00 (1.14 ms) | 0.73 | 1.61 | — | — | — | — | **pico** (0.73×, 0.836178 ms) |
+| dbscan | 1.00 (1.72 ms) | — | 5.28 | 4.34 | — | — | — | **ffcl** (1.00×, 1.72 ms) |
+| mst k=2 | 1.00 (15.9 ms) | — | 1.17 | — | 1.37 | — | — | **ffcl** (1.00×, 15.9 ms) |
+| mst k=5 | 1.00 (16.5 ms) | — | 1.19 | — | 1.86 | — | — | **ffcl** (1.00×, 16.5 ms) |
+| mst k=10 | 1.00 (15.1 ms) | — | 1.65 | — | 2.87 | — | — | **ffcl** (1.00×, 15.1 ms) |
+| dendrogram k=2 | 1.00 (16.5 ms) | — | 1.16 | — | 1.36 | — | — | **ffcl** (1.00×, 16.5 ms) |
+| dendrogram k=5 | 1.00 (17.2 ms) | — | 1.16 | — | 1.81 | — | — | **ffcl** (1.00×, 17.2 ms) |
+| dendrogram k=10 | 1.00 (15.7 ms) | — | 1.61 | — | 2.80 | — | — | **ffcl** (1.00×, 15.7 ms) |
 | condensed k=2 ‡ | 1.00 (16.6 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 16.6 ms) |
 | condensed k=5 ‡ | 1.00 (17.1 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 17.1 ms) |
 | condensed k=10 ‡ | 1.00 (15.7 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 15.7 ms) |
 | hdbscan k=2 ‡ | 1.00 (16.7 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 16.7 ms) |
 | hdbscan k=5 ‡ | 1.00 (17.3 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 17.3 ms) |
 | hdbscan k=10 ‡ | 1.00 (15.8 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 15.8 ms) |
-| kmeans | 1.00 (2.56 ms) | — | — | — | — | 0.09 | 0.31 | **ffcl** (1.00×, 2.56 ms) |
+| kmeans | 1.00 (2.56 ms) | — | — | — | — | 11.36 | 3.19 | **ffcl** (1.00×, 2.56 ms) |
 
 ### 10000 samples, 6 threads
 
 | workload | ffcl | pico | arborx | pdbscan | pargeo | mlpack | sklearn | winner |
 |---|---|---|---|---|---|---|---|---|
-| build | 1.00 (0.660890 ms) | — | 1.62 | — | — | — | — | **arborx** (1.62×, 0.408250 ms) |
-| knn | 1.00 (0.073404 ms) | — | 0.55 | — | — | — | — | **ffcl** (1.00×, 0.073404 ms) |
-| radius | 1.00 (0.228696 ms) | — | 0.36 | — | — | — | — | **ffcl** (1.00×, 0.228696 ms) |
-| dbscan | 1.00 (0.919389 ms) | — | 0.35 | 0.35 | — | — | — | **ffcl** (1.00×, 0.919389 ms) |
-| mst k=2 | 1.00 (5.40 ms) | — | 1.07 | — | 0.73 | — | — | **arborx** (1.07×, 5.04 ms) |
-| mst k=5 | 1.00 (5.35 ms) | — | 1.15 | — | 0.52 | — | — | **arborx** (1.15×, 4.66 ms) |
-| mst k=10 | 1.00 (5.39 ms) | — | 0.87 | — | 0.40 | — | — | **ffcl** (1.00×, 5.39 ms) |
-| dendrogram k=2 | 1.00 (6.07 ms) | — | 1.08 | — | 0.78 | — | — | **arborx** (1.08×, 5.60 ms) |
-| dendrogram k=5 | 1.00 (6.13 ms) | — | 1.13 | — | 0.56 | — | — | **arborx** (1.13×, 5.43 ms) |
-| dendrogram k=10 | 1.00 (6.26 ms) | — | 1.00 | — | 0.46 | — | — | **arborx** (1.00×, 6.23 ms) |
+| build | 1.00 (0.660890 ms) | — | 0.62 | — | — | — | — | **arborx** (0.62×, 0.408250 ms) |
+| knn | 1.00 (0.073404 ms) | — | 1.81 | — | — | — | — | **ffcl** (1.00×, 0.073404 ms) |
+| radius | 1.00 (0.228696 ms) | — | 2.75 | — | — | — | — | **ffcl** (1.00×, 0.228696 ms) |
+| dbscan | 1.00 (0.919389 ms) | — | 2.89 | 2.83 | — | — | — | **ffcl** (1.00×, 0.919389 ms) |
+| mst k=2 | 1.00 (5.40 ms) | — | 0.93 | — | 1.37 | — | — | **arborx** (0.93×, 5.04 ms) |
+| mst k=5 | 1.00 (5.35 ms) | — | 0.87 | — | 1.94 | — | — | **arborx** (0.87×, 4.66 ms) |
+| mst k=10 | 1.00 (5.39 ms) | — | 1.15 | — | 2.49 | — | — | **ffcl** (1.00×, 5.39 ms) |
+| dendrogram k=2 | 1.00 (6.07 ms) | — | 0.92 | — | 1.28 | — | — | **arborx** (0.92×, 5.60 ms) |
+| dendrogram k=5 | 1.00 (6.13 ms) | — | 0.89 | — | 1.77 | — | — | **arborx** (0.89×, 5.43 ms) |
+| dendrogram k=10 | 1.00 (6.26 ms) | — | 1.00 | — | 2.19 | — | — | **arborx** (1.00×, 6.23 ms) |
 | condensed k=2 ‡ | 1.00 (5.97 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 5.97 ms) |
 | condensed k=5 ‡ | 1.00 (6.09 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 6.09 ms) |
 | condensed k=10 ‡ | 1.00 (6.35 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 6.35 ms) |
@@ -118,38 +118,38 @@ FFCL against the reference libraries under `benchmark_references/`, at 10 000 sa
 
 | workload | ffcl | pico | arborx | pdbscan | pargeo | mlpack | sklearn | winner |
 |---|---|---|---|---|---|---|---|---|
-| build | 1.00 (0.706395 ms) | 1.14 | 0.88 | — | — | — | — | **pico** (1.14×, 0.619013 ms) |
-| knn | 1.00 (0.488768 ms) | 1.02 | 0.85 | — | — | — | — | **pico** (1.02×, 0.480274 ms) |
-| radius | 1.00 (0.809732 ms) | 1.38 | 0.54 | — | — | — | — | **pico** (1.38×, 0.585029 ms) |
-| dbscan | 1.00 (5.08 ms) | — | 0.39 | 0.40 | — | — | — | **ffcl** (1.00×, 5.08 ms) |
-| mst k=2 | 1.00 (29.4 ms) | — | 0.84 | — | 0.73 | — | — | **ffcl** (1.00×, 29.4 ms) |
-| mst k=5 | 1.00 (28.9 ms) | — | 0.77 | — | 0.47 | — | — | **ffcl** (1.00×, 28.9 ms) |
-| mst k=10 | 1.00 (25.8 ms) | — | 0.53 | — | 0.29 | — | — | **ffcl** (1.00×, 25.8 ms) |
-| dendrogram k=2 | 1.00 (29.9 ms) | — | 0.85 | — | 0.73 | — | — | **ffcl** (1.00×, 29.9 ms) |
-| dendrogram k=5 | 1.00 (29.3 ms) | — | 0.77 | — | 0.46 | — | — | **ffcl** (1.00×, 29.3 ms) |
-| dendrogram k=10 | 1.00 (26.5 ms) | — | 0.54 | — | 0.30 | — | — | **ffcl** (1.00×, 26.5 ms) |
+| build | 1.00 (0.706395 ms) | 0.88 | 1.13 | — | — | — | — | **pico** (0.88×, 0.619013 ms) |
+| knn | 1.00 (0.488768 ms) | 0.98 | 1.18 | — | — | — | — | **pico** (0.98×, 0.480274 ms) |
+| radius | 1.00 (0.809732 ms) | 0.72 | 1.85 | — | — | — | — | **pico** (0.72×, 0.585029 ms) |
+| dbscan | 1.00 (5.08 ms) | — | 2.57 | 2.51 | — | — | — | **ffcl** (1.00×, 5.08 ms) |
+| mst k=2 | 1.00 (29.4 ms) | — | 1.20 | — | 1.37 | — | — | **ffcl** (1.00×, 29.4 ms) |
+| mst k=5 | 1.00 (28.9 ms) | — | 1.30 | — | 2.15 | — | — | **ffcl** (1.00×, 28.9 ms) |
+| mst k=10 | 1.00 (25.8 ms) | — | 1.88 | — | 3.44 | — | — | **ffcl** (1.00×, 25.8 ms) |
+| dendrogram k=2 | 1.00 (29.9 ms) | — | 1.18 | — | 1.37 | — | — | **ffcl** (1.00×, 29.9 ms) |
+| dendrogram k=5 | 1.00 (29.3 ms) | — | 1.30 | — | 2.15 | — | — | **ffcl** (1.00×, 29.3 ms) |
+| dendrogram k=10 | 1.00 (26.5 ms) | — | 1.85 | — | 3.35 | — | — | **ffcl** (1.00×, 26.5 ms) |
 | condensed k=2 ‡ | 1.00 (30.2 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 30.2 ms) |
 | condensed k=5 ‡ | 1.00 (29.4 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 29.4 ms) |
 | condensed k=10 ‡ | 1.00 (26.3 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 26.3 ms) |
 | hdbscan k=2 ‡ | 1.00 (30.2 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 30.2 ms) |
 | hdbscan k=5 ‡ | 1.00 (29.6 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 29.6 ms) |
 | hdbscan k=10 ‡ | 1.00 (26.5 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 26.5 ms) |
-| kmeans | 1.00 (4.73 ms) | — | — | — | — | 0.13 | 0.52 | **ffcl** (1.00×, 4.73 ms) |
+| kmeans | 1.00 (4.73 ms) | — | — | — | — | 7.95 | 1.91 | **ffcl** (1.00×, 4.73 ms) |
 
 ### 10000 samples, 6 threads
 
 | workload | ffcl | pico | arborx | pdbscan | pargeo | mlpack | sklearn | winner |
 |---|---|---|---|---|---|---|---|---|
-| build | 1.00 (0.695504 ms) | — | 2.06 | — | — | — | — | **arborx** (2.06×, 0.337164 ms) |
-| knn | 1.00 (0.100789 ms) | — | 0.59 | — | — | — | — | **ffcl** (1.00×, 0.100789 ms) |
-| radius | 1.00 (0.142516 ms) | — | 0.34 | — | — | — | — | **ffcl** (1.00×, 0.142516 ms) |
-| dbscan | 1.00 (2.94 ms) | — | 0.73 | 0.79 | — | — | — | **ffcl** (1.00×, 2.94 ms) |
-| mst k=2 | 1.00 (8.25 ms) | — | 1.02 | — | 0.66 | — | — | **arborx** (1.02×, 8.09 ms) |
-| mst k=5 | 1.00 (7.78 ms) | — | 0.93 | — | 0.41 | — | — | **ffcl** (1.00×, 7.78 ms) |
-| mst k=10 | 1.00 (7.36 ms) | — | 0.72 | — | 0.29 | — | — | **ffcl** (1.00×, 7.36 ms) |
-| dendrogram k=2 | 1.00 (8.60 ms) | — | 1.04 | — | 0.67 | — | — | **arborx** (1.04×, 8.23 ms) |
-| dendrogram k=5 | 1.00 (8.44 ms) | — | 0.95 | — | 0.43 | — | — | **ffcl** (1.00×, 8.44 ms) |
-| dendrogram k=10 | 1.00 (8.19 ms) | — | 0.76 | — | 0.32 | — | — | **ffcl** (1.00×, 8.19 ms) |
+| build | 1.00 (0.695504 ms) | — | 0.48 | — | — | — | — | **arborx** (0.48×, 0.337164 ms) |
+| knn | 1.00 (0.100789 ms) | — | 1.71 | — | — | — | — | **ffcl** (1.00×, 0.100789 ms) |
+| radius | 1.00 (0.142516 ms) | — | 2.98 | — | — | — | — | **ffcl** (1.00×, 0.142516 ms) |
+| dbscan | 1.00 (2.94 ms) | — | 1.37 | 1.27 | — | — | — | **ffcl** (1.00×, 2.94 ms) |
+| mst k=2 | 1.00 (8.25 ms) | — | 0.98 | — | 1.51 | — | — | **arborx** (0.98×, 8.09 ms) |
+| mst k=5 | 1.00 (7.78 ms) | — | 1.07 | — | 2.45 | — | — | **ffcl** (1.00×, 7.78 ms) |
+| mst k=10 | 1.00 (7.36 ms) | — | 1.39 | — | 3.46 | — | — | **ffcl** (1.00×, 7.36 ms) |
+| dendrogram k=2 | 1.00 (8.60 ms) | — | 0.96 | — | 1.50 | — | — | **arborx** (0.96×, 8.23 ms) |
+| dendrogram k=5 | 1.00 (8.44 ms) | — | 1.05 | — | 2.30 | — | — | **ffcl** (1.00×, 8.44 ms) |
+| dendrogram k=10 | 1.00 (8.19 ms) | — | 1.31 | — | 3.13 | — | — | **ffcl** (1.00×, 8.19 ms) |
 | condensed k=2 ‡ | 1.00 (8.61 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 8.61 ms) |
 | condensed k=5 ‡ | 1.00 (8.40 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 8.40 ms) |
 | condensed k=10 ‡ | 1.00 (8.10 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 8.10 ms) |
@@ -164,38 +164,38 @@ FFCL against the reference libraries under `benchmark_references/`, at 10 000 sa
 
 | workload | ffcl | pico | arborx | pdbscan | pargeo | mlpack | sklearn | winner |
 |---|---|---|---|---|---|---|---|---|
-| build | 1.00 (0.744544 ms) | 1.18 | 0.88 | — | — | — | — | **pico** (1.18×, 0.628631 ms) |
-| knn | 1.00 (0.802636 ms) | 1.16 | 0.82 | — | — | — | — | **pico** (1.16×, 0.692157 ms) |
-| radius | 1.00 (0.668637 ms) | 1.48 | 0.57 | — | — | — | — | **pico** (1.48×, 0.451045 ms) |
-| dbscan | 1.00 (7.59 ms) | — | 0.69 | 0.62 | — | — | — | **ffcl** (1.00×, 7.59 ms) |
-| mst k=2 | 1.00 (58.4 ms) | — | 0.96 | — | 0.80 | — | — | **ffcl** (1.00×, 58.4 ms) |
-| mst k=5 | 1.00 (54.2 ms) | — | 0.81 | — | 0.50 | — | — | **ffcl** (1.00×, 54.2 ms) |
-| mst k=10 | 1.00 (49.3 ms) | — | 0.59 | — | 0.29 | — | — | **ffcl** (1.00×, 49.3 ms) |
-| dendrogram k=2 | 1.00 (59.5 ms) | — | 0.98 | — | 0.81 | — | — | **ffcl** (1.00×, 59.5 ms) |
-| dendrogram k=5 | 1.00 (55.3 ms) | — | 0.83 | — | 0.51 | — | — | **ffcl** (1.00×, 55.3 ms) |
-| dendrogram k=10 | 1.00 (49.0 ms) | — | 0.58 | — | 0.29 | — | — | **ffcl** (1.00×, 49.0 ms) |
+| build | 1.00 (0.744544 ms) | 0.84 | 1.14 | — | — | — | — | **pico** (0.84×, 0.628631 ms) |
+| knn | 1.00 (0.802636 ms) | 0.86 | 1.22 | — | — | — | — | **pico** (0.86×, 0.692157 ms) |
+| radius | 1.00 (0.668637 ms) | 0.67 | 1.74 | — | — | — | — | **pico** (0.67×, 0.451045 ms) |
+| dbscan | 1.00 (7.59 ms) | — | 1.44 | 1.60 | — | — | — | **ffcl** (1.00×, 7.59 ms) |
+| mst k=2 | 1.00 (58.4 ms) | — | 1.04 | — | 1.26 | — | — | **ffcl** (1.00×, 58.4 ms) |
+| mst k=5 | 1.00 (54.2 ms) | — | 1.24 | — | 1.99 | — | — | **ffcl** (1.00×, 54.2 ms) |
+| mst k=10 | 1.00 (49.3 ms) | — | 1.71 | — | 3.45 | — | — | **ffcl** (1.00×, 49.3 ms) |
+| dendrogram k=2 | 1.00 (59.5 ms) | — | 1.02 | — | 1.23 | — | — | **ffcl** (1.00×, 59.5 ms) |
+| dendrogram k=5 | 1.00 (55.3 ms) | — | 1.21 | — | 1.96 | — | — | **ffcl** (1.00×, 55.3 ms) |
+| dendrogram k=10 | 1.00 (49.0 ms) | — | 1.74 | — | 3.50 | — | — | **ffcl** (1.00×, 49.0 ms) |
 | condensed k=2 ‡ | 1.00 (59.0 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 59.0 ms) |
 | condensed k=5 ‡ | 1.00 (55.0 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 55.0 ms) |
 | condensed k=10 ‡ | 1.00 (49.2 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 49.2 ms) |
 | hdbscan k=2 ‡ | 1.00 (59.8 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 59.8 ms) |
 | hdbscan k=5 ‡ | 1.00 (55.1 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 55.1 ms) |
 | hdbscan k=10 ‡ | 1.00 (49.1 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 49.1 ms) |
-| kmeans | 1.00 (5.54 ms) | — | — | — | — | 0.12 | 0.54 | **ffcl** (1.00×, 5.54 ms) |
+| kmeans | 1.00 (5.54 ms) | — | — | — | — | 8.07 | 1.84 | **ffcl** (1.00×, 5.54 ms) |
 
 ### 10000 samples, 6 threads
 
 | workload | ffcl | pico | arborx | pdbscan | pargeo | mlpack | sklearn | winner |
 |---|---|---|---|---|---|---|---|---|
-| build | 1.00 (0.737309 ms) | — | 1.73 | — | — | — | — | **arborx** (1.73×, 0.425453 ms) |
-| knn | 1.00 (0.210015 ms) | — | 0.79 | — | — | — | — | **ffcl** (1.00×, 0.210015 ms) |
-| radius | 1.00 (0.129315 ms) | — | 0.40 | — | — | — | — | **ffcl** (1.00×, 0.129315 ms) |
-| dbscan | 1.00 (2.91 ms) | — | 0.84 | 0.81 | — | — | — | **ffcl** (1.00×, 2.91 ms) |
-| mst k=2 | 1.00 (14.1 ms) | — | 1.10 | — | 0.68 | — | — | **arborx** (1.10×, 12.9 ms) |
-| mst k=5 | 1.00 (15.0 ms) | — | 1.07 | — | 0.50 | — | — | **arborx** (1.07×, 14.0 ms) |
-| mst k=10 | 1.00 (13.0 ms) | — | 0.74 | — | 0.29 | — | — | **ffcl** (1.00×, 13.0 ms) |
-| dendrogram k=2 | 1.00 (14.8 ms) | — | 1.09 | — | 0.69 | — | — | **arborx** (1.09×, 13.7 ms) |
-| dendrogram k=5 | 1.00 (14.7 ms) | — | 0.99 | — | 0.49 | — | — | **ffcl** (1.00×, 14.7 ms) |
-| dendrogram k=10 | 1.00 (13.7 ms) | — | 0.74 | — | 0.30 | — | — | **ffcl** (1.00×, 13.7 ms) |
+| build | 1.00 (0.737309 ms) | — | 0.58 | — | — | — | — | **arborx** (0.58×, 0.425453 ms) |
+| knn | 1.00 (0.210015 ms) | — | 1.26 | — | — | — | — | **ffcl** (1.00×, 0.210015 ms) |
+| radius | 1.00 (0.129315 ms) | — | 2.52 | — | — | — | — | **ffcl** (1.00×, 0.129315 ms) |
+| dbscan | 1.00 (2.91 ms) | — | 1.19 | 1.23 | — | — | — | **ffcl** (1.00×, 2.91 ms) |
+| mst k=2 | 1.00 (14.1 ms) | — | 0.91 | — | 1.46 | — | — | **arborx** (0.91×, 12.9 ms) |
+| mst k=5 | 1.00 (15.0 ms) | — | 0.93 | — | 1.99 | — | — | **arborx** (0.93×, 14.0 ms) |
+| mst k=10 | 1.00 (13.0 ms) | — | 1.36 | — | 3.50 | — | — | **ffcl** (1.00×, 13.0 ms) |
+| dendrogram k=2 | 1.00 (14.8 ms) | — | 0.92 | — | 1.45 | — | — | **arborx** (0.92×, 13.7 ms) |
+| dendrogram k=5 | 1.00 (14.7 ms) | — | 1.01 | — | 2.05 | — | — | **ffcl** (1.00×, 14.7 ms) |
+| dendrogram k=10 | 1.00 (13.7 ms) | — | 1.35 | — | 3.32 | — | — | **ffcl** (1.00×, 13.7 ms) |
 | condensed k=2 ‡ | 1.00 (15.8 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 15.8 ms) |
 | condensed k=5 ‡ | 1.00 (15.4 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 15.4 ms) |
 | condensed k=10 ‡ | 1.00 (13.0 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 13.0 ms) |
@@ -210,38 +210,38 @@ FFCL against the reference libraries under `benchmark_references/`, at 10 000 sa
 
 | workload | ffcl | pico | arborx | pdbscan | pargeo | mlpack | sklearn | winner |
 |---|---|---|---|---|---|---|---|---|
-| build | 1.00 (0.920937 ms) | 0.87 | 0.75 | — | — | — | — | **ffcl** (1.00×, 0.920937 ms) |
-| knn | 1.00 (14.0 ms) | 1.29 | 0.88 | — | — | — | — | **pico** (1.29×, 10.8 ms) |
-| radius | 1.00 (0.931731 ms) | 1.50 | 0.59 | — | — | — | — | **pico** (1.50×, 0.622835 ms) |
-| dbscan | 1.00 (10.2 ms) | — | — | 0.53 | — | — | — | **ffcl** (1.00×, 10.2 ms) |
-| mst k=2 | 1.00 (539 ms) | — | 0.61 | — | 0.20 | — | — | **ffcl** (1.00×, 539 ms) |
-| mst k=5 | 1.00 (494 ms) | — | 0.53 | — | — | — | — | **ffcl** (1.00×, 494 ms) |
-| mst k=10 | 1.00 (431 ms) | — | 0.43 | — | — | — | — | **ffcl** (1.00×, 431 ms) |
-| dendrogram k=2 | 1.00 (555 ms) | — | 0.63 | — | 0.20 | — | — | **ffcl** (1.00×, 555 ms) |
-| dendrogram k=5 | 1.00 (496 ms) | — | 0.53 | — | — | — | — | **ffcl** (1.00×, 496 ms) |
-| dendrogram k=10 | 1.00 (436 ms) | — | 0.44 | — | — | — | — | **ffcl** (1.00×, 436 ms) |
+| build | 1.00 (0.920937 ms) | 1.15 | 1.33 | — | — | — | — | **ffcl** (1.00×, 0.920937 ms) |
+| knn | 1.00 (14.0 ms) | 0.77 | 1.14 | — | — | — | — | **pico** (0.77×, 10.8 ms) |
+| radius | 1.00 (0.931731 ms) | 0.67 | 1.70 | — | — | — | — | **pico** (0.67×, 0.622835 ms) |
+| dbscan | 1.00 (10.2 ms) | — | — | 1.90 | — | — | — | **ffcl** (1.00×, 10.2 ms) |
+| mst k=2 | 1.00 (539 ms) | — | 1.63 | — | 5.03 | — | — | **ffcl** (1.00×, 539 ms) |
+| mst k=5 | 1.00 (494 ms) | — | 1.88 | — | — | — | — | **ffcl** (1.00×, 494 ms) |
+| mst k=10 | 1.00 (431 ms) | — | 2.32 | — | — | — | — | **ffcl** (1.00×, 431 ms) |
+| dendrogram k=2 | 1.00 (555 ms) | — | 1.58 | — | 4.89 | — | — | **ffcl** (1.00×, 555 ms) |
+| dendrogram k=5 | 1.00 (496 ms) | — | 1.87 | — | — | — | — | **ffcl** (1.00×, 496 ms) |
+| dendrogram k=10 | 1.00 (436 ms) | — | 2.30 | — | — | — | — | **ffcl** (1.00×, 436 ms) |
 | condensed k=2 ‡ | 1.00 (550 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 550 ms) |
 | condensed k=5 ‡ | 1.00 (498 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 498 ms) |
 | condensed k=10 ‡ | 1.00 (427 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 427 ms) |
 | hdbscan k=2 ‡ | 1.00 (556 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 556 ms) |
 | hdbscan k=5 ‡ | 1.00 (484 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 484 ms) |
 | hdbscan k=10 ‡ | 1.00 (421 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 421 ms) |
-| kmeans | 1.00 (13.5 ms) | — | — | — | — | 0.16 | 0.99 | **ffcl** (1.00×, 13.5 ms) |
+| kmeans | 1.00 (13.5 ms) | — | — | — | — | 6.10 | 1.01 | **ffcl** (1.00×, 13.5 ms) |
 
 ### 10000 samples, 6 threads
 
 | workload | ffcl | pico | arborx | pdbscan | pargeo | mlpack | sklearn | winner |
 |---|---|---|---|---|---|---|---|---|
-| build | 1.00 (0.914401 ms) | — | 1.48 | — | — | — | — | **arborx** (1.48×, 0.615851 ms) |
-| knn | 1.00 (2.49 ms) | — | 0.72 | — | — | — | — | **ffcl** (1.00×, 2.49 ms) |
-| radius | 1.00 (0.165380 ms) | — | 0.43 | — | — | — | — | **ffcl** (1.00×, 0.165380 ms) |
-| dbscan | 1.00 (4.08 ms) | — | — | 0.86 | — | — | — | **ffcl** (1.00×, 4.08 ms) |
-| mst k=2 | 1.00 (117 ms) | — | 0.64 | — | 0.18 | — | — | **ffcl** (1.00×, 117 ms) |
-| mst k=5 | 1.00 (102 ms) | — | 0.55 | — | — | — | — | **ffcl** (1.00×, 102 ms) |
-| mst k=10 | 1.00 (87.9 ms) | — | 0.43 | — | — | — | — | **ffcl** (1.00×, 87.9 ms) |
-| dendrogram k=2 | 1.00 (124 ms) | — | 0.68 | — | 0.19 | — | — | **ffcl** (1.00×, 124 ms) |
-| dendrogram k=5 | 1.00 (104 ms) | — | 0.55 | — | — | — | — | **ffcl** (1.00×, 104 ms) |
-| dendrogram k=10 | 1.00 (89.0 ms) | — | 0.44 | — | — | — | — | **ffcl** (1.00×, 89.0 ms) |
+| build | 1.00 (0.914401 ms) | — | 0.67 | — | — | — | — | **arborx** (0.67×, 0.615851 ms) |
+| knn | 1.00 (2.49 ms) | — | 1.38 | — | — | — | — | **ffcl** (1.00×, 2.49 ms) |
+| radius | 1.00 (0.165380 ms) | — | 2.34 | — | — | — | — | **ffcl** (1.00×, 0.165380 ms) |
+| dbscan | 1.00 (4.08 ms) | — | — | 1.16 | — | — | — | **ffcl** (1.00×, 4.08 ms) |
+| mst k=2 | 1.00 (117 ms) | — | 1.56 | — | 5.56 | — | — | **ffcl** (1.00×, 117 ms) |
+| mst k=5 | 1.00 (102 ms) | — | 1.83 | — | — | — | — | **ffcl** (1.00×, 102 ms) |
+| mst k=10 | 1.00 (87.9 ms) | — | 2.31 | — | — | — | — | **ffcl** (1.00×, 87.9 ms) |
+| dendrogram k=2 | 1.00 (124 ms) | — | 1.47 | — | 5.19 | — | — | **ffcl** (1.00×, 124 ms) |
+| dendrogram k=5 | 1.00 (104 ms) | — | 1.81 | — | — | — | — | **ffcl** (1.00×, 104 ms) |
+| dendrogram k=10 | 1.00 (89.0 ms) | — | 2.25 | — | — | — | — | **ffcl** (1.00×, 89.0 ms) |
 | condensed k=2 ‡ | 1.00 (118 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 118 ms) |
 | condensed k=5 ‡ | 1.00 (103 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 103 ms) |
 | condensed k=10 ‡ | 1.00 (89.0 ms) | — | — | — | — | — | — | **ffcl** (1.00×, 89.0 ms) |
@@ -314,7 +314,7 @@ The other **85** rows (‡) have no reference cell at all, so FFCL is the only e
 
 ### By workload
 
-| workload | against | FFCL speedup (geometric mean) | cells |
+| workload | against | mean ratio (library ÷ FFCL) | cells |
 |---|---|---|---|
 | build | pico | 0.86× | 5 |
 | build | arborx | 0.77× | 10 |
@@ -331,27 +331,18 @@ The other **85** rows (‡) have no reference cell at all, so FFCL is the only e
 | kmeans | mlpack | 8.85× | 5 |
 | kmeans | sklearn | 1.94× | 5 |
 
-A speedup above 1 means FFCL is faster than that library on that row.
+A ratio below 1 means FFCL is faster than that library on those rows, above 1 slower — the same direction as the tables.
 
-Cells where a measured library is more than 1.5× faster than FFCL:
+Cells where a measured reference is more than 1.5× faster than FFCL (ratio < 0.67):
 
 | library | row | samples | features | threads | ratio |
 |---|---|---|---|---|---|
-| mlpack | kmeans | 10000 | 1 | 1 | 0.08 |
-| mlpack | kmeans | 10000 | 2 | 1 | 0.09 |
-| mlpack | kmeans | 10000 | 4 | 1 | 0.12 |
-| mlpack | kmeans | 10000 | 3 | 1 | 0.13 |
-| mlpack | kmeans | 10000 | 10 | 1 | 0.16 |
-| pargeo | mst k=2 | 10000 | 10 | 6 | 0.18 |
-| arborx | dbscan | 10000 | 2 | 1 | 0.19 |
-| pargeo | dendrogram k=2 | 10000 | 10 | 6 | 0.19 |
-| pargeo | mst k=2 | 10000 | 10 | 1 | 0.20 |
-| pargeo | dendrogram k=2 | 10000 | 10 | 1 | 0.20 |
-| arborx | dbscan | 10000 | 1 | 1 | 0.23 |
-| pdbscan | dbscan | 10000 | 2 | 1 | 0.23 |
-| pargeo | dendrogram k=10 | 10000 | 4 | 1 | 0.29 |
-| pargeo | mst k=10 | 10000 | 4 | 6 | 0.29 |
-| pargeo | mst k=10 | 10000 | 3 | 6 | 0.29 |
+| arborx | build | 10000 | 1 | 6 | 0.39 |
+| arborx | build | 10000 | 3 | 6 | 0.48 |
+| arborx | build | 10000 | 4 | 6 | 0.58 |
+| arborx | build | 10000 | 2 | 6 | 0.62 |
+| arborx | mst k=5 | 10000 | 1 | 6 | 0.63 |
+| pico | radius | 10000 | 10 | 1 | 0.67 |
 
 ## What this replaced
 

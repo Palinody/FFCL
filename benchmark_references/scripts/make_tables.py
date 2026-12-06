@@ -4,11 +4,11 @@ Inputs : benchmark/bin/results/cells/<key>.json             (ffcl_benchmark)
          benchmark_references/bin/results/cells/<key>.json  (refbench_* and benchmark_reference.py)
 Output : benchmark_references/README.md
 
-Every table cell is **FFCL time ÷ library time**: `> 1` means the library is faster, `< 1` means it
+Every table cell is **library time ÷ FFCL time**: `< 1` means the library is faster, `> 1` means it
 is slower, and FFCL's own column is `1.00`. The FFCL cell also carries the absolute FFCL ms and the
 winner cell the winner's absolute ms, so any number in a row is recoverable:
 
-    library_ms = ffcl_ms / ratio
+    winner_ms = winner_ratio * ffcl_ms
 
 A cell file holds one JSON measurement per dataset; a table cell is the geometric mean of those
 per-dataset means, in milliseconds. Nothing here re-runs anything.
@@ -162,7 +162,8 @@ def row_cells(cells, algorithm, k, dim, n, threads):
     """The FFCL cell, one cell per reference column, and the winner cell, for one table row."""
     ffcl_ms = value(cells, "ffcl", algorithm, k, dim, n, threads)
     # FFCL is its own baseline: its ratio is 1.00 and it is an entrant like any other, so it wins every
-    # row it was measured in that no complete reference beats (including the rows with no reference).
+    # row it was measured in that no complete reference beats. A reference beats it only below 1.00, so
+    # the winner is the smallest ratio.
     best = ("ffcl", 1.0, ffcl_ms) if ffcl_ms is not None else None
 
     row = [f"1.00 ({fmt_ms(ffcl_ms)} ms)" if ffcl_ms is not None else "—"]
@@ -171,12 +172,12 @@ def row_cells(cells, algorithm, k, dim, n, threads):
         if library_ms is None or ffcl_ms is None or (library, algorithm) in matrix.INCOMPLETE:
             row.append("—")
             continue
-        ratio = ffcl_ms / library_ms
+        ratio = library_ms / ffcl_ms
         text  = f"{ratio:.2f}"
         if (library, algorithm) in matrix.PARTIAL:
             text += " †"
-        elif best is None or ratio > best[1]:
-            # strictly greater, so a reference tying FFCL at 1.00 leaves FFCL as the winner
+        elif best is None or ratio < best[1]:
+            # strictly smaller, so a reference tying FFCL at 1.00 leaves FFCL as the winner
             best = (library, ratio, library_ms)
         row.append(text)
 
@@ -284,10 +285,11 @@ def findings(cells):
             )
         out.append("")
 
-    # Head to head per row, the geometric mean of ffcl/library over every measured cell.
+    # Head to head per row, the geometric mean of library/ffcl over every measured cell, in the same
+    # direction as the tables: below 1 means FFCL is faster.
     out.append("### By workload")
     out.append("")
-    out.append("| workload | against | FFCL speedup (geometric mean) | cells |")
+    out.append("| workload | against | mean ratio (library ÷ FFCL) | cells |")
     out.append("|---|---|---|---|")
     for algorithm in matrix.ROW_ORDER:
         for other in complete_references(algorithm):
@@ -297,14 +299,17 @@ def findings(cells):
                     continue
                 other_ms = value(cells, other, algorithm, k, dim, n, threads)
                 if other_ms:
-                    ratios.append(ffcl_ms / other_ms)
+                    ratios.append(other_ms / ffcl_ms)
             if ratios:
                 geomean = math.exp(sum(math.log(r) for r in ratios) / len(ratios))
                 out.append(
-                    f"| {algorithm} | {matrix.SHORT[other]} | {1 / geomean:.2f}× | {len(ratios)} |"
+                    f"| {algorithm} | {matrix.SHORT[other]} | {geomean:.2f}× | {len(ratios)} |"
                 )
     out.append("")
-    out.append("A speedup above 1 means FFCL is faster than that library on that row.")
+    out.append(
+        "A ratio below 1 means FFCL is faster than that library on those rows, above 1 slower — the "
+        "same direction as the tables."
+    )
     out.append("")
 
     losses = []
@@ -315,12 +320,12 @@ def findings(cells):
             other_ms = value(cells, other, algorithm, k, dim, n, threads)
             if other_ms is None or (other, algorithm) in matrix.PARTIAL:
                 continue
-            ratio = ffcl_ms / other_ms
+            ratio = other_ms / ffcl_ms
             if ratio < 0.67:
                 losses.append((ratio, other, algorithm, k, n, dim, threads))
     losses.sort()
     if losses:
-        out.append("Cells where a measured library is more than 1.5× faster than FFCL:")
+        out.append("Cells where a measured reference is more than 1.5× faster than FFCL (ratio < 0.67):")
         out.append("")
         out.append("| library | row | samples | features | threads | ratio |")
         out.append("|---|---|---|---|---|---|")
@@ -360,10 +365,10 @@ def main():
     lines.append(f"- **CPU** {cpu_model()}, {cpu_topology.description()}, governor `{governor()}`.")
     lines.append(f"- **Compiler** {compiler()} for FFCL; the reference adapters build at `-O3 -march=native`.")
     lines.append(
-        "- **Ratio convention**: every library cell is **FFCL time ÷ library time**. `> 1` means the "
-        "library is faster, `< 1` means slower, and the FFCL column is `1.00`. The FFCL cell also "
-        "shows its absolute ms and the winner cell the winner's absolute ms, so "
-        "`library_ms = ffcl_ms / ratio` recovers any number."
+        "- **Ratio convention**: every library cell is **library time ÷ FFCL time**. `< 1` means the "
+        "library is faster, `> 1` means slower, and the FFCL column is `1.00`. The winner is the "
+        "smallest ratio in the row, so `winner_ms = winner_ratio × ffcl_ms` recovers the winner's "
+        "absolute time from the two cells shown."
     )
     lines.append(
         "- **Timing**: 3 tries per dataset; a cell is the geometric mean over the 7 datasets of the "
