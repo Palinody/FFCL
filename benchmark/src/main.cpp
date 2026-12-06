@@ -15,8 +15,10 @@
 namespace ffcl::benchmark {
 
 void benchmark_kdtree(std::ostream& results, std::size_t n_queries, std::size_t k_nearest_neighbors);
+void benchmark_radius(std::ostream& results, std::size_t n_queries, float radius);
 void benchmark_dbscan(std::ostream& results, float radius, std::size_t min_samples);
 void benchmark_hdbscan(std::ostream& results, std::size_t k_nearest_neighbors, std::size_t min_cluster_size);
+void benchmark_hdbscan_stages(std::ostream& results, std::size_t k_nearest_neighbors, std::size_t min_cluster_size);
 void benchmark_kmeans(std::ostream& results, std::size_t n_centroids);
 void benchmark_kmedoids(std::ostream& results, std::size_t n_medoids);
 void benchmark_minimum_spanning_tree(std::ostream& results, std::size_t k_nearest_neighbors);
@@ -83,6 +85,10 @@ int main(int argument_count, char** argument_values) {
             std::cout << "kdtree...\n" << std::flush;
             ffcl::benchmark::benchmark_kdtree(results, kNQueries, kNearestNeighbors);
         }
+        if (wanted("radius")) {
+            std::cout << "radius...\n" << std::flush;
+            ffcl::benchmark::benchmark_radius(results, kNQueries, kDbscanRadius);
+        }
         if (wanted("mst")) {
             std::cout << "boruvka (single tree / dual tree)...\n" << std::flush;
             ffcl::benchmark::benchmark_minimum_spanning_tree(results, k_neighbors());
@@ -90,6 +96,10 @@ int main(int argument_count, char** argument_values) {
         if (wanted("hdbscan")) {
             std::cout << "hdbscan...\n" << std::flush;
             ffcl::benchmark::benchmark_hdbscan(results, k_neighbors(), kMinClusterSize);
+        }
+        if (wanted("dendrogram")) {
+            std::cout << "hdbscan stages (dendrogram / condensed)...\n" << std::flush;
+            ffcl::benchmark::benchmark_hdbscan_stages(results, k_neighbors(), kMinClusterSize);
         }
         if (wanted("dbscan")) {
             std::cout << "dbscan...\n" << std::flush;

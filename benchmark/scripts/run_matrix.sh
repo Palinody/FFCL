@@ -19,7 +19,7 @@ set -euo pipefail
 BUILD="${1:?build directory}"
 OUT="${2:?output directory}"
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
-WORKLOADS="kdtree dbscan mst hdbscan kmeans"
+WORKLOADS="kdtree radius dbscan mst hdbscan dendrogram kmeans"
 LEAF_REFERENCE=40
 LEAF_TUNED=16
 THREADS=6

@@ -324,6 +324,7 @@ if(MODE STREQUAL "benchmark")
         benchmark/src/main.cpp
 
         benchmark/src/kdtree/KDTreeBenchmark.cpp
+        benchmark/src/kdtree/RadiusBenchmark.cpp
         benchmark/src/dbscan/DBSCANBenchmark.cpp
         benchmark/src/hdbscan/HDBSCANBenchmark.cpp
         benchmark/src/kmeans/KMeansBenchmark.cpp

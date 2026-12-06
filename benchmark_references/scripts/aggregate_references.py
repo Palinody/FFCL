@@ -107,6 +107,8 @@ ROWS = {
         "scipy": ("kdtree", "knn"),
     },
     "radius": {
+        "ffcl-ser": ("kdtree", "radius"),
+        "ffcl-par": ("kdtree", "radius"),
         "pico_tree": ("kdtree", "radius"),
         "arborx": ("kdtree", "radius"),
     },
@@ -119,8 +121,14 @@ ROWS = {
         "hdbscan": ("hdbscan", "mst"),
     },
     "dendrogram": {
+        "ffcl-ser": ("hdbscan", "dendrogram"),
+        "ffcl-par": ("hdbscan", "dendrogram"),
         "arborx": ("dendrogram", "full"),
         "pargeo": ("dendrogram", "full"),
+    },
+    "condensed": {
+        "ffcl-ser": ("hdbscan", "condensed"),
+        "ffcl-par": ("hdbscan", "condensed"),
     },
     "HDBSCAN": {
         "ffcl-ser": ("hdbscan", "full"),
@@ -430,7 +438,7 @@ def main():
         out.append("")
 
     out.append("## By workload, 6 threads\n")
-    for row in ("build", "kNN", "radius", "MST", "dendrogram", "HDBSCAN", "DBSCAN"):
+    for row in ("build", "kNN", "radius", "MST", "dendrogram", "condensed", "HDBSCAN", "DBSCAN"):
         out.append(f"### {row}\n")
         out.append(workload_table(m, row, 6))
         out.append("")
@@ -464,6 +472,13 @@ def main():
     out.append("pico_tree wins the build at every dimension and the kNN query at 2-D and 4-D on one")
     out.append("thread; ArborX wins the MST and the dendrogram. FFCL's own wins are the threaded kNN row,")
     out.append("full HDBSCAN against the Python `hdbscan` at every dimension, and DBSCAN at 2-D and 3-D.\n")
+
+    out.append("**Radius and dendrogram.** FFCL's radius row is the tree path DBSCAN uses, not a")
+    out.append("specialised radius index, so pico_tree and ArborX stay ahead at one thread (the parallel")
+    out.append("build takes the radius row at six); the mean hit count in each")
+    out.append("row's note matches theirs at the same radius. The dendrogram row is the single linkage tree")
+    out.append("built from the same precomputed mutual-reachability MST the references use, and the")
+    out.append("condensed row is FFCL's next stage, which neither reference reports.\n")
 
     out.append("**kNN.** FFCL (serial) is")
     out.append(", ".join(f"{ratio(m.get('ffcl-ser','kdtree','knn',d,1), m.get('pico_tree','kdtree','knn',d,1)):.2f}x" for d in DIMS))
