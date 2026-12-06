@@ -6,6 +6,8 @@
 #include "ffcl/common/Utils.hpp"
 #include "ffcl/common/math/statistics/Statistics.hpp"
 
+#include <cstddef>
+#include <type_traits>
 #include <vector>
 
 template <typename DataType>
@@ -206,6 +208,20 @@ TEST(MathStatisticsTest, LabelHistogram) {
 
     // an empty range has no bins
     EXPECT_TRUE(ffcl::common::math::statistics::label_histogram(labels.begin(), labels.begin()).empty());
+}
+
+// argmin/argmax used to return the position as the element type, so a sequence of floats returned a
+// float. The position is an index and must stay one whatever the element type is.
+TEST(MathStatisticsTest, ArgminArgmaxReturnAnIndex) {
+    const auto values = std::vector<float>{3.0f, 1.0f, 4.0f, 1.5f};
+
+    static_assert(std::is_same_v<decltype(ffcl::common::math::statistics::argmin(values.begin(), values.end())),
+                                 std::size_t>);
+    static_assert(std::is_same_v<decltype(ffcl::common::math::statistics::argmax(values.begin(), values.end())),
+                                 std::size_t>);
+
+    EXPECT_EQ(ffcl::common::math::statistics::argmin(values.begin(), values.end()), 1u);
+    EXPECT_EQ(ffcl::common::math::statistics::argmax(values.begin(), values.end()), 2u);
 }
 
 int main(int argc, char** argv) {
