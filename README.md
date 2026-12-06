@@ -127,18 +127,26 @@ cmake -B build . && cmake --build build -j
 # the unit tests -> test/build/
 cmake -B test/build -DMODE=gtest . && cmake --build test/build -j
 ctest --test-dir test/build
-# the FFCL benchmark -> benchmark/build/
-cmake -B benchmark/build -DMODE=benchmark . && cmake --build benchmark/build -j
-# the same benchmark with OpenMP, for the threaded rows -> benchmark/build-par/
-cmake -B benchmark/build-par -DMODE=benchmark -DTHREADS_ENABLED=true . && cmake --build benchmark/build-par -j
+# the FFCL benchmark, with OpenMP for the threaded rows -> benchmark/build/
+cmake -B benchmark/build -DMODE=benchmark -DTHREADS_ENABLED=true . && cmake --build benchmark/build -j
 # the reference suite -> benchmark_references/build/
 cmake -S benchmark_references -B benchmark_references/build
 cmake --build benchmark_references/build -j
 ```
 
 Options: `-DTHREADS_ENABLED=true` parallelises the independent loops with OpenMP, `-DVERBOSE=true`
-prints the per-stage timings. Benchmark datasets are generated, not versioned:
-`python3 benchmark/scripts/MakeClusteringDatasets.py` writes `benchmark/bin/datasets/`.
+prints the per-stage timings. Benchmark datasets are generated, not versioned, one directory per
+(samples, features) cell:
+
+```sh
+for n in 10000 5000; do
+  for d in 1 2 3 4 10; do
+    FFCL_MAKE_MNIST=0 FFCL_N_SAMPLES=$n FFCL_N_FEATURES=$d \
+      FFCL_DATASETS_ROOT=benchmark/bin/datasets_n${n}_${d}d \
+      python3 benchmark/scripts/MakeClusteringDatasets.py
+  done
+done
+```
 
 The reference suite needs the third-party libraries under `benchmark_references/`, which are
 gitignored and absent from a fresh clone. `benchmark_references/scripts/install_references.sh`
