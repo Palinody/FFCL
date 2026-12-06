@@ -1,56 +1,46 @@
-"""Render benchmark/README.md from the FFCL measurement file.
+"""Render benchmark/README.md from the FFCL cell files.
 
-Input  : benchmark/bin/results/ffcl.json   (written by benchmark/build/ffcl_benchmark)
+Input  : benchmark/bin/results/cells/<key>.json   (one file per cell, written by ffcl_benchmark)
 Output : benchmark/README.md
 
-The file contains one JSON object per measurement, so this script only has to group, format and
-label. Nothing here re-runs anything: the tables are a pure function of the result file, which is why
-it is committed alongside this script.
+A cell file holds one JSON measurement per dataset. A table cell is the geometric mean of those
+per-dataset means, in milliseconds. Nothing here re-runs anything: the tables are a pure function of
+the cell files, so any single cell can be recomputed on its own and the whole table rebuilt cheaply.
 
-The comparison against other libraries is a separate document, rendered from the same FFCL rows plus
-the reference rows by benchmark_references/scripts/aggregate_references.py.
+The cross-library ratio tables live in benchmark_references/README.md.
 """
 
+import glob
 import json
+import math
 import os
 import platform
-import statistics
 import sys
 
 SCRIPTS_DIR = os.path.dirname(os.path.realpath(__file__))
 BENCHMARK_DIR = os.path.dirname(SCRIPTS_DIR)
-RESULTS_DIR = os.environ.get("FFCL_RESULTS_DIR") or os.path.join(BENCHMARK_DIR, "bin", "results")
+REPO_ROOT = os.path.dirname(BENCHMARK_DIR)
+CELLS_DIR = os.environ.get("FFCL_CELLS_DIR") or os.path.join(BENCHMARK_DIR, "bin", "results", "cells")
 README_PATH = os.path.join(BENCHMARK_DIR, "README.md")
 
 sys.path.insert(0, SCRIPTS_DIR)
 import cpu_topology  # noqa: E402 - needs SCRIPTS_DIR on the path first
-
-DATASET_NAMES = [
-    "noisy_circles",
-    "noisy_moons",
-    "varied",
-    "aniso",
-    "blobs",
-    "no_structure",
-    "unbalanced_blobs",
-]
+import matrix  # noqa: E402
 
 
-def load_results(path):
-    """Read the result file, or stop with an explanation.
-
-    The result file is generated and not versioned, so a fresh checkout reaches this point with
-    nothing to read.
-    """
-    if not os.path.exists(path):
-        sys.exit(
-            f"missing {path}\n"
-            "The result file is generated, not versioned. Produce it first:\n"
-            "  cmake -B benchmark/build -DMODE=benchmark . && cmake --build benchmark/build\n"
-            "  ./benchmark/build/ffcl_benchmark all   # -> benchmark/bin/results/ffcl.json"
-        )
-    with open(path) as stream:
-        return [json.loads(line) for line in stream if line.strip()]
+def load_cells(cells_dir):
+    """(algorithm, k, dim, n, threads) -> geometric mean in ms, from the cell files."""
+    cells = {}
+    for path in glob.glob(os.path.join(cells_dir, "ffcl__*.json")):
+        cell = matrix.parse_key(os.path.basename(path)[:-5])
+        _, stage = matrix.FFCL_ALGORITHMS[cell["algorithm"]]
+        rows = [json.loads(line) for line in open(path) if line.strip()]
+        rows = [r for r in rows if r["stage"] == stage]
+        if len(rows) != len(matrix.DATASETS):
+            continue
+        key = (cell["algorithm"], cell["k"], cell["dim"], cell["n"], cell["threads"])
+        cells[key] = math.exp(sum(math.log(r["mean"]) for r in rows) / len(rows)) * 1000.0
+    return cells
 
 
 def cpu_description():
@@ -64,165 +54,169 @@ def cpu_description():
     return platform.processor() or "unknown CPU"
 
 
-def cell(measurement):
-    """`mean / median`, in seconds, six decimals like the earlier tables."""
-    if measurement is None:
+def fmt(value):
+    if value is None:
         return "—"
-    return f"{measurement['mean']:.6f} / {measurement['median']:.6f}"
+    if value >= 100:
+        return f"{value:.0f}"
+    if value >= 10:
+        return f"{value:.1f}"
+    return f"{value:.6f}" if value < 1 else f"{value:.2f}"
 
 
-def emit_table(lines, title, explanation, table, columns):
-    """columns: list of (label, algorithm, stage) tuples."""
-    lines.append(f"### {title}")
-    lines.append("")
-    if explanation:
-        lines.append(explanation)
-        lines.append("")
+def row_label(algorithm, k):
+    return f"{algorithm} k={k}" if k else algorithm
 
-    lines.append("| dataset | n | " + " | ".join(label for label, _, _ in columns) + " |")
-    lines.append("| --- | --- | " + " | ".join("---" for _ in columns) + " |")
 
-    for dataset in DATASET_NAMES:
-        n = next((row["n"] for row in table.values() if row["dataset"] == dataset), 0)
-        cells = [cell(table.get(("ffcl", algorithm, stage, dataset))) for _, algorithm, stage in columns]
-        lines.append(f"| {dataset} | {n} | " + " | ".join(cells) + " |")
-
-    footer_cells = []
-    for _, algorithm, stage in columns:
-        present = [d for d in DATASET_NAMES if ("ffcl", algorithm, stage, d) in table]
-        if present:
-            means = [table[("ffcl", algorithm, stage, d)]["mean"] for d in present]
-            medians = [table[("ffcl", algorithm, stage, d)]["median"] for d in present]
-            footer_cells.append(f"**{statistics.fmean(means):.6f} / {statistics.median(medians):.6f}**")
-        else:
-            footer_cells.append("—")
-    lines.append("| **mean / median of the 7 datasets** | | " + " | ".join(footer_cells) + " |")
-    lines.append("")
+def table(cells, dim, threads, n_values, algorithms):
+    lines = ["| workload | " + " | ".join(f"n = {n}" for n in n_values) + " |",
+             "|" + "---|" * (len(n_values) + 1)]
+    for algorithm in algorithms:
+        ks = matrix.KS if algorithm in matrix.K_DEPENDENT else [0]
+        for k in ks:
+            cells_text = []
+            for n in n_values:
+                cells_text.append(fmt(cells.get((algorithm, k, dim, n, threads))))
+            lines.append(f"| {row_label(algorithm, k)} | " + " | ".join(cells_text) + " |")
+    return "\n".join(lines)
 
 
 def main():
-    rows = load_results(os.path.join(RESULTS_DIR, "ffcl.json"))
-    table = {(row["library"], row["algorithm"], row["stage"], row["dataset"]): row for row in rows}
+    cells = load_cells(CELLS_DIR)
+    if not cells:
+        sys.exit(
+            f"no cell files in {CELLS_DIR}\n"
+            "Generate the datasets and run the cells first (see the Reproducing section of "
+            "benchmark/README.md)."
+        )
 
     lines = []
     lines.append("# FFCL benchmark")
     lines.append("")
     lines.append(
-        "Every number below is produced by the programs in `src/` and `scripts/`, and the tables are a "
-        "pure function of the result file (`benchmark/bin/results/ffcl.json`). Re-run with "
-        "`./benchmark/build/ffcl_benchmark all`, then `python3 benchmark/scripts/make_tables.py`."
-    )
-    lines.append("")
-    lines.append(
-        "The result file and the datasets are generated and therefore not versioned - `benchmark/bin/` "
-        "is ignored. This file is the record of the run described below, regenerated from that file by "
-        "`scripts/make_tables.py`; the numbers will not match exactly on another machine."
-    )
-    lines.append("")
-    lines.append(
-        "The comparison against other libraries lives in "
+        "FFCL alone, in milliseconds. Every number is a pure function of the cell files under "
+        "`benchmark/bin/results/cells/`, one file per table cell; `benchmark/scripts/make_tables.py` "
+        "renders this document from them. The cross-library comparison lives in "
         "[`benchmark_references/README.md`](../benchmark_references/README.md)."
     )
     lines.append("")
     lines.append("## How to read this")
     lines.append("")
-    lines.append(f"- **Machine**: {cpu_description()}, {cpu_topology.description()}.")
-    lines.append("- **Threads**: every measurement is single threaded (`threads: 1`).")
+    lines.append(f"- **Machine**: {cpu_description()}, {cpu_topology.description()}, governor `performance`.")
     lines.append(
-        "- **Timing policy**: each workload runs **3 times**; every cell is `mean / median` in seconds."
+        "- **Timing**: each workload runs 3 times per dataset; a table cell is the geometric mean over "
+        "the 7 datasets of the per-dataset mean, in **ms**. Only the mean is shown. A multi-thread cell "
+        "is the best of 3 whole runs, ranked by median."
     )
     lines.append(
-        "- **Datasets**: 10 000 samples each, generated by `scripts/MakeClusteringDatasets.py` "
-        "(2 features, the usual clustering toy sets plus `iris`/`mnist`)."
+        "- **Datasets**: the 7 generated sets of `MakeClusteringDatasets.py`, 10 000 samples each, at "
+        "1, 2, 3, 4 and 10 features. `kmedoids` and the single-tree MST are capped at 5 000 samples."
     )
     lines.append(
-        "- **Leaf size**: `sqrt(n)/3` (≈33 at n = 10 000), the generally good value for this tree."
+        "- **Leaf size**: `max(16, sqrt(n)/3)` — 33 at 10 000 samples and 23 at the 5 000-sample cap."
     )
     lines.append(
-        "- **Split rule**: FFCL builds its trees with the midpoint split on the axis of maximum spread, "
-        "which builds 25 to 30% faster than a median split and searches 8 to 15% faster. "
-        "`FFCL_SPLIT_RULE=median` selects the median rule instead; it is 2 to 5% faster for the MST and "
-        "HDBSCAN rows at 4 features."
+        "- **Threads**: 1 and 6, pinned with `taskset` to one hardware thread per physical core, "
+        "`OMP_NUM_THREADS=N OMP_PROC_BIND=true OMP_PLACES=cores`."
     )
+    lines.append("")
+    lines.append("## What each row times")
+    lines.append("")
     lines.append(
-        "- **Workload**: 1 000 query points against the full dataset, k = 2, and both sides of the MST "
-        "row include the core-distance computation."
+        "Every row is cumulative: it is timed **from the raw dataset to the algorithm's result**, not "
+        "from an intermediate stage. The two exceptions are the query rows, which measure operations "
+        "on an already-built tree and therefore exclude the build."
+    )
+    lines.append("")
+    lines.append("| row | what the timed region includes |")
+    lines.append("|---|---|")
+    lines.append("| `build` | KD-tree construction |")
+    lines.append("| `knn`, `radius` | query only, 1 000 queries against a pre-built tree (the stated exception) |")
+    lines.append("| `dbscan` | index build + clustering |")
+    lines.append("| `mst k` | index build + core distances + Borůvka (dual tree) |")
+    lines.append("| `mst_single k` | index build + core distances + Borůvka (single tree) |")
+    lines.append("| `dendrogram k` | build + core distances + Borůvka + single-linkage tree |")
+    lines.append("| `condensed k` | all of the above + condensed tree |")
+    lines.append("| `hdbscan k` | all of the above + flat cluster extraction |")
+    lines.append("| `kmeans`, `kmedoids` | from the raw samples, no tree |")
+    lines.append("")
+    lines.append(
+        "`k` is the mutual-reachability k (FFCL's `k_nearest_neighbors`); the kNN and radius rows stay "
+        "at k = 2. DBSCAN uses radius 0.5 and `min_samples` = 4, which matches the references' "
+        "`min_pts` = 5 because FFCL's core test is strictly `size() > min_samples` and its buffer "
+        "includes the query sample. HDBSCAN uses `min_cluster_size` = 20."
     )
     lines.append("")
 
-    lines.append("## Results")
-    lines.append("")
+    main_algorithms = [a for a in matrix.ROW_ORDER if a not in matrix.CAP_ALGORITHMS]
+    for dim in matrix.DIMS:
+        lines.append(f"## {dim}-D")
+        lines.append("")
+        for threads in matrix.THREADS:
+            lines.append(f"### {threads} thread{'s' if threads > 1 else ''}")
+            lines.append("")
+            lines.append(table(cells, dim, threads, matrix.SIZES, main_algorithms))
+            lines.append("")
 
-    emit_table(
-        lines,
-        "KD-tree construction",
-        "Building the index over the full dataset.",
-        table,
-        [("ffcl", "kdtree", "tree_build")],
-    )
-    emit_table(
-        lines,
-        "k-nearest-neighbour queries",
-        "1 000 query points against the full dataset, k = 2, single threaded, exact.",
-        table,
-        [("ffcl", "kdtree", "knn")],
-    )
-    emit_table(
-        lines,
-        "Minimum spanning tree (Boruvka), the two search strategies",
-        "Same tree, same dataset, same parameters; only the traversal differs. `dual tree` is what "
-        "HDBSCAN uses.",
-        table,
-        [("single tree", "boruvka", "single_tree"), ("dual tree", "boruvka", "dual_tree")],
-    )
-    emit_table(
-        lines,
-        "HDBSCAN, full pipeline",
-        "MST + single linkage tree + condensed tree + cluster extraction.",
-        table,
-        [("ffcl", "hdbscan", "full")],
-    )
-    emit_table(
-        lines,
-        "DBSCAN",
-        "radius 0.5, min_samples 5.",
-        table,
-        [("ffcl", "dbscan", "full")],
-    )
-    emit_table(
-        lines,
-        "KMeans",
-        "8 centroids, k-means++ initialisation, one init, Lloyd.",
-        table,
-        [("ffcl", "kmeans", "full")],
-    )
-    emit_table(
-        lines,
-        "KMedoids",
-        "8 medoids, FasterPAM.",
-        table,
-        [("ffcl", "kmedoids", "full")],
-    )
-
-    lines.append("## Known discrepancies")
+    lines.append("## Capped rows, 5 000 samples")
     lines.append("")
-    lines.append("One behaviour found while writing the unit tests, recorded here rather than hidden:")
+    lines.append("The single-tree MST is quadratic in the sample count and KMedoids builds a full distance matrix, so both are measured at 5 000 samples only. The single-tree MST is at k = 2.")
+    lines.append("")
+    for threads in matrix.THREADS:
+        lines.append(f"### {threads} thread{'s' if threads > 1 else ''}")
+        lines.append("")
+        lines.append("| dim | mst_single k=2 | kmedoids |")
+        lines.append("|---|---|---|")
+        for dim in matrix.DIMS:
+            single = cells.get(("mst_single", 2, dim, matrix.CAP_SAMPLES, threads))
+            medoids = cells.get(("kmedoids", 0, dim, matrix.CAP_SAMPLES, threads))
+            lines.append(f"| {dim} | {fmt(single)} | {fmt(medoids)} |")
+        lines.append("")
+
+    lines.append("## What this replaced")
     lines.append("")
     lines.append(
-        "1. **Single-cluster silhouette is NaN.** `silhouette()` divides by zero when there is only one "
-        "cluster. It cannot be asserted in a unit test because the library is built with `-Ofast`, which "
-        "implies `-ffinite-math-only` and makes `std::isnan()` a constant `false`."
+        "The old `ffcl_benchmark all` mode and the `BoruvkasRunner` ad-hoc driver were removed. `all` "
+        "re-ran every workload in one process and wrote a single `ffcl.json`, so one slow row could "
+        "not be re-measured without redoing the rest; `BoruvkasRunner` only existed to feed a "
+        "comparison script that is gone. The per-cell CLI replaces both: one key, one file."
     )
     lines.append("")
+
     lines.append("## Reproducing")
     lines.append("")
     lines.append("```sh")
-    lines.append("python3 benchmark/scripts/MakeClusteringDatasets.py   # -> benchmark/bin/datasets/")
-    lines.append("cmake -B benchmark/build -DMODE=benchmark .")
-    lines.append("cmake --build benchmark/build -j")
-    lines.append("./benchmark/build/ffcl_benchmark all               # -> benchmark/bin/results/ffcl.json")
-    lines.append("python3 benchmark/scripts/make_tables.py            # -> benchmark/README.md")
+    lines.append("# datasets, one directory per (samples, features) cell")
+    lines.append("for n in 10000 5000; do")
+    lines.append("  for d in 1 2 3 4 10; do")
+    lines.append("    FFCL_MAKE_MNIST=0 FFCL_N_SAMPLES=$n FFCL_N_FEATURES=$d \\")
+    lines.append("      FFCL_DATASETS_ROOT=benchmark/bin/datasets_n${n}_${d}d \\")
+    lines.append("      python3 benchmark/scripts/MakeClusteringDatasets.py")
+    lines.append("  done")
+    lines.append("done")
+    lines.append("")
+    lines.append("cmake -B benchmark/build -DMODE=benchmark -DTHREADS_ENABLED=true . && cmake --build benchmark/build -j")
+    lines.append("./benchmark/scripts/run_cells.sh benchmark/build          # -> benchmark/bin/results/cells/")
+    lines.append("python3 benchmark/scripts/make_tables.py                 # -> benchmark/README.md")
     lines.append("```")
+    lines.append("")
+    lines.append("### Recomputing one cell")
+    lines.append("")
+    lines.append(
+        "Every cell is independent. Copy its key from a table (the file name is the key) and run it "
+        "alone; only that cell file is overwritten."
+    )
+    lines.append("")
+    lines.append("```sh")
+    lines.append("OMP_NUM_THREADS=1 OMP_PROC_BIND=true OMP_PLACES=cores \\")
+    lines.append("  taskset -c 0 ./benchmark/build/ffcl_benchmark cell ffcl__hdbscan__k2__d2__n10000__t1__leaf33")
+    lines.append("python3 benchmark/scripts/make_tables.py")
+    lines.append("```")
+    lines.append("")
+    lines.append(
+        "The key is `<library>__<algorithm>__k<k>__d<dim>__n<samples>__t<threads>__leaf<leaf>`. The "
+        "file it writes is `benchmark/bin/results/cells/<key>.json`."
+    )
     lines.append("")
 
     with open(README_PATH, "w") as stream:

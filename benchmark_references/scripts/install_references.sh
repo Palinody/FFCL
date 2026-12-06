@@ -329,7 +329,7 @@ main() {
 
     printf '\nDone. Next:\n'
     printf '    cmake --build %s/build -j%s\n' "$REFS" "$JOBS"
-    printf '    FFCL_PYTHON=%s/bin/python %s/scripts/run_references.sh %s/build <matrix-dir>\n' \
+    printf '    FFCL_PYTHON=%s/bin/python %s/scripts/run_cells.sh %s/build\n' \
         "$VENV" "$REFS" "$REFS"
 }
 
