@@ -9,6 +9,7 @@ FFCL alone, in milliseconds. Every number is a pure function of the cell files u
 - **Datasets**: the 7 generated sets of `MakeClusteringDatasets.py`, 10 000 samples each, at 1, 2, 3, 4 and 10 features. `kmedoids` and the single-tree MST are capped at 5 000 samples.
 - **Leaf size**: `max(16, sqrt(n)/3)` — 33 at 10 000 samples and 23 at the 5 000-sample cap.
 - **Threads**: 1 and 6, pinned with `taskset` to one hardware thread per physical core, `OMP_NUM_THREADS=N OMP_PROC_BIND=true OMP_PLACES=cores`.
+- **Snapshot, not a build artefact.** These tables describe one run on one machine. The cell files under `benchmark/bin/results/cells/` are gitignored, so a fresh clone cannot regenerate them without re-running the cells. Any single cell can be recomputed with the per-cell command below and the whole document regenerated from the cell store.
 
 ## What each row times
 

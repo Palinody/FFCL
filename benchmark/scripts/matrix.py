@@ -117,12 +117,18 @@ REFERENCE_ALGORITHMS = {
     "sklearn_extra": {"kmedoids": ("kmedoids", "full")},
 }
 
-# Rows that are not like-for-like: the library does strictly less work than a full HDBSCAN, or a
-# different MST. Shown but excluded from the winner column.
+# Rows where the library does produce a result for the same stage, but with a documented caveat.
+# Shown with a dagger and excluded from the winner column.
 PARTIAL = {
-    ("arborx", "hdbscan"): "dendrogram only, no flat labels",
-    ("pargeo", "hdbscan"): "MST + dendrogram only, no flat labels",
     ("mlpack", "mst"): "plain Euclidean MST, not mutual reachability",
+}
+
+# Rows where the library does not implement the stage at all: the cell measures a shorter pipeline, so
+# printing a ratio would claim a result the library never computed. The cell is shown as a dash and the
+# library is compared in the row it does complete instead (the dendrogram row).
+INCOMPLETE = {
+    ("arborx", "hdbscan"): "stops at the dendrogram, no flat labels",
+    ("pargeo", "hdbscan"): "stops at the dendrogram, no flat labels",
 }
 
 # The reference libraries that scale with threads. The rest, and every Python row, are single

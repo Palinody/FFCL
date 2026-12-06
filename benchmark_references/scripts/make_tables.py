@@ -40,8 +40,10 @@ REF_CELLS = os.environ.get("FFCL_REF_CELLS_DIR") or os.path.join(
 )
 README_PATH = os.path.join(REFERENCES_DIR, "README.md")
 
-# Column order: FFCL first, then the measured references grouped by how often they appear.
+# Column order: FFCL first, then the references. Every table carries all of them, with a dash where a
+# library was not measured, so a reader scanning down the document never re-reads a header.
 REFERENCE_ORDER = ["pico_tree", "arborx", "pdbscan", "pargeo", "mlpack", "sklearn"]
+COLUMNS         = ["ffcl"] + REFERENCE_ORDER
 
 
 def geometric_mean_ms(rows):
@@ -112,19 +114,32 @@ def fmt_ms(value):
     return f"{value:.2f}" if value >= 1 else f"{value:.6f}"
 
 
-def row_label(algorithm, k):
-    return f"{algorithm} k={k}" if k else algorithm
+def row_label(algorithm, k, row=None):
+    """The workload label, with a double dagger when the row has no reference cell at all."""
+    label = f"{algorithm} k={k}" if k else algorithm
+    if row is not None and all(cell == "—" for cell in row[1:-1]):
+        label += " ‡"
+    return label
 
 
 def value(cells, library, algorithm, k, dim, n, threads):
     return cells.get((library, algorithm, k, dim, n, threads))
 
 
+def complete_references(algorithm):
+    """The measured references that actually finish this stage, in display order."""
+    return [
+        library
+        for library in matrix.SELECTED_REFERENCES.get(algorithm, [])
+        if (library, algorithm) not in matrix.INCOMPLETE
+    ]
+
+
 def libraries_for(algorithm, dim, threads):
-    """The measured reference libraries for this row, in display order."""
+    """The comparable reference libraries for this row, in display order."""
     libraries = []
     for library in REFERENCE_ORDER:
-        if library not in matrix.SELECTED_REFERENCES.get(algorithm, []):
+        if library not in complete_references(algorithm):
             continue
         if threads == 6 and library not in matrix.PARALLEL_LIBRARIES:
             continue
@@ -138,41 +153,62 @@ def libraries_for(algorithm, dim, threads):
     return libraries
 
 
+def header(leading):
+    """One uniform column set for every table: the leading columns, every library, the winner."""
+    return leading + [matrix.SHORT[library] for library in COLUMNS] + ["winner"]
+
+
+def row_cells(cells, algorithm, k, dim, n, threads):
+    """The FFCL cell, one cell per reference column, and the winner cell, for one table row."""
+    ffcl_ms = value(cells, "ffcl", algorithm, k, dim, n, threads)
+    # FFCL is its own baseline: its ratio is 1.00 and it is an entrant like any other, so it wins every
+    # row it was measured in that no complete reference beats (including the rows with no reference).
+    best = ("ffcl", 1.0, ffcl_ms) if ffcl_ms is not None else None
+
+    row = [f"1.00 ({fmt_ms(ffcl_ms)} ms)" if ffcl_ms is not None else "—"]
+    for library in REFERENCE_ORDER:
+        library_ms = value(cells, library, algorithm, k, dim, n, threads)
+        if library_ms is None or ffcl_ms is None or (library, algorithm) in matrix.INCOMPLETE:
+            row.append("—")
+            continue
+        ratio = ffcl_ms / library_ms
+        text  = f"{ratio:.2f}"
+        if (library, algorithm) in matrix.PARTIAL:
+            text += " †"
+        elif best is None or ratio > best[1]:
+            # strictly greater, so a reference tying FFCL at 1.00 leaves FFCL as the winner
+            best = (library, ratio, library_ms)
+        row.append(text)
+
+    if best is None:
+        row.append("—")
+    else:
+        row.append(f"**{matrix.SHORT[best[0]]}** ({best[1]:.2f}×, {fmt_ms(best[2])} ms)")
+    return row
+
+
 def table(cells, dim, n, threads):
     algorithms = [a for a in matrix.ROW_ORDER if a not in matrix.CAP_ALGORITHMS]
-    libraries = []
-    for algorithm in algorithms:
-        for library in libraries_for(algorithm, dim, threads):
-            if library not in libraries:
-                libraries.append(library)
-
-    header = ["workload", "ffcl"] + [matrix.SHORT[lib] for lib in libraries] + ["winner"]
-    lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+    lines      = ["| " + " | ".join(header(["workload"])) + " |", "|" + "---|" * (len(COLUMNS) + 2)]
 
     for algorithm in algorithms:
         ks = matrix.KS if algorithm in matrix.K_DEPENDENT else [0]
         for k in ks:
-            ffcl_ms = value(cells, "ffcl", algorithm, k, dim, n, threads)
-            row = [f"1.00 ({fmt_ms(ffcl_ms)} ms)" if ffcl_ms else "—"]
-            best_library, best_ratio, best_ms = None, None, None
-            for library in libraries:
-                library_ms = value(cells, library, algorithm, k, dim, n, threads)
-                if ffcl_ms is None or library_ms is None:
-                    row.append("—")
-                    continue
-                ratio = ffcl_ms / library_ms
-                text = f"{ratio:.2f}"
-                if (library, algorithm) in matrix.PARTIAL:
-                    text += " †"
-                else:
-                    if best_ratio is None or ratio > best_ratio:
-                        best_library, best_ratio, best_ms = library, ratio, library_ms
-                row.append(text)
-            if best_library is None:
-                row.append("—")
-            else:
-                row.append(f"**{matrix.SHORT[best_library]}** ({best_ratio:.2f}×, {fmt_ms(best_ms)} ms)")
-            lines.append(f"| {row_label(algorithm, k)} | " + " | ".join(row) + " |")
+            row = row_cells(cells, algorithm, k, dim, n, threads)
+            lines.append(f"| {row_label(algorithm, k, row)} | " + " | ".join(row) + " |")
+    return "\n".join(lines)
+
+
+def capped_table(cells, threads, dims):
+    """The 5 000-sample rows, with the same library columns as the tables above."""
+    lines = [
+        "| " + " | ".join(header(["dim", "workload"])) + " |",
+        "|" + "---|" * (len(COLUMNS) + 3),
+    ]
+    for dim in dims:
+        for algorithm, k in (("mst_single", 2), ("kmedoids", 0)):
+            row = row_cells(cells, algorithm, k, dim, matrix.CAP_SAMPLES, threads)
+            lines.append(f"| {dim} | {row_label(algorithm, k, row)} | " + " | ".join(row) + " |")
     return "\n".join(lines)
 
 
@@ -202,11 +238,23 @@ def findings(cells):
         per_workload.setdefault(algorithm, []).append(rank)
 
     if comparable:
+        ffcl_only_rows = sum(
+            1
+            for (library, algorithm, k, dim, n, threads) in cells
+            if library == "ffcl" and not libraries_for(algorithm, dim, threads)
+        )
         out.append(
             f"FFCL is fastest in **{wins} of {comparable}** comparable cells, median rank "
             f"**{sorted(ranks)[len(ranks) // 2]}**, median "
             f"**{math.exp(sum(math.log(x) for x in off_best) / len(off_best)):.2f}×** off the best "
             "measured library."
+        )
+        out.append("")
+        out.append(
+            f"The other **{ffcl_only_rows}** rows (‡) have no reference cell at all, so FFCL is the only "
+            f"entrant and wins them by default. That is what takes the winner column from {wins} to "
+            f"{wins + ffcl_only_rows} of {comparable + ffcl_only_rows}. They are excluded from the "
+            "ranks below, which compare measured libraries only."
         )
         out.append("")
         out.append("| workload | FFCL median rank | fastest measured reference |")
@@ -242,7 +290,7 @@ def findings(cells):
     out.append("| workload | against | FFCL speedup (geometric mean) | cells |")
     out.append("|---|---|---|---|")
     for algorithm in matrix.ROW_ORDER:
-        for other in matrix.SELECTED_REFERENCES.get(algorithm, []):
+        for other in complete_references(algorithm):
             ratios = []
             for (lib, alg, k, dim, n, threads), ffcl_ms in cells.items():
                 if lib != "ffcl" or alg != algorithm:
@@ -344,20 +392,36 @@ def main():
     lines.append(
         "- **Conventions**: kNN 1 000 queries at k = 2; radius 1 000 queries at radius 0.5; DBSCAN "
         "radius 0.5 with `min_pts` = 5 (FFCL at `min_samples` = 4); HDBSCAN `min_cluster_size` = 20; "
-        "KMeans 8 centroids, k-means++ / `n_init=1`; KMedoids 8 medoids, FasterPAM. `k` is the "
-        "mutual-reachability k of the MST, dendrogram, condensed and HDBSCAN rows only."
+        "KMeans 8 centroids; KMedoids 8 medoids, FasterPAM. `k` is the mutual-reachability k of the "
+        "MST, dendrogram, condensed and HDBSCAN rows only. The KMeans rows are **not** a "
+        "like-for-like workload — see the note under the tables."
     )
     lines.append(
-        "- **† marks a partial row**: ArborX's and pargeo's HDBSCAN stop at the dendrogram, and "
-        "mlpack's MST is a plain Euclidean one. Partial rows are shown but excluded from the winner "
-        "column."
+        "- **† marks a partial row**: the library produces a result for the same stage but with a "
+        "documented caveat. mlpack's MST is a plain Euclidean one, not a mutual-reachability one. "
+        "Partial rows are shown but excluded from the winner column."
+    )
+    lines.append(
+        "- **‡ marks a row with no reference cell at all**, so FFCL is the only entrant and wins it by "
+        "default. That covers `condensed`, `hdbscan`, `mst_single` and `kmedoids`, which no measured "
+        "reference implements, and the six-thread `kmeans` rows, whose references are single-threaded. "
+        "ArborX's and pargeo's HDBSCAN stop at the dendrogram (no condensed tree, no flat labels), so "
+        "their `hdbscan` cells are dashes rather than ratios against a shorter pipeline; the "
+        "`dendrogram` row is the like-for-like comparison of all three."
+    )
+    lines.append(
+        "- **Snapshot, not a build artefact.** The tables describe one run on one machine. The cell "
+        "files under `benchmark_references/bin/results/cells/` and `benchmark/bin/results/cells/` are "
+        "gitignored, so a fresh clone cannot regenerate these numbers without re-running the cells. "
+        "Any single cell can be recomputed with the per-cell command below and the whole document "
+        "regenerated from the cell store."
     )
     lines.append(
         "- **Two references per family.** This pass measures the two best libraries for each "
         "workload: pico_tree and ArborX for build/kNN/radius, ArborX and pdbscan for DBSCAN, ArborX "
-        "and pargeo for MST/dendrogram/HDBSCAN, mlpack and sklearn for KMeans. KMedoids has no "
-        "reference here. nanoflann, FLANN, scipy, the Python `hdbscan` and sklearn_extra still build "
-        "and can be measured one cell at a time with the per-cell CLI below."
+        "and pargeo for MST/dendrogram, mlpack and sklearn for KMeans. KMedoids has no reference "
+        "here. nanoflann, FLANN, scipy, the Python `hdbscan` and sklearn_extra still build and can be "
+        "measured one cell at a time with the per-cell CLI below."
     )
     lines.append("")
 
@@ -375,24 +439,51 @@ def main():
                 lines.append(table(cells, dim, n, threads))
                 lines.append("")
 
+    lines.append("## KMeans: what each side actually runs")
+    lines.append("")
+    lines.append(
+        "The `kmeans` rows are the one place the two sides do not run the same workload, so the ratios "
+        "are indicative rather than like-for-like. All three use 8 centroids and minimise the same "
+        "Lloyd objective, but:"
+    )
+    lines.append("")
+    lines.append("| | initial centroids | iteration cap | convergence test | precision |")
+    lines.append("|---|---|---|---|---|")
+    lines.append(
+        "| FFCL | k-means++, `n_init` = 1 | `max_iter` = 100 | centroids unchanged (tolerance 0) | float |"
+    )
+    lines.append(
+        "| sklearn | k-means++, `n_init` = 1 | `max_iter` = 100 | centroid shift ≤ `tol` = 1e-4 | double |"
+    )
+    lines.append(
+        "| mlpack | random sampled points (`SampleInitialization`, the `mlpack::KMeans<>` default — "
+        "**not** k-means++) | `max_iterations` = 1000 | centroid shift norm ≤ 1e-5 | double |"
+    )
+    lines.append("")
+    lines.append(
+        "FFCL and sklearn therefore agree on the starting centroids and the cap, and differ only in "
+        "the stopping rule (exact equality against 1e-4) and in precision. mlpack starts from a "
+        "different set of centroids and is capped ten times higher, so its ratio measures a different "
+        "search rather than a faster implementation of the same one. FFCL also runs Hamerly's "
+        "accelerated iteration where both references run plain Lloyd; that changes the cost per "
+        "iteration, not the result. The adapters were left at each library's own defaults rather than "
+        "retuned, and the cells were not re-run for this note."
+    )
+    lines.append("")
+
     if any(c[1] == matrix.CAP_SAMPLES for c in present):
         lines.append("## Capped rows, 5 000 samples")
         lines.append("")
         lines.append(
             "The single-tree MST is quadratic in the sample count and KMedoids builds a full "
             "distance matrix, so both are measured at 5 000 samples only. The single-tree MST is at "
-            "k = 2. Neither has a reference in this pass."
+            "k = 2. Neither has a reference in this pass, so both rows are FFCL-only (‡)."
         )
         lines.append("")
         for threads in matrix.THREADS:
             lines.append(f"### {threads} thread{'s' if threads > 1 else ''}")
             lines.append("")
-            lines.append("| dim | mst_single k=2 | kmedoids |")
-            lines.append("|---|---|---|")
-            for dim in dims:
-                single = value(cells, "ffcl", "mst_single", 2, dim, matrix.CAP_SAMPLES, threads)
-                medoids = value(cells, "ffcl", "kmedoids", 0, dim, matrix.CAP_SAMPLES, threads)
-                lines.append(f"| {dim} | {fmt_ms(single)} | {fmt_ms(medoids)} |")
+            lines.append(capped_table(cells, threads, dims))
             lines.append("")
 
     lines.append(findings(cells))
@@ -481,19 +572,22 @@ def main():
     )
     lines.append(
         "- **ArborX's HDBSCAN stops at the dendrogram** (no flat-cluster extraction) and **pargeo's "
-        "stops at the dendrogram** (no condensed tree, no labels), so both are marked †. There is no "
-        "full HDBSCAN reference in this pass; the Python `hdbscan` row can be added per cell."
+        "stops at the dendrogram** (no condensed tree, no labels). Neither computes HDBSCAN, so their "
+        "`hdbscan` cells are dashes rather than daggers: a ratio there would claim a result they never "
+        "produced. They are compared in the `dendrogram` row instead, which all three complete. There "
+        "is no full HDBSCAN reference in this pass; the Python `hdbscan` row can be added per cell."
     )
     lines.append(
         "- **ArborX runs in single precision.** `ArborX::Point<D>` is `float` by default and the "
         "mutual-reachability code hardcodes `float` core distances. The adapter converts the double "
-        "datasets once, outside the timed region; every other library and FFCL use double."
+        "datasets once, outside the timed region; every other library and FFCL use double in the tree "
+        "rows. FFCL's KMeans is `float` too — see the KMeans note above."
     )
     lines.append(
         "- **Empty cells on purpose**: pargeo and pdbscan have no 1-D row (pargeo instantiates "
-        "`hdbscan<dim>()` for dim 2 to 20, pdbscan's grid needs two features); ArborX's DBSCAN is "
-        "grid based and refuses more than a handful of dimensions; pico_tree is a kNN/radius index "
-        "only."
+        "`hdbscan<dim>()` for dim 2 to 20, pdbscan's grid needs two features); pargeo's WSPD collapses "
+        "at 10 features, so only its k = 2 cell is measured there; ArborX's DBSCAN is grid based and "
+        "refuses more than a handful of dimensions; pico_tree is a kNN/radius index only."
     )
     lines.append(
         "- **One executable per library**, because linking mlpack/armadillo next to nanoflann slowed "

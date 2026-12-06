@@ -119,6 +119,12 @@ def main():
         "- **Threads**: 1 and 6, pinned with `taskset` to one hardware thread per physical core, "
         "`OMP_NUM_THREADS=N OMP_PROC_BIND=true OMP_PLACES=cores`."
     )
+    lines.append(
+        "- **Snapshot, not a build artefact.** These tables describe one run on one machine. The cell "
+        "files under `benchmark/bin/results/cells/` are gitignored, so a fresh clone cannot regenerate "
+        "them without re-running the cells. Any single cell can be recomputed with the per-cell "
+        "command below and the whole document regenerated from the cell store."
+    )
     lines.append("")
     lines.append("## What each row times")
     lines.append("")
