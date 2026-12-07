@@ -26,6 +26,10 @@ namespace ffcl::common {
 // Whether `value` is neither NaN nor infinite. Integral types are always finite.
 template <feature_value T>
 auto is_finite_value(const T& value) noexcept -> bool {
+    static_assert(!std::is_floating_point_v<std::remove_cv_t<T>> || sizeof(T) == sizeof(std::uint32_t) ||
+                      sizeof(T) == sizeof(std::uint64_t),
+                  "is_finite_value: only 32- and 64-bit floating point types are supported.");
+
     if constexpr (!std::is_floating_point_v<std::remove_cv_t<T>>) {
         (void)value;
         return true;
