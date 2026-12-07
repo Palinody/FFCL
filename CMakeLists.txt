@@ -26,6 +26,8 @@ project(ffcl)
 #  Options:
 #    -DVERBOSE=true          print per-stage timings
 #    -DTHREADS_ENABLED=true  parallelise the independent loops with OpenMP
+#    -DFFCL_NATIVE_ARCH=ON   add -march=native (off by default: a binary built here must run on a robot computer)
+#    -DFFCL_SANITIZE=address,undefined  build the library, tests and benchmark with ASan and UBSan
 #
 #  Compilers: the library builds with g++ (16 or later, for <mdspan>) and with clang++ (21 or later, with
 #  either standard library). The unit tests and the benchmark are built with g++ only.
@@ -50,16 +52,15 @@ endif()
 # C++26, so a row is a `std::span` and the library keeps its own small vector.
 set(FFCL_CXX_STANDARD "23" CACHE STRING "C++ standard the library is built with (23 or 26)")
 
-# The fast-math flags. g++ keeps -Ofast. clang deprecates -Ofast, and with its finite-math assumption it folds
-# the library's comparisons against the infinity sentinel ("no distance yet") away, which breaks the
-# searches; -fno-finite-math-only keeps the rest of -ffast-math. g++ does not fold them, so its flags and
-# results are unchanged.
-if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-    set(FFCL_FAST_MATH_FLAGS -O3 -ffast-math -fno-finite-math-only)
-else()
-    set(FFCL_FAST_MATH_FLAGS -Ofast)
-endif()
-
+# -O3, not -Ofast. -Ofast implies -ffinite-math-only, under which the compiler is allowed to assume that no
+# value is NaN or infinite: std::isnan() and std::isfinite() are then folded to a constant and every NaN check
+# in the caller (and in this library) silently stops working. Depth images and stereo disparities contain NaN
+# routinely, so the default has to keep IEEE semantics. -O3 keeps the rest of the optimisation work and is
+# within a few percent of -Ofast on every measured row (see README).
+#
+# -march=native is behind FFCL_NATIVE_ARCH and off by default. A binary built on a desktop with it does not run
+# on an older or different CPU (a Jetson, a Graviton, a field laptop), which is the wrong default for a robot.
+# Turning it on is a deployment decision: build on the target, or for its exact -march.
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     message("Building in Debug mode")
     add_compile_options(-std=c++${FFCL_CXX_STANDARD} -g -pg -O0)
@@ -67,8 +68,7 @@ elseif(CMAKE_BUILD_TYPE STREQUAL "Release")
     message("Building in Release mode")
     add_compile_options(
         -std=c++${FFCL_CXX_STANDARD}
-        ${FFCL_FAST_MATH_FLAGS}
-        -march=native
+        ${FFCL_OPTIMIZATION_FLAGS}
         -Wall
         -Wextra
         -Werror
@@ -84,6 +84,25 @@ find_package(OpenMP REQUIRED)
 
 option(VERBOSE "Print the per-stage timings (tree build, MST, full pipeline)" OFF)
 option(THREADS_ENABLED "Parallelise the independent loops with OpenMP" OFF)
+option(FFCL_NATIVE_ARCH "Add -march=native: the binary then only runs on the CPU it was built for" OFF)
+set(FFCL_SANITIZE "" CACHE STRING "Sanitizers to build with, e.g. 'address,undefined'. Empty: none.")
+# The optimisation level of a Release build. -O3 is the default; -Ofast is what this project used to ship and is
+# kept reachable only so the cost of the change can be re-measured. Do not use -Ofast for a deployment build: it
+# turns off IEEE NaN and infinity semantics (see the comment above).
+set(FFCL_OPTIMIZATION_FLAGS "-O3" CACHE STRING "Optimisation flags for Release builds")
+
+if(FFCL_NATIVE_ARCH)
+    message("Building for the host CPU (-march=native): the binary will not run on a different CPU")
+    add_compile_options(-march=native)
+endif()
+
+if(FFCL_SANITIZE)
+    message("Building with sanitizers: ${FFCL_SANITIZE}")
+    # -fno-sanitize-recover=all turns a UBSan report into an abort instead of a warning on stderr, so a sanitizer
+    # finding fails a test instead of scrolling past in the log.
+    add_compile_options(-fsanitize=${FFCL_SANITIZE} -fno-omit-frame-pointer -fno-sanitize-recover=all -g)
+    add_link_options(-fsanitize=${FFCL_SANITIZE})
+endif()
 
 if(VERBOSE)
     add_definitions(-DVERBOSE=true)
@@ -323,6 +342,8 @@ if(MODE STREQUAL "gtest")
     test/src/kmeans/KMeansTest.cpp
     test/src/kmedoids/KMedoidsTest.cpp
     test/src/range_segmentation/RangeSegmentationTest.cpp
+
+    test/src/DegenerateInputTest.cpp
 )
 
     foreach(test_source ${FFCL_TEST_SOURCES})
@@ -366,7 +387,7 @@ if(MODE STREQUAL "gtest")
         PROPERTIES LABELS "search"
     )
     set_tests_properties(
-        DBSCANTest HDBSCANTest KMeansTest KMedoidsTest RangeSegmentationTest
+        DBSCANTest HDBSCANTest KMeansTest KMedoidsTest RangeSegmentationTest DegenerateInputTest
         PROPERTIES LABELS "clustering"
     )
 endif()
