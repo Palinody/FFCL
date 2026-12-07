@@ -14,6 +14,7 @@
 #include "ffcl/common/algorithms/Sorting.hpp"
 #include "ffcl/common/math/Arithmetic.hpp"
 #include "ffcl/common/math/Comparison.hpp"
+#include "ffcl/common/math/Finite.hpp"
 #include "ffcl/common/math/Infinity.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 #include "ffcl/common/math/heuristics/SilhouetteMethod.hpp"

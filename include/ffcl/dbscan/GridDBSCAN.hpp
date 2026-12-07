@@ -16,6 +16,7 @@
 #include "ffcl/common/Parallel.hpp"
 #include "ffcl/common/Views.hpp"
 
+#include "ffcl/common/math/Finite.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 
 #include "ffcl/datastruct/ConcurrentUnionFind.hpp"
@@ -148,6 +149,10 @@ auto GridDBSCAN<LabelType, Samples>::build(const Samples& samples) -> bool {
     if (!(radius_ > static_cast<DataType>(0))) {
         return false;
     }
+    // The grid keys are computed from the coordinates, so a NaN or an infinity would land in an arbitrary cell
+    // (or in undefined behaviour on the key cast). Reject it here rather than bucket it.
+    common::validate_finite_samples(samples);
+
     if (!grid_.build(samples, radius_)) {
         return false;
     }

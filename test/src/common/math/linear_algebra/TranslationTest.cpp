@@ -38,8 +38,14 @@ TEST(TranslationTest, ResultSizeMatchesTheRightRange) {
     const auto translated =
         linear_algebra::translate_right_range_to_origin(left, right);
 
-    // one vector per sample of the right range
-    EXPECT_EQ(translated.size(), 2u * 3u);
+    // one vector per sample of the right range, each translated by the origin
+    ASSERT_EQ(translated.size(), 2u * 3u);
+    EXPECT_NEAR(translated[0], 1.0f, 1e-6f);
+    EXPECT_NEAR(translated[1], 1.0f, 1e-6f);
+    EXPECT_NEAR(translated[2], 1.0f, 1e-6f);
+    EXPECT_NEAR(translated[3], 2.0f, 1e-6f);
+    EXPECT_NEAR(translated[4], 2.0f, 1e-6f);
+    EXPECT_NEAR(translated[5], 2.0f, 1e-6f);
 }
 
 }  // namespace

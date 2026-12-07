@@ -3,6 +3,7 @@
 #include "ffcl/common/Constraints.hpp"
 #include "ffcl/common/Json.hpp"
 #include "ffcl/common/Views.hpp"
+#include "ffcl/common/math/Finite.hpp"
 
 #include "ffcl/datastruct/bounds/Box.hpp"
 #include "ffcl/datastruct/tree/kdtree/KDNode.hpp"
@@ -173,6 +174,10 @@ class KDTree {
 
     NodePtr build(IndicesSpanType indices, std::size_t depth, BoundType& bound);
 
+    // Validate the samples and build the root box. Validation runs before the build so that non-finite input is
+    // rejected instead of being walked by the split policies.
+    static auto make_validated_bound(const IndicesSpanType& indices, const Samples& samples) -> BoundType;
+
     Options options_;
     // the caller's samples
     Samples samples_;
@@ -205,7 +210,7 @@ KDTree<Indices, Samples>::KDTree(Indices indices, Samples samples, const Options
   , n_nodes_{0}
   , nodes_{std::make_shared<std::vector<NodeType>>()}
   , node_segments_{std::make_shared<std::vector<SegmentType>>()}
-  , bound_{bounds::make_tight_bound(indices_, samples_)}
+  , bound_{make_validated_bound(indices_, samples_)}
   , root_{nullptr} {
     root_ = build(indices_, 0, bound_);
     // Replace every node's cell by the bounding box of its own samples. The cell is what the split produced and
@@ -215,6 +220,13 @@ KDTree<Indices, Samples>::KDTree(Indices indices, Samples samples, const Options
     tighten_bounds(root_);
     // the tree's own box is the root's tight box
     std::ranges::copy(root_->bound_, bound_.begin());
+}
+
+template <mutable_indices_span Indices, tree_samples_view Samples>
+auto KDTree<Indices, Samples>::make_validated_bound(const IndicesSpanType& indices, const Samples& samples) -> BoundType {
+    common::validate_finite_samples(samples);
+
+    return bounds::make_tight_bound(indices, samples);
 }
 
 template <mutable_indices_span Indices, tree_samples_view Samples>

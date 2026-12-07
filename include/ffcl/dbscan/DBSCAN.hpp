@@ -4,6 +4,7 @@
 #include "ffcl/common/Parallel.hpp"
 #include "ffcl/common/Views.hpp"
 
+#include "ffcl/common/math/Finite.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 
 #include "ffcl/search/buffer/Unsorted.hpp"
@@ -222,6 +223,10 @@ auto DBSCAN<Indexer>::predict(const SamplesViewType&           samples,
     if (n_samples == 0) {
         return std::vector<LabelType>{};
     }
+
+    // Both paths below assume finite coordinates: the grid derives cell keys from them and the tree splits on
+    // them. Reject non-finite samples once, here, so neither path has to.
+    common::validate_finite_samples(samples);
 
     if (auto grid_predictions = predict_grid(samples)) {
         return std::move(*grid_predictions);

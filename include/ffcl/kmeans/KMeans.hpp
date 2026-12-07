@@ -4,6 +4,7 @@
 #include "ffcl/common/Views.hpp"
 #include "ffcl/common/algorithms/RestartDriver.hpp"
 #include "ffcl/common/math/Comparison.hpp"
+#include "ffcl/common/math/Finite.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 #include "ffcl/common/math/random/Distributions.hpp"
 #include "ffcl/common/math/random/Sampling.hpp"
@@ -161,6 +162,16 @@ template <typename Data>
 template <template <typename> class KMeansAlgorithm, typename Samples, typename Function>
     requires floating_samples_view<Samples> && std::same_as<feature_type_t<Samples>, Data>
 std::vector<Data> KMeans<Data>::fit(const Samples& samples, const Function& centroids_initializer) {
+    const std::size_t n_samples = ffcl::n_samples(samples);
+
+    // An empty input has no centroids to place. Returning an empty result keeps `fit` total; a caller that then
+    // calls `predict` gets an empty label vector rather than a read past the end.
+    if (n_samples == 0) {
+        centroids_.clear();
+        return centroids_;
+    }
+    common::validate_finite_samples(samples);
+
     // the initial centroids of every restart (`options_.n_init_` of them), or the given ones once
     auto centroids_candidates = std::vector<std::vector<Data>>();
 
@@ -218,12 +229,23 @@ std::vector<Data> KMeans<Data>::fit(const Samples& samples) {
 template <typename Data>
 template <floating_samples_view Samples>
 std::vector<Data> KMeans<Data>::forward(const Samples& samples) const {
+    if (centroids_.empty() || ffcl::n_samples(samples) == 0) {
+        return {};
+    }
+    common::validate_finite_samples(samples);
+
     return kmeans::utils::samples_to_nearest_centroid_distances(samples, centroids_);
 }
 
 template <typename Data>
 template <floating_samples_view Samples>
 std::vector<std::size_t> KMeans<Data>::predict(const Samples& samples) const {
+    // nothing was fitted (an empty input) or there is nothing to label
+    if (centroids_.empty() || ffcl::n_samples(samples) == 0) {
+        return {};
+    }
+    common::validate_finite_samples(samples);
+
     return kmeans::utils::samples_to_nearest_centroid_indices(samples, centroids_);
 }
 

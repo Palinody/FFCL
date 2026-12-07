@@ -123,6 +123,12 @@ auto HDBSCAN<Indexer>::predict_impl(ForwardedIndexer&& indexer) const {
     using CondensedClusterTreeType        = datastruct::CondensedClusterTree<IndexType, ValueType>;
     using CondensedClusterTreeOptionsType = typename CondensedClusterTreeType::Options;
 
+    // An empty input has no hierarchy to build. Without this the Boruvka builder reserves for a tree over zero
+    // samples and throws from `std::vector::reserve`.
+    if (indexer.n_samples() == 0) {
+        return std::vector<IndexType>{};
+    }
+
     const auto boruvkas_algorithm =
         BoruvkasAlgorithm<Indexer>(BoruvkasAlgorithmOptionsType().k_nearest_neighbors(options_.k_nearest_neighbors_));
 
