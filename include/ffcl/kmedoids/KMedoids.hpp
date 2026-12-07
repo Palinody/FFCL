@@ -19,6 +19,7 @@
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <string>
 #include <tuple>
 #include <vector>
 
@@ -155,6 +156,21 @@ std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(
     const SamplesIterator& samples_range_first,
     const SamplesIterator& samples_range_last,
     std::size_t            n_features) {
+    const std::size_t n_samples = common::get_n_samples(samples_range_first, samples_range_last, n_features);
+
+    // An empty input has no medoid to pick. Returning an empty result keeps `fit` total.
+    if (n_samples == 0) {
+        medoids_.clear();
+        return medoids_;
+    }
+    // The medoids are distinct sample indices, so there have to be at least `n_medoids_` samples. This
+    // used to abort inside the random index draw; a clear exception says what is wrong.
+    if (n_medoids_ > n_samples) {
+        throw std::invalid_argument("FFCL: KMedoids needs n_medoids <= n_samples (" + std::to_string(n_medoids_) +
+                                    " medoids requested for " + std::to_string(n_samples) + " samples).");
+    }
+    common::validate_finite_samples(samples_range_first, samples_range_last);
+
     using DatasetDescriptorType              = std::tuple<SamplesIterator, SamplesIterator, std::size_t>;
     DatasetDescriptorType dataset_descriptor = std::make_tuple(samples_range_first, samples_range_last, n_features);
 
@@ -226,6 +242,16 @@ template <typename Data, bool PrecomputePairwiseDistanceMatrix>
 template <template <typename> class KMedoidsAlgorithm, typename SamplesIterator>
 std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(
     const datastruct::PairwiseDistanceMatrix<SamplesIterator>& pairwise_distance_matrix) {
+    const std::size_t n_samples = pairwise_distance_matrix.n_rows();
+
+    if (n_samples == 0) {
+        medoids_.clear();
+        return medoids_;
+    }
+    if (n_medoids_ > n_samples) {
+        throw std::invalid_argument("FFCL: KMedoids needs n_medoids <= n_samples (" + std::to_string(n_medoids_) +
+                                    " medoids requested for " + std::to_string(n_samples) + " samples).");
+    }
     // contains the medoids indices for each tries which number is defined by options_.n_init_ if medoids_
     // werent already assigned
     auto medoids_candidates = std::vector<std::vector<std::size_t>>();
@@ -280,6 +306,11 @@ template <typename SamplesIterator>
 std::vector<Data> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::forward(const SamplesIterator& samples_range_first,
                                                                             const SamplesIterator& samples_range_last,
                                                                             std::size_t            n_features) const {
+    if (medoids_.empty() || samples_range_first == samples_range_last) {
+        return {};
+    }
+    common::validate_finite_samples(samples_range_first, samples_range_last);
+
     return pam::utils::samples_to_nearest_medoid_distances(samples_range_first,
                                                            samples_range_last,
                                                            n_features,
@@ -290,6 +321,9 @@ template <typename Data, bool PrecomputePairwiseDistanceMatrix>
 template <typename SamplesIterator>
 std::vector<Data> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::forward(
     const datastruct::PairwiseDistanceMatrix<SamplesIterator>& pairwise_distance_matrix) const {
+    if (medoids_.empty() || pairwise_distance_matrix.n_rows() == 0) {
+        return {};
+    }
     return pam::utils::samples_to_nearest_medoid_distances(pairwise_distance_matrix, medoids_);
 }
 
@@ -299,6 +333,11 @@ std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::predi
     const SamplesIterator& samples_range_first,
     const SamplesIterator& samples_range_last,
     std::size_t            n_features) const {
+    if (medoids_.empty() || samples_range_first == samples_range_last) {
+        return {};
+    }
+    common::validate_finite_samples(samples_range_first, samples_range_last);
+
     return pam::utils::samples_to_nth_nearest_medoid_indices(samples_range_first,
                                                              samples_range_last,
                                                              n_features,
@@ -309,6 +348,9 @@ template <typename Data, bool PrecomputePairwiseDistanceMatrix>
 template <typename SamplesIterator>
 std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::predict(
     const datastruct::PairwiseDistanceMatrix<SamplesIterator>& pairwise_distance_matrix) const {
+    if (medoids_.empty() || pairwise_distance_matrix.n_rows() == 0) {
+        return {};
+    }
     return pam::utils::samples_to_nearest_medoid_indices(pairwise_distance_matrix, medoids_);
 }
 

@@ -222,6 +222,10 @@ auto DBSCAN<Indexer>::predict(const SamplesIteratorType          samples_range_f
         return std::vector<LabelType>{};
     }
 
+    // Both paths below assume finite coordinates: the grid derives cell keys from them and the tree
+    // splits on them. Reject non-finite samples once, here, so neither path has to.
+    common::validate_finite_samples(samples_range_first, samples_range_last);
+
     if (auto grid_predictions = predict_grid(samples_range_first, n_samples, n_features)) {
         return std::move(*grid_predictions);
     }

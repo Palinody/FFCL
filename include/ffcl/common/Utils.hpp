@@ -11,6 +11,7 @@
 
 #include "ffcl/common/math/Arithmetic.hpp"
 #include "ffcl/common/math/Comparison.hpp"
+#include "ffcl/common/math/Finite.hpp"
 #include "ffcl/common/math/Infinity.hpp"
 
 #include <algorithm>

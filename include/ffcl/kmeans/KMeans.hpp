@@ -157,6 +157,16 @@ std::vector<Data> KMeans<Data>::fit(const SamplesIterator& samples_range_first,
                                     const SamplesIterator& samples_range_last,
                                     std::size_t            n_features,
                                     const Function&        centroids_initializer) {
+    const std::size_t n_samples = common::get_n_samples(samples_range_first, samples_range_last, n_features);
+
+    // An empty input has no centroids to place. Returning an empty result keeps `fit` total; a caller
+    // that then calls `predict` gets an empty label vector rather than a read past the end.
+    if (n_samples == 0) {
+        centroids_.clear();
+        return centroids_;
+    }
+    common::validate_finite_samples(samples_range_first, samples_range_last);
+
     // contains the centroids for each tries which number is defined by options_.n_init_ if centroids_ werent already
     // assigned
     auto centroids_candidates = std::vector<std::vector<Data>>();
@@ -237,6 +247,11 @@ template <typename SamplesIterator>
 std::vector<Data> KMeans<Data>::forward(const SamplesIterator& samples_range_first,
                                         const SamplesIterator& samples_range_last,
                                         std::size_t            n_features) const {
+    if (centroids_.empty() || samples_range_first == samples_range_last) {
+        return {};
+    }
+    common::validate_finite_samples(samples_range_first, samples_range_last);
+
     return kmeans::utils::samples_to_nearest_centroid_distances(samples_range_first,
                                                                 samples_range_last,
                                                                 n_features,
@@ -248,6 +263,12 @@ template <typename SamplesIterator>
 std::vector<std::size_t> KMeans<Data>::predict(const SamplesIterator& samples_range_first,
                                                const SamplesIterator& samples_range_last,
                                                std::size_t            n_features) const {
+    // nothing was fitted (an empty input) or there is nothing to label
+    if (centroids_.empty() || samples_range_first == samples_range_last) {
+        return {};
+    }
+    common::validate_finite_samples(samples_range_first, samples_range_last);
+
     return kmeans::utils::samples_to_nearest_centroid_indices(samples_range_first,
                                                               samples_range_last,
                                                               n_features,

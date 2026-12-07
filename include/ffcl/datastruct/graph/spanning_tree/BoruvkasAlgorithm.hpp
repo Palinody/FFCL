@@ -253,13 +253,19 @@ auto BoruvkasAlgorithm<Indexer>::make_tree(ForwardedIndexer&& indexer) const {
         const auto core_distances =
             datastruct::mst::make_static_core_distances(searcher, options_.k_nearest_neighbors_);
 
-        while (mst_builder.n_components() > 1) {
+        // A Boruvka step halves the number of components at worst, so `n_samples` steps always suffice on
+        // finite input. The bound is a safety net: a non-finite edge weight would otherwise leave the
+        // component count unchanged and spin here forever.
+        for (std::size_t step = 0; step <= searcher.n_samples() && mst_builder.n_components() > 1; ++step) {
             step_sequential(searcher, &core_distances, mst_builder);
         }
     } else {
-        while (mst_builder.n_components() > 1) {
+        for (std::size_t step = 0; step <= searcher.n_samples() && mst_builder.n_components() > 1; ++step) {
             step_sequential(searcher, mst_builder);
         }
+    }
+    if (mst_builder.n_components() > 1) {
+        throw std::runtime_error("FFCL: Boruvka did not converge; the samples are not finite.");
     }
     return std::move(mst_builder).minimum_spanning_tree();
 }
@@ -488,7 +494,9 @@ auto BoruvkasAlgorithm<Indexer>::make_tree_2(ForwardedIndexer&& indexer) const {
                                                                                   forest.get_union_find_const_ref(),
                                                                                   squared_core_distances.data())));
         }
-        while (forest.n_components() > 1) {
+        // A Boruvka step halves the number of components at worst, so `n_samples` steps always suffice on
+        // finite input; the bound is a safety net against a non-finite weight that never merges.
+        for (std::size_t step = 0; step <= searcher.n_samples() && forest.n_components() > 1; ++step) {
             step_dual_tree_parallel(searcher,
                                     squared_core_distances,
                                     query_nodes,
@@ -496,11 +504,17 @@ auto BoruvkasAlgorithm<Indexer>::make_tree_2(ForwardedIndexer&& indexer) const {
                                     component_shortest_edges,
                                     forest);
         }
+        if (forest.n_components() > 1) {
+            throw std::runtime_error("FFCL: Boruvka did not converge; the samples are not finite.");
+        }
         return std::move(forest).minimum_spanning_tree();
     }
 #endif
-    while (forest.n_components() > 1) {
+    for (std::size_t step = 0; step <= searcher.n_samples() && forest.n_components() > 1; ++step) {
         step_dual_tree_sequential(searcher, squared_core_distances, component_shortest_edges, forest);
+    }
+    if (forest.n_components() > 1) {
+        throw std::runtime_error("FFCL: Boruvka did not converge; the samples are not finite.");
     }
     return std::move(forest).minimum_spanning_tree();
 }

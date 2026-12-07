@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <type_traits>
 #include <vector>
 
@@ -168,6 +169,48 @@ TEST(DistancesTest, FromOriginDistancesReturnValues) {
     const auto& unsigned_reference = unsigned_distance;
     EXPECT_EQ(signed_reference, 6);
     EXPECT_EQ(unsigned_reference, 9u);
+}
+
+// NaN has to survive the distance kernels: a caller that wants to filter invalid depth pixels reads
+// the distance and tests it. Under `-Ofast` (`-ffast-math` implies `-ffinite-math-only`) the compiler is
+// allowed to assume no value is NaN, folds `std::isnan()` to `false` and this test fails. It is the
+// regression test for the flag change from `-Ofast` to `-O3`: if the default ever goes back to a
+// finite-math build, this is the first thing that breaks.
+TEST(DistancesTest, NaNPropagatesThroughTheSquaredEuclideanDistance) {
+    const auto nan            = std::numeric_limits<float>::quiet_NaN();
+    const auto with_nan       = std::vector<float>{nan, 0.0f};
+    const auto finite_sample  = std::vector<float>{0.0f, 0.0f};
+
+    const auto squared_distance = heuristics::squared_euclidean_distance(
+        with_nan.begin(), with_nan.end(), finite_sample.begin(), finite_sample.end());
+
+    EXPECT_TRUE(std::isnan(squared_distance))
+        << "the squared distance to a NaN sample is " << squared_distance
+        << "; if this fails the build is using -ffinite-math-only";
+}
+
+// The library's own finiteness test reads the exponent bits, so it keeps working even when
+// std::isnan() has been folded away by a fast-math build.
+TEST(DistancesTest, FiniteValueTestIsExactForNaNAndInfinity) {
+    const auto nan     = std::numeric_limits<float>::quiet_NaN();
+    const auto inf     = std::numeric_limits<float>::infinity();
+    const auto maximum = std::numeric_limits<float>::max();
+
+    EXPECT_FALSE(ffcl::common::is_finite_value(nan));
+    EXPECT_FALSE(ffcl::common::is_finite_value(inf));
+    EXPECT_FALSE(ffcl::common::is_finite_value(-inf));
+    EXPECT_TRUE(ffcl::common::is_finite_value(0.0f));
+    EXPECT_TRUE(ffcl::common::is_finite_value(maximum));
+    EXPECT_TRUE(ffcl::common::is_finite_value(-maximum));
+
+    const auto double_nan = std::numeric_limits<double>::quiet_NaN();
+    const auto double_inf = std::numeric_limits<double>::infinity();
+    EXPECT_FALSE(ffcl::common::is_finite_value(double_nan));
+    EXPECT_FALSE(ffcl::common::is_finite_value(double_inf));
+    EXPECT_TRUE(ffcl::common::is_finite_value(1.0));
+
+    // integral features cannot be non-finite
+    EXPECT_TRUE(ffcl::common::is_finite_value(42));
 }
 
 }  // namespace

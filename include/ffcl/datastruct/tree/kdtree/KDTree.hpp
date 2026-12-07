@@ -184,6 +184,14 @@ class KDTree {
     void serialize(const fs::path& filepath) const;
 
   private:
+    // Validate the samples and build the root box. Validation runs before the build so that non-finite
+    // input is rejected instead of being walked by the split policies.
+    static auto make_validated_bound(const IndicesIterator& indices_range_first,
+                                     const IndicesIterator& indices_range_last,
+                                     const SamplesIterator& samples_range_first,
+                                     const SamplesIterator& samples_range_last,
+                                     std::size_t            n_features) -> BoundType;
+
     // Recompute every node's bound from its subtree's samples, children before parents.
     void tighten_bounds(NodePtr kdnode);
 
@@ -252,11 +260,11 @@ KDTree<IndicesIterator, SamplesIterator>::KDTree(IndicesIterator indices_range_f
   , n_nodes_{0}
   , nodes_{std::make_shared<std::vector<NodeType>>()}
   , node_segments_{std::make_shared<std::vector<SegmentType>>()}
-  , bound_{make_tight_bound<IndicesIteratorType, SamplesIteratorType, BoundType>(indices_range_first,
-                                                                                 indices_range_last,
-                                                                                 samples_range_first_,
-                                                                                 samples_range_last_,
-                                                                                 n_features_)}
+  , bound_{make_validated_bound(indices_range_first,
+                               indices_range_last,
+                               samples_range_first_,
+                               samples_range_last_,
+                               n_features_)}
   , root_{build(indices_range_first,
                 indices_range_last,
                 (*options_.axis_selection_policy_ptr_)(indices_range_first,
@@ -303,6 +311,18 @@ KDTree<IndicesIterator, SamplesIterator>::KDTree(KDTree&& other) noexcept
   , node_segments_{std::move(other.node_segments_)}
   , bound_{std::move(other.bound_)}
   , root_{std::move(other.root_)} {}
+
+template <typename IndicesIterator, typename SamplesIterator>
+auto KDTree<IndicesIterator, SamplesIterator>::make_validated_bound(const IndicesIterator& indices_range_first,
+                                                                   const IndicesIterator& indices_range_last,
+                                                                   const SamplesIterator& samples_range_first,
+                                                                   const SamplesIterator& samples_range_last,
+                                                                   std::size_t n_features) -> BoundType {
+    common::validate_finite_samples(samples_range_first, samples_range_last);
+
+    return make_tight_bound<IndicesIteratorType, SamplesIteratorType, BoundType>(
+        indices_range_first, indices_range_last, samples_range_first, samples_range_last, n_features);
+}
 
 template <typename IndicesIterator, typename SamplesIterator>
 void KDTree<IndicesIterator, SamplesIterator>::tighten_bounds(NodePtr kdnode) {

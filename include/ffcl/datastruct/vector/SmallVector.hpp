@@ -71,14 +71,14 @@ class SmallVector {
 
     SmallVector& operator=(SmallVector&& other) noexcept {
         if (this != &other) {
-            clear();
+            release();
             move_from(std::move(other));
         }
         return *this;
     }
 
     ~SmallVector() {
-        clear();
+        release();
     }
 
     auto size() const -> std::size_t {
@@ -270,6 +270,19 @@ class SmallVector {
             other.capacity_ = N;
         }
         other.size_ = 0;
+    }
+
+    // Give up the heap block, if there is one, and go back to the inline storage. The values are
+    // trivially destructible, so nothing has to be destroyed first. `clear()` only resets the size, the
+    // way `std::vector::clear` does; this is the one that frees, and the destructor has to call it or a
+    // spilled vector leaks its block.
+    void release() {
+        if (!is_inline()) {
+            ::operator delete(data_);
+        }
+        data_     = inline_data();
+        size_     = 0;
+        capacity_ = N;
     }
 };
 

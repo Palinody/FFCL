@@ -142,6 +142,11 @@ auto GridDBSCAN<LabelType, DataType, SamplesIterator>::build(const SamplesIterat
     if (n_features == 0 || n_features > kMaxGridFeatures || !(radius_ > static_cast<DataType>(0))) {
         return false;
     }
+    // The grid keys are computed from the coordinates, so a NaN or an infinity would land in an
+    // arbitrary cell (or in undefined behaviour on the key cast). Reject it here rather than bucket it.
+    common::validate_finite_samples(samples_range_first,
+                                    samples_range_first + static_cast<std::ptrdiff_t>(n_samples * n_features));
+
     if (!grid_.build(samples_range_first, n_samples, n_features, radius_)) {
         return false;
     }
