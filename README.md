@@ -421,8 +421,8 @@ Release builds use `-O3`, not `-Ofast`, and do **not** pass `-march=native` unle
 **`-Ofast` is wrong for this library.** It implies `-ffinite-math-only`, under which the compiler may
 assume that no value is NaN or infinite. `std::isnan()` and `std::isfinite()` are then folded to a
 constant and every NaN check in your code — and in the validation above — silently stops working. It also
-folds the library's own comparisons against the infinity sentinel, which is why the clang build used to
-need `-fno-finite-math-only`. `-O3` keeps IEEE semantics and needs no such workaround. The regression test
+folds the library's own comparisons against the infinity sentinel, which is why a clang build needs
+`-fno-finite-math-only` alongside it. `-O3` keeps IEEE semantics and needs no such workaround. The regression test
 is `DistancesTest.NaNPropagatesThroughTheSquaredEuclideanDistance`: it passes under `-O3` and fails under
 `-Ofast`.
 
@@ -458,7 +458,7 @@ single-tree MST 21%, kNN 8% and radius search 6%. Tree construction is 6% *faste
 at **44% slower**: `-Ofast` lets the compiler reassociate and vectorise the distance and centroid
 reductions, which `-O3` may not do because it has to preserve IEEE rounding. Most of the KMeans gap is the
 `-Ofast` half; the rest is `-march=native`. If KMeans throughput matters more to you than NaN semantics,
-`-DFFCL_OPTIMIZATION_FLAGS=-Ofast` still builds the old way — but then filter non-finite samples
+`-DFFCL_OPTIMIZATION_FLAGS=-Ofast` still builds with it — but then filter non-finite samples
 yourself, because the library's own validation is compiled away.
 
 On a robot: build with the defaults, or cross-compile for the target's exact `-march`. Do not ship a
