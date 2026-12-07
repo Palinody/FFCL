@@ -38,3 +38,6 @@ __pycache__/
 .idea/
 *.swp
 .DS_Store
+
+# The libFuzzer corpus grows on every run; only the hand-written seeds under fuzz/seeds are tracked.
+fuzz/corpus/

@@ -161,9 +161,9 @@ class FeaturesVector {
     ContainerType values_;
 };
 
-template <typename Value, typename... Args>
-FeaturesVector(Args&&...) -> FeaturesVector<Value, sizeof...(Args)>;
-
+// The variadic guide that used to sit here (`FeaturesVector(Args&&...) -> FeaturesVector<Value,
+// sizeof...(Args)>`) could never deduce `Value`, so it was dead: g++ accepted it, clang rejects it as a
+// deduction guide with a non-deduced parameter. The two array guides below are the ones in use.
 template <typename Value, std::size_t NFeatures>
 FeaturesVector(const std::array<Value, NFeatures>&) -> FeaturesVector<Value, NFeatures>;
 
