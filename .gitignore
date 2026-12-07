@@ -5,6 +5,7 @@
 #   benchmark/build-par/       the same benchmark with THREADS_ENABLED=true
 #   benchmark_references/build the reference adapters
 build/
+build-*/
 */build/
 */build-*/
 cmake-build-*/
