@@ -135,7 +135,9 @@ cmake --build benchmark_references/build -j
 ```
 
 Options: `-DTHREADS_ENABLED=true` parallelises the independent loops with OpenMP, `-DVERBOSE=true`
-prints the per-stage timings. Benchmark datasets are generated, not versioned, one directory per
+prints the per-stage timings, `-DFFCL_NATIVE_ARCH=ON` adds `-march=native` and
+`-DFFCL_SANITIZE=address,undefined` builds with the sanitizers (see
+[Sanitizers](#sanitizers)). Benchmark datasets are generated, not versioned, one directory per
 (samples, features) cell:
 
 ```sh
@@ -160,7 +162,7 @@ link.
 
 ```sh
 git clone <repo> ffcl
-g++ -std=c++17 -Ofast -march=native -Iffcl/include my_program.cpp
+g++ -std=c++17 -O3 -Iffcl/include my_program.cpp
 ```
 
 `-Iffcl/include` is the whole integration. `src/ffcl.cpp` only gives the shared-library target a
@@ -436,12 +438,184 @@ int main() {
 Each file is regenerated from the raw JSON by the script next to it, so it records the machine and
 the exact settings of the run it describes.
 
+## Accuracy and precision
+
+FFCL is templated on the value type and defaults to `float`. There is **no tolerance and no precision
+guarantee**: every comparison is exact in the type you instantiate, and nothing more.
+
+- Distances are computed in the feature type. For `float` features a squared Euclidean distance is a
+  `float` sum (folded with `std::fma` for one to four features); for `double` features it is a `double`
+  sum.
+- DBSCAN's core test is `squared_distance < radius * radius`. The radius is squared in `double`, where
+  a `float` radius and a `float` squared distance are both exact, so the test agrees with
+  `distance < radius` — but a sample whose true distance is `eps ± 1 ulp` can still land on either
+  side of it.
+- HDBSCAN's core distance is the k-th neighbour distance from the same kernel. A sample near the
+  core-distance boundary changes the mutual-reachability weights of its edges and can change the whole
+  hierarchy.
+
+What that means in practice:
+
+- A point at `eps ± 1 ulp` may be core, border or noise depending on rounding. The same holds at the
+  core-distance boundary in HDBSCAN.
+- `float` and `double` can produce *different partitions* on the same data, not merely different
+  distances. So can a compiler or flag change, because the summation order is not fixed across builds.
+- Nothing here is guaranteed to be bit-reproducible across builds or architectures.
+
+Practical advice: when the epsilon margin is thin — points deliberately placed near the boundary, or
+`eps` chosen from a k-distance plot where the knee is flat — use `double`. When the clusters are well
+separated relative to `eps`, `float` is fine and halves the memory traffic.
+
+## Non-finite input
+
+Depth images, stereo disparity maps and some lidar drivers produce NaN at invalid pixels and infinite
+coordinates at saturated ones. FFCL does **not** treat those as data: **filtering non-finite samples is
+the caller's responsibility.** What the library does guarantee is that such input never crashes, never
+hangs and never reaches undefined behaviour. Every entry point checks the samples and throws
+`std::invalid_argument` with a message that names the contract:
+
+```cpp
+// a depth frame with invalid pixels: drop them first
+std::vector<float> filtered;
+for (std::size_t i = 0; i < points.size(); i += n_features) {
+    bool finite = true;
+    for (std::size_t f = 0; f < n_features; ++f) finite = finite && std::isfinite(points[i + f]);
+    if (finite) filtered.insert(filtered.end(), points.begin() + i, points.begin() + i + n_features);
+}
+```
+
+The check reads the exponent bits rather than calling `std::isfinite`, so it keeps working under
+`-ffast-math`. It costs one pass over the sample array per call, which is negligible next to a tree
+build or an MST. The alternative — letting a NaN through — is worse than an exception: with a NaN
+coordinate the Borůvka loop never merges a component and HDBSCAN does not terminate.
+
+## Sanitizers
+
+`-DFFCL_SANITIZE=address,undefined` adds `-fsanitize=address,undefined -fno-omit-frame-pointer
+-fno-sanitize-recover=all -g` to the library, the tests and the benchmark. `-fno-sanitize-recover=all`
+turns a UBSan report into an abort, so a finding fails a test instead of scrolling past in the log.
+
+```sh
+cmake -B test/build-asan -DMODE=gtest -DCMAKE_BUILD_TYPE=Release -DFFCL_SANITIZE=address,undefined .
+cmake --build test/build-asan -j
+ASAN_OPTIONS=detect_leaks=1 ctest --test-dir test/build-asan --output-on-failure
+```
+
+Run on 2026-12-07 with g++ 11.4 and clang 19.1 (ASan, UBSan and LeakSanitizer): all 47 test targets
+pass clean, and so does a benchmark smoke path (every algorithm at n = 1 000, 2-D, one and six
+threads). Two defects were found and fixed, neither suppressed:
+
+| finding | where | fix |
+| --- | --- | --- |
+| LeakSanitizer: 10 752 bytes leaked, one block per query | `SmallVector` | the destructor called `clear()`, which only resets the size, so a vector that had spilled to the heap never freed its block. The destructor and the move assignment now release it. Every DBSCAN query with more than 16 neighbours leaked before this. |
+| AddressSanitizer: heap-buffer-overflow, 4-byte read past a 12-byte allocation | `translate_right_range_to_origin` | the feature count was taken from the right range, so the subtraction read past the end of the origin as soon as the right range held more than one sample. The origin is now indexed modulo its own length. |
+
+No false positives needed suppressing. The `-fno-sanitize-recover=all` flag is what makes the run
+meaningful: without it UBSan prints and continues.
+
+## Fuzzing
+
+`fuzz/FuzzClustering.cpp` is a libFuzzer target over the clustering entry points. It is opt-in and
+clang-only, so a normal build never pays for it:
+
+```sh
+cmake -B fuzz/build -DFFCL_FUZZ=ON -DCMAKE_CXX_COMPILER=clang++ .
+cmake --build fuzz/build -j
+./fuzz/build/ffcl_fuzz_clustering -max_total_time=300 fuzz/corpus fuzz/seeds
+```
+
+The input is a small structured record rather than raw bytes — sample count, feature count,
+coordinates with reserved values for NaN and ±Inf, `eps`, `min_samples`, `k` — so the degenerate cases
+are reached on purpose. It asserts only the invariants that must hold for any accepted input: a label
+per sample, every label in range, at most `n` clusters, and the DBSCAN connectivity guarantee that two
+core points within `eps` of each other carry the same label. `fuzz/seeds` holds ten hand-written seeds;
+`fuzz/corpus` is where a run accumulates coverage and is gitignored.
+
+A seven-minute run (908 172 executions, 1 211 corpus entries, `-timeout=15`) found no crash, no hang
+and no invariant violation. The bugs the fuzzer would have caught — the empty-input `KMeans` segfault
+and the `HDBSCAN` hang on NaN — were found first by the degenerate-input tests and are fixed.
+
+## Compiler flags and deployment
+
+Release builds use `-O3`, not `-Ofast`, and do **not** pass `-march=native` unless you ask.
+
+**`-Ofast` is wrong for this library.** It implies `-ffinite-math-only`, under which the compiler may
+assume that no value is NaN or infinite. `std::isnan()` and `std::isfinite()` are then folded to a
+constant and every NaN check in your code — and in the validation above — silently stops working. The
+regression test is `DistancesTest.NaNPropagatesThroughTheSquaredEuclideanDistance`: it passes under
+`-O3` and fails under `-Ofast`. `-O3` keeps IEEE semantics.
+
+**`-march=native` is a deployment decision, not a default.** A binary built with it on a desktop does
+not run on a different or older CPU — a Jetson, a Graviton, a field laptop — and the failure is
+`SIGILL` at start-up, not a slow path. It is behind `-DFFCL_NATIVE_ARCH=ON` (default `OFF`). Turn it on
+when you build on the target or for the target's exact `-march`.
+
+### What the flags cost
+
+Measured on the 2-D, n = 10 000 rows of [`benchmark/README.md`](benchmark/README.md), single-threaded,
+median of three whole runs, geometric mean over the seven datasets, in ms. `-O3 + native` isolates the
+`-Ofast` change; the last column is the new default against the old one.
+
+| row | `-Ofast -march=native` | `-O3 -march=native` | `-O3` (default) | default / old |
+| --- | --- | --- | --- | --- |
+| build | 0.739 | 0.638 | 0.684 | **0.93** |
+| knn | 0.347 | 0.341 | 0.369 | 1.06 |
+| radius | 0.944 | 0.957 | 1.036 | 1.10 |
+| dbscan | 1.639 | 1.650 | 1.902 | 1.16 |
+| mst k=2 | 15.361 | 15.874 | 16.716 | 1.09 |
+| mst k=5 | 16.375 | 16.835 | 17.425 | 1.06 |
+| mst k=10 | 15.343 | 15.256 | 16.053 | 1.05 |
+| mst_single k=2 (n = 5 000) | 17.839 | 18.595 | 21.355 | 1.20 |
+| dendrogram k=2 | 16.162 | 16.637 | 17.464 | 1.08 |
+| condensed k=2 | 15.960 | 16.467 | 17.334 | 1.09 |
+| hdbscan k=2 | 16.116 | 16.550 | 17.381 | 1.08 |
+| hdbscan k=10 | 16.198 | 16.262 | 17.121 | 1.06 |
+| kmeans | 2.906 | 3.618 | 4.438 | **1.53** |
+| kmedoids (n = 5 000) | 175.901 | 177.169 | 177.390 | 1.01 |
+
+**The cost is material and it is not uniform.** The HDBSCAN family pays 4 to 9%, DBSCAN 16%, the
+single-tree MST 20%, radius search 10% and kNN 6%. Tree construction is 7% *faster*. KMeans is the
+outlier at **53% slower**: `-Ofast` lets the compiler reassociate and vectorise the distance and
+centroid reductions, which `-O3` may not do because it has to preserve IEEE rounding. Most of the
+KMeans gap is the `-Ofast` half (25%), the rest is `-march=native` (23%). If KMeans throughput matters
+more to you than NaN semantics, `-DFFCL_OPTIMIZATION_FLAGS=-Ofast` still builds the old way — but then
+filter non-finite samples yourself, because the library's own validation is compiled away.
+
+The six-thread rows were measured too. They are dominated by scheduling noise (±10% between identical
+runs), so only KMeans (+34%) and the single-tree MST (+15%) show a consistent regression; the rest are
+within noise.
+
+On a robot: build with the defaults, or cross-compile for the target's exact `-march`. Do not ship a
+`-march=native` binary off the machine that built it.
+
+## Limitations and TODO
+
+- **No approximate mode.** There is no approximate k-NN and no neighbour-count cap, so there is no
+  accuracy-for-speed trade to make: every query is exact. On a dense cloud that is the whole cost.
+- **No outlier scores or soft membership.** There is no GLOSH and no HDBSCAN membership probability;
+  a sample is either in a cluster or noise. Both would be useful for rejecting noise and weighting
+  detections.
+- **No tracking over time.** Nothing is incremental or streaming: no cluster-ID persistence, no
+  frame-to-frame association, and the tree is not reused between frames. Every frame is clustered from
+  scratch.
+- **OpenMP only.** There is no way to plug in an existing executor or thread pool (a ROS 2 callback
+  group, a TBB arena). Inside an already multi-threaded node the OpenMP team oversubscribes the cores.
+- **No timing guarantees.** No worst-case runtime, no time budget, no early cancellation. Dense or
+  degenerate clouds — a wall, a ground plane — blow up DBSCAN's neighbour counts and the run time with
+  them. Approximate nearest-neighbour search would be the fix and is not implemented.
+- **No memory reuse between frames.** The tree, the buffers and the label vectors are allocated per
+  call, which hurts the worst-case latency more than the average.
+- **Not benchmarked at robotics sizes.** Everything published is n = 10 000. A lidar sweep or a
+  downsampled stereo cloud is 50 000 to 500 000 samples.
+- **x86 only.** No aarch64 numbers (Jetson, Graviton) and no NEON tuning.
+
 ## Requirements and caveats
 
 - **C++17**, no dependencies other than the vendored `rapidjson` used for tree serialization.
 - **OpenMP** is linked by the CMake target; the headers only use it with `-DTHREADS_ENABLED=true`.
-- Release builds use `-Ofast -march=native`. `-Ofast` implies `-ffast-math`, so do not compare
-  floating-point results for exact equality.
+- Release builds use `-O3` and keep IEEE floating-point semantics. `-DFFCL_NATIVE_ARCH=ON` adds
+  `-march=native`; see [Compiler flags and deployment](#compiler-flags-and-deployment).
+- **Non-finite samples are rejected**, not clustered. See [Non-finite input](#non-finite-input).
 - **`k` counts the sample itself.** `k_nearest_neighbors(2)` is the distance to the nearest *other*
   sample; `k = 1` gives all-zero core distances. DBSCAN's `min_samples` is the opposite convention:
   it counts the *other* samples in the radius, because the query buffer already contains the sample.

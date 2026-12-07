@@ -57,7 +57,7 @@ elseif(CMAKE_BUILD_TYPE STREQUAL "Release")
     message("Building in Release mode")
     add_compile_options(
         -std=c++17
-        -O3
+        ${FFCL_OPTIMIZATION_FLAGS}
         -Wall
         -Wextra
         -Werror
@@ -75,6 +75,10 @@ option(VERBOSE "Print the per-stage timings (tree build, MST, full pipeline)" OF
 option(THREADS_ENABLED "Parallelise the independent loops with OpenMP" OFF)
 option(FFCL_NATIVE_ARCH "Add -march=native: the binary then only runs on the CPU it was built for" OFF)
 set(FFCL_SANITIZE "" CACHE STRING "Sanitizers to build with, e.g. 'address,undefined'. Empty: none.")
+# The optimisation level of a Release build. -O3 is the default; -Ofast is what this project used to
+# ship and is kept reachable only so the cost of the change can be re-measured. Do not use -Ofast for a
+# deployment build: it turns off IEEE NaN and infinity semantics (see the comment above).
+set(FFCL_OPTIMIZATION_FLAGS "-O3" CACHE STRING "Optimisation flags for Release builds")
 
 if(FFCL_NATIVE_ARCH)
     message("Building for the host CPU (-march=native): the binary will not run on a different CPU")
