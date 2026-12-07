@@ -578,7 +578,7 @@ single-tree MST 20%, radius search 10% and kNN 6%. Tree construction is 7% *fast
 outlier at **53% slower**: `-Ofast` lets the compiler reassociate and vectorise the distance and
 centroid reductions, which `-O3` may not do because it has to preserve IEEE rounding. Most of the
 KMeans gap is the `-Ofast` half (25%), the rest is `-march=native` (23%). If KMeans throughput matters
-more to you than NaN semantics, `-DFFCL_OPTIMIZATION_FLAGS=-Ofast` still builds the old way — but then
+more to you than NaN semantics, `-DFFCL_OPTIMIZATION_FLAGS=-Ofast` still builds with it — but then
 filter non-finite samples yourself, because the library's own validation is compiled away.
 
 The six-thread rows were measured too. They are dominated by scheduling noise (±10% between identical
