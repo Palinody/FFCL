@@ -24,8 +24,15 @@ jobs=$(nproc 2>/dev/null || echo 4)
 for type in "${types[@]}"; do
     dir="build-check-$type"
     echo "== $type"
-    cmake -S . -B "$dir" -DCMAKE_BUILD_TYPE="$type" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON >/dev/null
-    cmake --build "$dir" -j "$jobs" >/dev/null
+    log="${TMPDIR:-/tmp}/ffcl-check-$type.log"
+    if ! cmake -S . -B "$dir" -DCMAKE_BUILD_TYPE="$type" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON >"$log" 2>&1; then
+        tail -40 "$log"
+        exit 1
+    fi
+    if ! cmake --build "$dir" -j "$jobs" >>"$log" 2>&1; then
+        tail -40 "$log"
+        exit 1
+    fi
 
     python3 - "$type" "$dir/compile_commands.json" <<'PY'
 import json, sys
