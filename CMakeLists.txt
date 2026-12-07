@@ -436,3 +436,33 @@ if(MODE STREQUAL "benchmark")
     target_compile_definitions(ffcl_benchmark PRIVATE FFCL_REPO_ROOT="${CMAKE_SOURCE_DIR}"
                                                       FFCL_BENCH_EXTENTS=${FFCL_BENCH_EXTENTS_VALUE})
 endif()
+
+# =============================================================================
+#  Fuzz
+# =============================================================================
+# libFuzzer needs clang and its own runtime, so the target is opt-in and never part of a normal build. It is
+# header-only like the library: the target compiles the headers directly and does not link libffcl.
+#
+#   cmake -B fuzz/build -DFFCL_FUZZ=ON -DCMAKE_CXX_COMPILER=clang++ .
+#   cmake --build fuzz/build -j
+#   ./fuzz/build/ffcl_fuzz_clustering -max_total_time=120 fuzz/corpus fuzz/seeds
+
+option(FFCL_FUZZ "Build the libFuzzer target (clang only)" OFF)
+
+if(FFCL_FUZZ)
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        message(FATAL_ERROR "FFCL_FUZZ needs clang for libFuzzer: configure with -DCMAKE_CXX_COMPILER=clang++")
+    endif()
+
+    add_executable(ffcl_fuzz_clustering fuzz/FuzzClustering.cpp)
+    target_link_libraries(ffcl_fuzz_clustering PRIVATE OpenMP::OpenMP_CXX)
+    target_compile_options(
+        ffcl_fuzz_clustering
+        PRIVATE
+            -fsanitize=fuzzer,address,undefined
+            -fno-omit-frame-pointer
+            -fno-sanitize-recover=all
+            -g
+    )
+    target_link_options(ffcl_fuzz_clustering PRIVATE -fsanitize=fuzzer,address,undefined)
+endif()
