@@ -164,6 +164,7 @@ python3 benchmark/scripts/make_tables.py               # -> benchmark/README.md
 cmake -S benchmark_references -B benchmark_references/build && cmake --build benchmark_references/build -j
 ./benchmark_references/scripts/run_cells.sh benchmark_references/build
 python3 benchmark_references/scripts/make_tables.py    # -> benchmark_references/README.md
+./scripts/check-build-types.sh                         # all four build types, with a flag check
 ```
 
 The library builds with g++ and clang++; the unit tests and the benchmark with g++ only (CMake stops
@@ -463,6 +464,91 @@ yourself, because the library's own validation is compiled away.
 
 On a robot: build with the defaults, or cross-compile for the target's exact `-march`. Do not ship a
 `-march=native` binary off the machine that built it.
+
+## ROS 2 and deployment
+`RelWithDebInfo` is the build type to ship, and the one a colcon workspace uses. It takes `-O2 -g` from
+CMake's per-configuration flags and `-std=c++23`, the warning set and `-fopenmp` from this project's
+`CMakeLists.txt`. The flags below are the deployment hardening on top of that; what the optimisation
+level itself costs is in [What the flags cost](#what-the-flags-cost), and the NaN semantics behind the
+choice of `-O3` in [Compiler flags and deployment](#compiler-flags-and-deployment).
+
+The library needs C++23 and a standard library with `<mdspan>`, which means GCC 16. Humble (Ubuntu
+22.04, GCC 11) and Jazzy (24.04, GCC 13) both ship a libstdc++ without it, so the package is built with
+`g++-16`:
+
+```sh
+export CC=gcc-16 CXX=g++-16
+```
+
+A plain CMake package in a colcon workspace needs a `package.xml` with `<build_type>cmake</build_type>`.
+`--packages-select` keeps the flags off the other packages, because `CMAKE_CXX_FLAGS` reaches every
+target of the package it is passed to:
+
+```sh
+colcon build --packages-select ffcl --cmake-args \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_CXX_FLAGS="-D_GLIBCXX_ASSERTIONS -fstack-protector-strong -fPIE -ffp-contract=off" \
+  -DCMAKE_EXE_LINKER_FLAGS="-pie -Wl,-z,relro,-z,now" \
+  -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,relro,-z,now"
+```
+
+| flag | what it does |
+| --- | --- |
+| `-D_GLIBCXX_ASSERTIONS` | bounds and precondition checks in libstdc++ containers and views |
+| `-fstack-protector-strong` | stack canary on every function with an array or an address-taken local |
+| `-fPIE -pie` | position-independent executable, so ASLR applies to the node |
+| `-Wl,-z,relro,-z,now` | full RELRO: the GOT is read-only after relocation |
+| `-ffp-contract=off` | no FMA contraction, so a result does not change between x86-64 and aarch64 — a last-bit difference flips a sample in or out at the `eps` boundary |
+
+**Build for the target, not the build host.** `-march=native` is for building **on** the target only; a
+binary built with it on a desktop dies with `SIGILL` on a different CPU. Name the target instead:
+
+| target | flag |
+| --- | --- |
+| Jetson Orin (aarch64) | `-mcpu=cortex-a78ae` |
+| Jetson Xavier (aarch64) | `-mcpu=carmel` |
+| x86-64, target unknown | `-march=x86-64-v2` |
+| x86-64, AVX2 known | `-march=x86-64-v3` |
+
+On aarch64 the flag is `-mcpu`, not `-march`. `x86-64-v2` is the safe floor for anything from the last
+decade; `x86-64-v3` adds AVX2 and FMA and is what the library's distance loops vectorise best with.
+
+**`-fno-exceptions` is not compatible.** The library throws `std::invalid_argument` on non-finite input
+and on `n_medoids > n_samples`, so a build with exceptions off does not compile — the `throw` in the
+validation is rejected. `-fno-rtti` is fine: nothing in the headers uses `typeid` or `dynamic_cast`.
+
+**OpenMP oversubscribes inside a `MultiThreadedExecutor`.** Each parallel region starts its own team of
+`omp_get_max_threads()` threads, on top of the executor's. Leave `THREADS_ENABLED` at its default
+`OFF` in a node that already runs several callbacks at once. If the loops are worth it, bound the team and pin it:
+
+```sh
+OMP_NUM_THREADS=2 OMP_PROC_BIND=true OMP_PLACES=cores
+```
+
+Without `OMP_PROC_BIND` and `OMP_PLACES` the threads migrate between cores and the spin barrier at the
+end of each parallel region costs about 6 ms — the same order as the region's own work.
+
+**`THREADS_ENABLED` does not propagate.** It is an `add_definitions`, which is directory-scoped: it
+reaches this project's targets, not a consumer's. A package that links the library has to add
+
+```cmake
+target_compile_definitions(my_node PRIVATE THREADS_ENABLED=true)
+```
+
+itself. Without it the headers compile the sequential helpers and no OpenMP team is ever created,
+whatever `-fopenmp` says.
+
+**Sanitizers belong in CI, not in a deployment build.** `-DFFCL_SANITIZE=address,undefined` is a debugging
+configuration (see [Sanitizers](#sanitizers)); it costs run time and memory and is not what a robot should
+run.
+
+**`_GLIBCXX_ASSERTIONS` is process-wide.** It changes inline code in the libstdc++ headers, so every
+translation unit in the process has to agree. Do not enable it in your package while linking a prebuilt
+dependency that was compiled without it — the two then see different definitions of the same inline
+functions.
+
+`./scripts/check-build-types.sh` configures and builds `Debug`, `Release`, `RelWithDebInfo` and
+`MinSizeRel` and fails if one of them loses a flag.
 
 ## Limitations and TODO
 The gaps below are known and deliberately left open rather than papered over.
