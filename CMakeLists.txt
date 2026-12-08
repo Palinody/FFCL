@@ -23,6 +23,11 @@ project(ffcl)
 #
 #  The comparison against other libraries is a separate project in benchmark_references/.
 #
+#  Build types: Debug is -O0 -g -pg; every other type (Release, RelWithDebInfo, MinSizeRel) gets the
+#  standard, the warning set and OpenMP, with the optimisation level from CMake's per-configuration
+#  flags. RelWithDebInfo is the usual ROS 2 / colcon build type. scripts/check-build-types.sh builds
+#  all four and checks their flags.
+#
 #  Options:
 #    -DVERBOSE=true          print per-stage timings
 #    -DTHREADS_ENABLED=true  parallelise the independent loops with OpenMP
@@ -52,44 +57,57 @@ endif()
 # C++26, so a row is a `std::span` and the library keeps its own small vector.
 set(FFCL_CXX_STANDARD "23" CACHE STRING "C++ standard the library is built with (23 or 26)")
 
-# -O3, not -Ofast. -Ofast implies -ffinite-math-only, under which the compiler is allowed to assume that no
-# value is NaN or infinite: std::isnan() and std::isfinite() are then folded to a constant and every NaN check
-# in the caller (and in this library) silently stops working. Depth images and stereo disparities contain NaN
-# routinely, so the default has to keep IEEE semantics. -O3 keeps the rest of the optimisation work and is
-# within a few percent of -Ofast on every measured row (see README).
-#
-# -march=native is behind FFCL_NATIVE_ARCH and off by default. A binary built on a desktop with it does not run
-# on an older or different CPU (a Jetson, a Graviton, a field laptop), which is the wrong default for a robot.
-# Turning it on is a deployment decision: build on the target, or for its exact -march.
-if(CMAKE_BUILD_TYPE STREQUAL "Debug")
-    message("Building in Debug mode")
-    add_compile_options(-std=c++${FFCL_CXX_STANDARD} -g -pg -O0)
-elseif(CMAKE_BUILD_TYPE STREQUAL "Release")
-    message("Building in Release mode")
-    add_compile_options(
-        -std=c++${FFCL_CXX_STANDARD}
-        ${FFCL_OPTIMIZATION_FLAGS}
-        -Wall
-        -Wextra
-        -Werror
-        -Wpedantic
-        -Wfloat-equal
-        -Wshadow
-        -Wfatal-errors
-        -fopenmp
-    )
-endif()
-
-find_package(OpenMP REQUIRED)
-
+# --- options ---------------------------------------------------------------
 option(VERBOSE "Print the per-stage timings (tree build, MST, full pipeline)" OFF)
 option(THREADS_ENABLED "Parallelise the independent loops with OpenMP" OFF)
 option(FFCL_NATIVE_ARCH "Add -march=native: the binary then only runs on the CPU it was built for" OFF)
 set(FFCL_SANITIZE "" CACHE STRING "Sanitizers to build with, e.g. 'address,undefined'. Empty: none.")
 # The optimisation level of a Release build. -O3 is the default; -Ofast is what this project used to ship and is
 # kept reachable only so the cost of the change can be re-measured. Do not use -Ofast for a deployment build: it
-# turns off IEEE NaN and infinity semantics (see the comment above).
+# turns off IEEE NaN and infinity semantics (see the comment below).
 set(FFCL_OPTIMIZATION_FLAGS "-O3" CACHE STRING "Optimisation flags for Release builds")
+
+# --- compiler flags --------------------------------------------------------
+# Every build type except Debug gets the standard, the warning set and OpenMP. Only Debug is special: it keeps
+# -O0 -g -pg and no optimisation flags at all.
+#
+# The optimisation level is CMake's own per-configuration flag (Release -O3, RelWithDebInfo -O2 -g, MinSizeRel
+# -Os, from CMAKE_CXX_FLAGS_<CONFIG>), so FFCL_OPTIMIZATION_FLAGS applies to Release only. A custom build type
+# gets it too, because CMake knows no flags for one and would otherwise compile at -O0. RelWithDebInfo is the
+# usual ROS 2 / colcon build type; before this split it fell through the if/elseif and was built without -std,
+# without OpenMP and without the warnings — on this branch it then compiled as C++17 and <mdspan> failed.
+#
+# -O3, not -Ofast. -Ofast implies -ffinite-math-only, under which the compiler is allowed to assume that no
+# value is NaN or infinite: std::isnan() and std::isfinite() are then folded to a constant and every NaN check
+# in the caller (and in this library) silently stops working. Depth images and stereo disparities contain NaN
+# routinely, so the default has to keep IEEE semantics. -O3 keeps the rest of the optimisation work; what it
+# costs against -Ofast is measured in the README ("What the flags cost").
+#
+# -march=native is behind FFCL_NATIVE_ARCH and off by default. A binary built on a desktop with it does not run
+# on an older or different CPU (a Jetson, a Graviton, a field laptop), which is the wrong default for a robot.
+# Turning it on is a deployment decision: build on the target, or for its exact -march.
+set(FFCL_WARNING_FLAGS
+    -Wall
+    -Wextra
+    -Werror
+    -Wpedantic
+    -Wfloat-equal
+    -Wshadow
+    -Wfatal-errors
+)
+
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    message("Building in Debug mode")
+    add_compile_options(-std=c++${FFCL_CXX_STANDARD} -g -pg -O0)
+elseif(CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo" OR CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
+    message("Building in ${CMAKE_BUILD_TYPE} mode: the optimisation level comes from CMake")
+    add_compile_options(-std=c++${FFCL_CXX_STANDARD} ${FFCL_WARNING_FLAGS} -fopenmp)
+else()
+    message("Building in ${CMAKE_BUILD_TYPE} mode")
+    add_compile_options(-std=c++${FFCL_CXX_STANDARD} ${FFCL_OPTIMIZATION_FLAGS} ${FFCL_WARNING_FLAGS} -fopenmp)
+endif()
+
+find_package(OpenMP REQUIRED)
 
 if(FFCL_NATIVE_ARCH)
     message("Building for the host CPU (-march=native): the binary will not run on a different CPU")
