@@ -14,10 +14,13 @@ header-only trees still win.
 Treat those rankings as indicative rather than absolute. **Deciding which clustering library is
 "best" is genuinely hard, because the answer depends on the distribution of the data** - density,
 dimension, cluster shape, duplicates, and whether the workload is a build, a query or a full
-clustering. The tables in [`benchmark/README.md`](benchmark/README.md) report FFCL alone across seven
-dataset shapes; [`benchmark_references/README.md`](benchmark_references/README.md) reports the
-side-by-side comparison, with the exact settings, so you can judge whether your own data resembles
-any of them.
+clustering. The tables in [`benchmark/README.md`](benchmark/README.md) (Linux `x86_64`) and
+[`benchmark/apple_m3_pro_macos.md`](benchmark/apple_m3_pro_macos.md) (Apple M3 Pro, macOS arm64)
+report FFCL alone across seven dataset shapes;
+[`benchmark_references/README.md`](benchmark_references/README.md) (Linux `x86_64`) and
+[`benchmark_references/apple_m3_pro_macos.md`](benchmark_references/apple_m3_pro_macos.md) (Apple M3
+Pro, macOS arm64) report the comparison against reference libraries, with the exact settings, so you
+can judge whether your own data resembles any of them.
 
 Everything is templated on **random-access iterators**, so any contiguous 2-D buffer you already hold
 is accepted directly: a `std::vector`, a raw `float*` from a sensor or a point-cloud library, an
@@ -60,9 +63,11 @@ A call site moves between them by changing the include. The differences that rem
 ```
 include/ src/                the library (header-only; src/ holds one translation unit)
 test/                        fast functional unit tests, mirroring include/ffcl
-benchmark/                   FFCL on its own: measurements, tables in benchmark/README.md
-benchmark_references/        the comparison against other libraries: clones, adapters, scripts
-                             and the tables in benchmark_references/README.md
+benchmark/                   FFCL on its own: measurements, benchmark/README.md (Linux x86_64),
+                             and benchmark/apple_m3_pro_macos.md (Apple M3 Pro arm64)
+benchmark_references/        the comparison against other libraries: clones, adapters, scripts,
+                             benchmark_references/README.md (Linux x86_64), and
+                             benchmark_references/apple_m3_pro_macos.md (Apple M3 Pro arm64)
 ```
 
 `benchmark/` measures FFCL and reports FFCL numbers only; `benchmark_references/` is the only place
@@ -530,8 +535,10 @@ image plus a union-find, so it is linear in the pixel count.
 ## Where the results are
 
 - [`benchmark/README.md`](benchmark/README.md) - FFCL's own numbers on the generated 2-D datasets.
+- [`benchmark/apple_m3_pro_macos.md`](benchmark/apple_m3_pro_macos.md) - standalone FFCL numbers on Apple M3 Pro (macOS arm64).
 - [`benchmark_references/README.md`](benchmark_references/README.md) - the multi-dimension matrix
   against the other libraries FFCL is compared with.
+- [`benchmark_references/apple_m3_pro_macos.md`](benchmark_references/apple_m3_pro_macos.md) - reference comparison matrix on Apple M3 Pro (macOS arm64).
 
 Each file is regenerated from the raw JSON by the script next to it, so it records the machine and
 the exact settings of the run it describes.
@@ -790,7 +797,11 @@ functions.
   call, which hurts the worst-case latency more than the average.
 - **Not benchmarked at robotics sizes.** Everything published is n = 10 000. A lidar sweep or a
   downsampled stereo cloud is 50 000 to 500 000 samples.
-- **x86 only.** No aarch64 numbers (Jetson, Graviton) and no NEON tuning.
+- **No embedded or server aarch64 numbers and no explicit NEON tuning.** Desktop arm64 numbers on
+  Apple M3 Pro (macOS) are in [`benchmark/apple_m3_pro_macos.md`](benchmark/apple_m3_pro_macos.md)
+  and [`benchmark_references/apple_m3_pro_macos.md`](benchmark_references/apple_m3_pro_macos.md),
+  while Jetson and Graviton remain unmeasured and distance loops rely on compiler auto vectorisation
+  instead of hand written NEON.
 - **No `install()` / `export()` / `find_package` support.** Only `add_subdirectory` and FetchContent
   consumers inherit the target's include path and flags; an installed copy needs its own package config.
 - **No CI script in the repository.** The compiler/build-type matrix is run by hand, so a warning or a
@@ -799,8 +810,9 @@ functions.
   distances) as scikit-learn does. The choice is deliberate but differs from the usual convention.
 - **`pam::` and `kmeans::utils` sit outside `ffcl::`**, in the global namespace. Moving them would break
   the API.
-- **aarch64 is untested.** So are clang older than 21, g++ 12 to 14 on this branch, and Windows and
-  macOS. The benchmark numbers in this README predate the audit fixes.
+- **Linux aarch64 is untested.** So are clang older than 21, g++ 12 to 14 on this branch, and
+  Windows. The benchmark numbers in this README (and the Apple M3 Pro snapshots) predate the audit
+  fixes.
 - **`RangeSegmentation` allocates two small vectors per frame**, one entry per connected component.
   Cached across frames, not yet removed.
 
