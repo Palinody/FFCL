@@ -17,6 +17,12 @@ ffcl_topology_cpus() {
         # distinct core.
         lscpu -p=CPU,CORE,SOCKET 2>/dev/null |
             awk -F, '!/^#/ && !seen[$2 "," $3]++ { print $1 }'
+    elif command -v sysctl >/dev/null 2>&1; then
+        local cores
+        cores="$(sysctl -n hw.physicalcpu 2>/dev/null || true)"
+        if [ -n "$cores" ] && [ "$cores" -gt 0 ]; then
+            seq 0 $((cores - 1))
+        fi
     fi
 }
 

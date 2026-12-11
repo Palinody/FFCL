@@ -105,7 +105,9 @@ auto Hamerly<SamplesIterator>::total_deviation() const {
     // restart driver would compare candidates on different quantities. Sum the exact distance from every
     // sample to the centroid it is assigned to instead. The driver asks once per restart, so this is one
     // distance per sample per fit.
-    const auto [samples_range_first, samples_range_last, n_features] = dataset_descriptor_;
+    const auto samples_range_first = std::get<0>(dataset_descriptor_);
+    const auto samples_range_last  = std::get<1>(dataset_descriptor_);
+    const auto n_features          = std::get<2>(dataset_descriptor_);
     const auto& assignments = buffers_ptr_->samples_to_nearest_centroid_indices_;
 
     common::ignore_parameters(samples_range_last);
@@ -154,7 +156,9 @@ void Hamerly<SamplesIterator>::swap_bounds() {
 
     auto& cluster_deltas = buffers_ptr_->cluster_deltas_;
 
-    const auto [samples_range_first, samples_range_last, n_features] = dataset_descriptor_;
+    const auto samples_range_first = std::get<0>(dataset_descriptor_);
+    const auto samples_range_last  = std::get<1>(dataset_descriptor_);
+    const auto n_features          = std::get<2>(dataset_descriptor_);
 
     const auto n_centroids = common::get_n_samples(centroids_.begin(), centroids_.end(), n_features);
     // only the OpenMP build reads it, in the loop's `if` clause
@@ -301,15 +305,14 @@ void Hamerly<SamplesIterator>::update_centroids_velocities(const std::vector<Dat
 
 template <typename SamplesIterator>
 void Hamerly<SamplesIterator>::update_bounds() {
-    const auto [furthest_moving_centroid_index, furthest_moving_centroid_distance] =
-        common::math::statistics::get_max_index_value_pair(buffers_ptr_->centroid_velocities_.begin(),
-                                                           buffers_ptr_->centroid_velocities_.end());
+    const auto furthest_moving = common::math::statistics::get_max_index_value_pair(
+        buffers_ptr_->centroid_velocities_.begin(), buffers_ptr_->centroid_velocities_.end());
+    const auto furthest_moving_centroid_index    = furthest_moving.first;
+    const auto furthest_moving_centroid_distance = furthest_moving.second;
 
-    const auto [second_furthest_moving_centroid_index, second_furthest_moving_centroid_distance] =
-        common::math::statistics::get_second_max_index_value_pair(buffers_ptr_->centroid_velocities_.begin(),
-                                                                  buffers_ptr_->centroid_velocities_.end());
-
-    common::ignore_parameters(second_furthest_moving_centroid_index);
+    const auto second_furthest_moving = common::math::statistics::get_second_max_index_value_pair(
+        buffers_ptr_->centroid_velocities_.begin(), buffers_ptr_->centroid_velocities_.end());
+    const auto second_furthest_moving_centroid_distance = second_furthest_moving.second;
 
     const auto& samples_to_nearest_centroid_indices    = buffers_ptr_->samples_to_nearest_centroid_indices_;
     auto&       samples_to_nearest_centroid_distances  = buffers_ptr_->samples_to_nearest_centroid_distances_;
