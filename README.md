@@ -14,10 +14,13 @@ header-only trees still win.
 Treat those rankings as indicative rather than absolute. **Deciding which clustering library is
 "best" is genuinely hard, because the answer depends on the distribution of the data** — density,
 dimension, cluster shape, duplicates, and whether the workload is a build, a query or a full
-clustering. The tables in [`benchmark/README.md`](benchmark/README.md) report FFCL alone across seven
-dataset shapes; [`benchmark_references/README.md`](benchmark_references/README.md) reports the
-side-by-side comparison, with the exact settings, so you can judge whether your own data resembles
-any of them.
+clustering. The tables in [`benchmark/README.md`](benchmark/README.md) (Linux `x86_64`) and
+[`benchmark/apple_m3_pro_macos.md`](benchmark/apple_m3_pro_macos.md) (Apple M3 Pro, macOS arm64)
+report FFCL alone across seven dataset shapes;
+[`benchmark_references/README.md`](benchmark_references/README.md) (Linux `x86_64`) and
+[`benchmark_references/apple_m3_pro_macos.md`](benchmark_references/apple_m3_pro_macos.md) (Apple M3
+Pro, macOS arm64) report the comparison against reference libraries, with the exact settings, so you
+can judge whether your own data resembles any of them.
 
 Everything is templated on **random-access iterators**, so any contiguous 2-D buffer you already hold
 is accepted directly: a `std::vector`, a raw `float*` from a sensor or a point-cloud library, an
@@ -35,9 +38,11 @@ KMeans, KMedoids, a Borůvka minimum spanning tree over mutual reachability, and
 ```
 include/ src/                the library (header-only; src/ holds one translation unit)
 test/                        fast functional unit tests, mirroring include/ffcl
-benchmark/                   FFCL on its own: measurements, tables in benchmark/README.md
-benchmark_references/        the comparison against other libraries: clones, adapters, scripts
-                             and the tables in benchmark_references/README.md
+benchmark/                   FFCL on its own: measurements, benchmark/README.md (Linux x86_64),
+                             and benchmark/apple_m3_pro_macos.md (Apple M3 Pro arm64)
+benchmark_references/        the comparison against other libraries: clones, adapters, scripts,
+                             benchmark_references/README.md (Linux x86_64), and
+                             benchmark_references/apple_m3_pro_macos.md (Apple M3 Pro arm64)
 ```
 
 `benchmark/` measures FFCL and reports FFCL numbers only; `benchmark_references/` is the only place
@@ -434,8 +439,10 @@ int main() {
 ## Where the results are
 
 - [`benchmark/README.md`](benchmark/README.md) — FFCL's own numbers on the generated 2-D datasets.
+- [`benchmark/apple_m3_pro_macos.md`](benchmark/apple_m3_pro_macos.md): standalone FFCL numbers on Apple M3 Pro (macOS arm64).
 - [`benchmark_references/README.md`](benchmark_references/README.md) — the multi-dimension matrix
   against the other libraries FFCL is compared with.
+- [`benchmark_references/apple_m3_pro_macos.md`](benchmark_references/apple_m3_pro_macos.md): reference comparison matrix on Apple M3 Pro (macOS arm64).
 
 Each file is regenerated from the raw JSON by the script next to it, so it records the machine and
 the exact settings of the run it describes.
@@ -684,7 +691,11 @@ functions.
   call, which hurts the worst-case latency more than the average.
 - **Not benchmarked at robotics sizes.** Everything published is n = 10 000. A lidar sweep or a
   downsampled stereo cloud is 50 000 to 500 000 samples.
-- **x86 only.** No aarch64 numbers (Jetson, Graviton) and no NEON tuning.
+- **No embedded or server aarch64 numbers and no explicit NEON tuning.** Desktop arm64 numbers on
+  Apple M3 Pro (macOS) are in [`benchmark/apple_m3_pro_macos.md`](benchmark/apple_m3_pro_macos.md)
+  and [`benchmark_references/apple_m3_pro_macos.md`](benchmark_references/apple_m3_pro_macos.md),
+  while Jetson and Graviton remain unmeasured and distance loops rely on compiler auto vectorisation
+  instead of hand written NEON.
 
 ## Requirements and caveats
 

@@ -1,8 +1,10 @@
-"""Render benchmark_references/README.md from the FFCL and reference cell files.
+"""Render benchmark_references/README.md or a snapshot comparison report from cell files.
 
 Inputs : benchmark/bin/results/cells/<key>.json             (ffcl_benchmark)
          benchmark_references/bin/results/cells/<key>.json  (refbench_* and benchmark_reference.py)
-Output : benchmark_references/README.md
+         or --from-snapshot <path>.json                     (a committed machine snapshot)
+Output : benchmark_references/README.md (default on Linux)
+         benchmark_references/local_results.md (default outside Linux unless --output is given)
 
 Every table cell is **library time ÷ FFCL time**: `< 1` means the library is faster, `> 1` means it
 is slower, and FFCL's own column is `1.00`. The FFCL cell also carries the absolute FFCL ms and the
@@ -18,6 +20,7 @@ family plus `clustering` (DBSCAN, the whole HDBSCAN family, KMeans) and `eleober
 DBSCAN). The other adapters still build and can be measured one cell at a time with the per-cell CLI.
 """
 
+import argparse
 import glob
 import json
 import math
@@ -40,6 +43,7 @@ REF_CELLS = os.environ.get("FFCL_REF_CELLS_DIR") or os.path.join(
     REFERENCES_DIR, "bin", "results", "cells"
 )
 README_PATH = os.path.join(REFERENCES_DIR, "README.md")
+M3_REPORT_PATH = os.path.join(REFERENCES_DIR, "apple_m3_pro_macos.md")
 
 # Column order: FFCL first, then the references. Every table carries all of them, with a dash where a
 # library was not measured, so a reader scanning down the document never re-reads a header.
@@ -77,7 +81,61 @@ def load_cells(directory):
     return cells
 
 
+def load_snapshot(path):
+    """Load a committed reference snapshot JSON and return (cells_dict, metadata_dict)."""
+    with open(path) as stream:
+        data = json.load(stream)
+    cells = {}
+    for raw_key, ms in data["cells_ms"].items():
+        cell = matrix.parse_key(raw_key)
+        cells[(cell["library"], cell["algorithm"], cell["k"], cell["dim"], cell["n"], cell["threads"])] = (
+            float(ms)
+        )
+    return cells, data
+
+
+def save_snapshot(path, cells):
+    """Dump merged FFCL and reference cell timings with host metadata as a snapshot JSON."""
+    arch = platform.machine()
+    payload = {
+        "title": f"FFCL against the reference libraries on {cpu_model()}",
+        "cpu": f"{cpu_model()}, {cpu_topology.description()}",
+        "environment": f"{platform.system()} {platform.release()} ({arch})",
+        "arch": arch,
+        "compiler": compiler(),
+        "ref_flags": ref_build_flags(arch),
+        "cells_ms": {
+            matrix.cell_key(
+                lib,
+                alg,
+                k,
+                dim,
+                n,
+                threads,
+                (matrix.leaf_for(n) if lib == "ffcl" else matrix.REFERENCE_LEAF)
+                if alg in matrix.TREE_ALGORITHMS
+                else 0,
+            ): round(ms, 6)
+            for (lib, alg, k, dim, n, threads), ms in sorted(cells.items())
+        },
+        "caveats": [],
+    }
+    os.makedirs(os.path.dirname(os.path.realpath(path)), exist_ok=True)
+    with open(path, "w") as stream:
+        json.dump(payload, stream, indent=2)
+        stream.write("\n")
+
+
 def cpu_model():
+    if platform.system() == "Darwin":
+        try:
+            brand = subprocess.check_output(
+                ["sysctl", "-n", "machdep.cpu.brand_string"], text=True
+            ).strip()
+            if brand:
+                return brand
+        except Exception:
+            pass
     try:
         with open("/proc/cpuinfo") as stream:
             for line in stream:
@@ -86,6 +144,14 @@ def cpu_model():
     except OSError:
         pass
     return platform.processor() or "unknown CPU"
+
+
+def ref_build_flags(arch=None):
+    """Match benchmark_references/CMakeLists.txt release flags for the target architecture."""
+    machine = (arch or platform.machine()).lower()
+    if machine in ("arm64", "aarch64"):
+        return "`-O3 -DNDEBUG -mcpu=native`"
+    return "`-O3 -DNDEBUG -march=native`"
 
 
 def compiler():
@@ -104,7 +170,7 @@ def compiler():
                     return subprocess.check_output([path, "--version"], text=True).splitlines()[0]
     except Exception:
         pass
-    for candidate in ("g++", "g++-16"):
+    for candidate in ("c++", "g++", "g++-16"):
         try:
             return subprocess.check_output([candidate, "--version"], text=True).splitlines()[0]
         except Exception:
@@ -260,7 +326,7 @@ def findings(cells):
 
     ranks, off_best, wins, comparable = [], [], 0, 0
     per_workload = {}
-    for (library, algorithm, k, dim, n, threads), ffcl_ms in list(cells.items()):
+    for (library, algorithm, k, dim, n, threads), ffcl_ms in sorted(cells.items()):
         if library != "ffcl":
             continue
         values = {"ffcl": ffcl_ms}
@@ -287,14 +353,14 @@ def findings(cells):
         )
         out.append(
             f"FFCL is fastest in **{wins} of {comparable}** comparable cells, median rank "
-            f"**{sorted(ranks)[len(ranks) // 2]}**, median "
+            f"**{sorted(ranks)[len(ranks) // 2]}**, geometric mean "
             f"**{math.exp(sum(math.log(x) for x in off_best) / len(off_best)):.2f}×** off the best "
             "measured library."
         )
         out.append("")
         out.append(
             f"The other **{ffcl_only_rows}** rows (‡) have no complete reference cell, so FFCL is the "
-            f"only entrant and the winner column is a dash rather than `ffcl`. They are excluded from "
+            "only entrant and the winner column is a dash rather than `ffcl`. They are excluded from "
             "the ranks below, which compare measured libraries only."
         )
         out.append("")
@@ -304,7 +370,7 @@ def findings(cells):
             if algorithm in matrix.CAP_ALGORITHMS or not per_workload.get(algorithm):
                 continue
             best_count = {}
-            for (lib, alg, k, dim, n, threads), ffcl_ms in cells.items():
+            for (lib, alg, k, dim, n, threads), ffcl_ms in sorted(cells.items()):
                 if alg != algorithm or lib != "ffcl":
                     continue
                 row_values = {}
@@ -313,11 +379,13 @@ def findings(cells):
                     if other_ms is not None and (other, algorithm) not in matrix.PARTIAL:
                         row_values[other] = other_ms
                 if row_values:
-                    winner = min(row_values, key=row_values.get)
+                    # Break exact ties deterministically by REFERENCE_ORDER.
+                    winner = min(row_values, key=lambda name: (row_values[name], REFERENCE_ORDER.index(name)))
                     best_count[winner] = best_count.get(winner, 0) + 1
             if not best_count:
                 continue
-            dominant = max(best_count, key=best_count.get)
+            # Break win count ties deterministically by REFERENCE_ORDER.
+            dominant = max(best_count, key=lambda name: (best_count[name], -REFERENCE_ORDER.index(name)))
             workload_ranks = sorted(per_workload[algorithm])
             out.append(
                 f"| {algorithm} | {workload_ranks[len(workload_ranks) // 2]} | {matrix.SHORT[dominant]} "
@@ -326,7 +394,7 @@ def findings(cells):
         out.append("")
 
     # Head to head per row, the geometric mean of library/ffcl over every measured cell, in the same
-    # direction as the tables: below 1 means FFCL is faster.
+    # direction as the tables: above 1 means FFCL is faster, below 1 means the reference is faster.
     out.append("### By workload")
     out.append("")
     out.append("| workload | against | mean ratio (library ÷ FFCL) | cells |")
@@ -336,7 +404,7 @@ def findings(cells):
             if (other, algorithm) in matrix.PARTIAL:
                 continue
             ratios = []
-            for (lib, alg, k, dim, n, threads), ffcl_ms in cells.items():
+            for (lib, alg, k, dim, n, threads), ffcl_ms in sorted(cells.items()):
                 if lib != "ffcl" or alg != algorithm:
                     continue
                 other_ms = value(cells, other, algorithm, k, dim, n, threads)
@@ -349,13 +417,13 @@ def findings(cells):
                 )
     out.append("")
     out.append(
-        "A ratio below 1 means FFCL is faster than that library on those rows, above 1 slower — the "
-        "same direction as the tables."
+        "A ratio above 1 means FFCL is faster than that library on those rows, and below 1 means the "
+        "reference library is faster, matching the tables above."
     )
     out.append("")
 
     losses = []
-    for (library, algorithm, k, dim, n, threads), ffcl_ms in cells.items():
+    for (library, algorithm, k, dim, n, threads), ffcl_ms in sorted(cells.items()):
         if library != "ffcl":
             continue
         for other in libraries_for(algorithm, dim, threads):
@@ -380,16 +448,117 @@ def findings(cells):
     return "\n".join(out)
 
 
-def main():
-    ffcl = load_cells(FFCL_CELLS)
-    refs = load_cells(REF_CELLS)
-    cells = {**ffcl, **refs}
-    if not ffcl:
-        sys.exit(
-            f"no FFCL cell files in {FFCL_CELLS}\n"
-            "Run benchmark/scripts/run_cells.sh first (see the Reproducing section of this file)."
-        )
+def render_snapshot_report(cells, meta, snapshot_path, output_path):
+    """Render a standalone reference comparison report from a committed JSON snapshot."""
+    present = {(dim, n, threads) for (_, _, _, dim, n, threads) in cells}
+    dims = [d for d in matrix.DIMS if any(c[0] == d for c in present)]
+    rel_snap_repo = os.path.relpath(os.path.realpath(snapshot_path), REPO_ROOT).replace(os.sep, "/")
+    rel_snap_doc = os.path.relpath(
+        os.path.realpath(snapshot_path), os.path.dirname(os.path.realpath(output_path))
+    ).replace(os.sep, "/")
+    rel_out_repo = os.path.relpath(os.path.realpath(output_path), REPO_ROOT).replace(os.sep, "/")
+    standalone = meta.get("standalone_report", "../benchmark/README.md")
 
+    lines = []
+    lines.append(f"# {meta.get('title', 'FFCL against the reference libraries')}")
+    lines.append("")
+    lines.append(
+        "FFCL against the reference libraries under `benchmark_references/`, at 10 000 samples, five "
+        "feature counts, one and six threads. Every table is rendered from the committed snapshot "
+        f"[`{rel_snap_repo}`]({rel_snap_doc}) by `benchmark_references/scripts/make_tables.py`. "
+        "The Linux `x86_64` comparison lives in [`benchmark_references/README.md`](README.md), and "
+        f"the matching standalone FFCL table lives in [`{standalone.replace('../', '')}`]({standalone})."
+    )
+    lines.append("")
+    lines.append("## How to read this")
+    lines.append("")
+    if meta.get("cpu"):
+        lines.append(f"* **CPU**: {meta['cpu']}.")
+    if meta.get("environment"):
+        lines.append(f"* **Environment**: {meta['environment']}.")
+    if meta.get("compiler"):
+        ref_flags = meta.get("ref_flags") or ref_build_flags(meta.get("arch"))
+        ffcl_flags = meta.get("ffcl_flags")
+        if ffcl_flags:
+            lines.append(
+                f"* **Compiler and flags**: {meta['compiler']}; FFCL builds with {ffcl_flags}, and "
+                f"the reference adapters build with {ref_flags}."
+            )
+        else:
+            lines.append(
+                f"* **Compiler**: {meta['compiler']} for FFCL; the reference adapters build with {ref_flags}."
+            )
+    lines.append(
+        "* **Ratio convention**: every library cell is **library time ÷ FFCL time**. `< 1` means the "
+        "library is faster, `> 1` means slower, and the FFCL column is `1.00`. The winner is the "
+        "smallest ratio in the row, so `winner_ms = winner_ratio × ffcl_ms` recovers the winner's "
+        "absolute time from the two cells shown."
+    )
+    lines.append(
+        "* **Timing**: 3 tries per dataset; a cell is the geometric mean over the 7 datasets of the "
+        "per dataset mean, in ms. A multi thread cell is the best of 3 whole runs, ranked by median."
+    )
+    lines.append(
+        "* **Datasets and conventions**: same 7 generated datasets (10 000 samples at 1, 2, 3, 4, and "
+        "10 features; 5 000 samples for `kmedoids` and `mst_single`), same leaf sizes, same markers "
+        "(† partial row excluded from winner, ‡ no complete reference), and same intentional empty "
+        "cells as documented in [`benchmark_references/README.md`](README.md#cells-that-are-empty-on-purpose)."
+    )
+    lines.append("")
+
+    lines.append("## Tables")
+    lines.append("")
+    for dim in dims:
+        lines.append(f"## {dim}D")
+        lines.append("")
+        for n in matrix.SIZES:
+            for threads in matrix.THREADS:
+                if (dim, n, threads) not in present:
+                    continue
+                lines.append(f"### {n} samples, {threads} thread{'s' if threads > 1 else ''}")
+                lines.append("")
+                lines.append(table(cells, dim, n, threads))
+                lines.append("")
+
+    if any(c[1] == matrix.CAP_SAMPLES for c in present):
+        lines.append("## Capped rows, 5 000 samples")
+        lines.append("")
+        lines.append(
+            "The single tree MST is quadratic in the sample count and KMedoids builds a full "
+            "distance matrix, so both are measured at 5 000 samples only. The single tree MST is at "
+            "k = 2. Neither has a reference in this pass, so both rows have no complete reference (‡)."
+        )
+        lines.append("")
+        for threads in matrix.THREADS:
+            lines.append(f"### {threads} thread{'s' if threads > 1 else ''}")
+            lines.append("")
+            lines.append(capped_table(cells, threads, dims))
+            lines.append("")
+
+    lines.append(findings(cells))
+
+    caveats = meta.get("caveats") or []
+    if caveats:
+        lines.append("## Platform caveats")
+        lines.append("")
+        for caveat in caveats:
+            lines.append(f"* {caveat}")
+        lines.append("")
+
+    lines.append("## Reproducing")
+    lines.append("")
+    lines.append("```sh")
+    lines.append(
+        f"python3 benchmark_references/scripts/make_tables.py --from-snapshot {rel_snap_repo} "
+        f"--output {rel_out_repo}"
+    )
+    lines.append("```")
+    lines.append("")
+    return "\n".join(lines) + "\n"
+
+
+def render_live_report(cells, output_path):
+    """Render the live cell store report (preserving upstream Linux benchmark_references/README.md)."""
     present = {(dim, n, threads) for (_, _, _, dim, n, threads) in cells}
     dims = [d for d in matrix.DIMS if any(c[0] == d for c in present)]
 
@@ -401,11 +570,17 @@ def main():
         "feature counts, one and six threads. Every table is a pure function of the cell files; "
         "nothing is hand-edited."
     )
+    if os.path.realpath(output_path) == os.path.realpath(README_PATH) and os.path.exists(M3_REPORT_PATH):
+        lines.append("")
+        lines.append(
+            "For Apple Silicon results (503 cells on Apple M3 Pro, macOS arm64), see "
+            "[`benchmark_references/apple_m3_pro_macos.md`](apple_m3_pro_macos.md)."
+        )
     lines.append("")
     lines.append("## How to read this")
     lines.append("")
     lines.append(f"- **CPU** {cpu_model()}, {cpu_topology.description()}, governor `{governor()}`.")
-    lines.append(f"- **Compiler** {compiler()} for FFCL; the reference adapters build at `-O3 -march=native`.")
+    lines.append(f"- **Compiler** {compiler()} for FFCL; the reference adapters build at {ref_build_flags()}.")
     lines.append(
         "- **Ratio convention**: every library cell is **library time ÷ FFCL time**. `< 1` means the "
         "library is faster, `> 1` means slower, and the FFCL column is `1.00`. The winner is the "
@@ -680,11 +855,44 @@ def main():
         "the nanoflann 4-D kNN loop by 26%, and pdbscan and wangyiqiu vendor clashing parlay schedulers."
     )
     lines.append("")
+    return "\n".join(lines) + "\n"
 
-    with open(README_PATH, "w") as stream:
-        stream.write("\n".join(lines) + "\n")
 
-    print(f"wrote {README_PATH}")
+def default_output_path():
+    if platform.system() == "Linux":
+        return README_PATH
+    return os.path.join(REFERENCES_DIR, "local_results.md")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Render FFCL reference benchmark tables.")
+    parser.add_argument("--from-snapshot", help="Render tables from a committed JSON snapshot.")
+    parser.add_argument("--save-snapshot", help="Save loaded cell timings to a JSON snapshot.")
+    parser.add_argument("--output", help="Output markdown path.")
+    args = parser.parse_args()
+
+    output_path = args.output or default_output_path()
+
+    if args.from_snapshot:
+        cells, meta = load_snapshot(args.from_snapshot)
+        content = render_snapshot_report(cells, meta, args.from_snapshot, output_path)
+    else:
+        ffcl = load_cells(FFCL_CELLS)
+        refs = load_cells(REF_CELLS)
+        cells = {**ffcl, **refs}
+        if not ffcl:
+            sys.exit(
+                f"no FFCL cell files in {FFCL_CELLS}\n"
+                "Run benchmark/scripts/run_cells.sh first (see the Reproducing section of this file)."
+            )
+        if args.save_snapshot:
+            save_snapshot(args.save_snapshot, cells)
+        content = render_live_report(cells, output_path)
+
+    with open(output_path, "w") as stream:
+        stream.write(content)
+
+    print(f"wrote {output_path}")
 
 
 if __name__ == "__main__":

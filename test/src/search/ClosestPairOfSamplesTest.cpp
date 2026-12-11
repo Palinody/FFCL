@@ -14,7 +14,7 @@ namespace Fixture = ffcl::fixtures;
 // distance sqrt(144.5) = 12.0208, not the corner-to-corner (.5,.5) -> (9.5,9.5) diagonal which is
 // longer at 9*sqrt(2) = 12.7279.
 constexpr auto kClosestCrossSquareDistance = 12.020815280171307;
-constexpr auto kClosestCrossSquareSquared  = 144.49999999999997;
+[[maybe_unused]] constexpr auto kClosestCrossSquareSquared = 144.49999999999997;
 
 // Disjoint query and reference index sets: over a single set the traversal legitimately pairs a
 // sample with itself, which is not what these functions are for here.

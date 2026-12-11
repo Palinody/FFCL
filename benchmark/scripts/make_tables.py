@@ -1,7 +1,9 @@
-"""Render benchmark/README.md from the FFCL cell files.
+"""Render benchmark/README.md or a machine snapshot report from FFCL cell files.
 
 Input  : benchmark/bin/results/cells/<key>.json   (one file per cell, written by ffcl_benchmark)
-Output : benchmark/README.md
+         or --from-snapshot <path>.json           (a committed machine snapshot)
+Output : benchmark/README.md (default on Linux)
+         benchmark/local_results.md (default outside Linux unless --output is given)
 
 A cell file holds one JSON measurement per dataset. A table cell is the geometric mean of those
 per-dataset means, in milliseconds. Nothing here re-runs anything: the tables are a pure function of
@@ -10,11 +12,13 @@ the cell files, so any single cell can be recomputed on its own and the whole ta
 The cross-library ratio tables live in benchmark_references/README.md.
 """
 
+import argparse
 import glob
 import json
 import math
 import os
 import platform
+import subprocess
 import sys
 
 SCRIPTS_DIR = os.path.dirname(os.path.realpath(__file__))
@@ -22,6 +26,7 @@ BENCHMARK_DIR = os.path.dirname(SCRIPTS_DIR)
 REPO_ROOT = os.path.dirname(BENCHMARK_DIR)
 CELLS_DIR = os.environ.get("FFCL_CELLS_DIR") or os.path.join(BENCHMARK_DIR, "bin", "results", "cells")
 README_PATH = os.path.join(BENCHMARK_DIR, "README.md")
+M3_REPORT_PATH = os.path.join(BENCHMARK_DIR, "apple_m3_pro_macos.md")
 
 sys.path.insert(0, SCRIPTS_DIR)
 import cpu_topology  # noqa: E402 - needs SCRIPTS_DIR on the path first
@@ -43,7 +48,55 @@ def load_cells(cells_dir):
     return cells
 
 
+def load_snapshot(path):
+    """Load a committed snapshot JSON and return (cells_dict, metadata_dict)."""
+    with open(path) as stream:
+        data = json.load(stream)
+    cells = {}
+    for raw_key, ms in data["cells_ms"].items():
+        cell = matrix.parse_key(raw_key)
+        key = (cell["algorithm"], cell["k"], cell["dim"], cell["n"], cell["threads"])
+        cells[key] = float(ms)
+    return cells, data
+
+
+def save_snapshot(path, cells):
+    """Dump the current cell timings and live host metadata as a snapshot JSON."""
+    payload = {
+        "title": f"FFCL benchmark on {cpu_description()}",
+        "machine": f"{cpu_description()}, {cpu_topology.description()}",
+        "os": f"{platform.system()} {platform.release()} ({platform.machine()})",
+        "arch": platform.machine(),
+        "cells_ms": {
+            matrix.cell_key(
+                "ffcl",
+                alg,
+                k,
+                dim,
+                n,
+                threads,
+                matrix.leaf_for(n) if alg in matrix.TREE_ALGORITHMS else 0,
+            ): round(ms, 6)
+            for (alg, k, dim, n, threads), ms in sorted(cells.items())
+        },
+        "notes": [],
+    }
+    os.makedirs(os.path.dirname(os.path.realpath(path)), exist_ok=True)
+    with open(path, "w") as stream:
+        json.dump(payload, stream, indent=2)
+        stream.write("\n")
+
+
 def cpu_description():
+    if platform.system() == "Darwin":
+        try:
+            brand = subprocess.check_output(
+                ["sysctl", "-n", "machdep.cpu.brand_string"], text=True
+            ).strip()
+            if brand:
+                return brand
+        except Exception:
+            pass
     try:
         with open("/proc/cpuinfo") as stream:
             for line in stream:
@@ -81,15 +134,101 @@ def table(cells, dim, threads, n_values, algorithms):
     return "\n".join(lines)
 
 
-def main():
-    cells = load_cells(CELLS_DIR)
-    if not cells:
-        sys.exit(
-            f"no cell files in {CELLS_DIR}\n"
-            "Generate the datasets and run the cells first (see the Reproducing section of "
-            "benchmark/README.md)."
-        )
+def render_snapshot_report(cells, meta, snapshot_path, output_path):
+    """Render a standalone machine snapshot report using dynamic metadata from the JSON."""
+    rel_snap = os.path.relpath(os.path.realpath(snapshot_path), REPO_ROOT).replace(os.sep, "/")
+    rel_out = os.path.relpath(os.path.realpath(output_path), REPO_ROOT).replace(os.sep, "/")
+    ref_report = meta.get("reference_report", "../benchmark_references/README.md")
 
+    lines = []
+    lines.append(f"# {meta.get('title', 'FFCL benchmark')}")
+    lines.append("")
+    lines.append(
+        "FFCL alone, in milliseconds. Every number in this report is rendered from the committed "
+        f"snapshot [`{rel_snap}`]({os.path.relpath(os.path.realpath(snapshot_path), os.path.dirname(os.path.realpath(output_path))).replace(os.sep, '/')}) "
+        "by `benchmark/scripts/make_tables.py`. The Linux `x86_64` baseline lives in "
+        "[`benchmark/README.md`](README.md), and the matching reference comparison lives in "
+        f"[`{ref_report.replace('../', '')}`]({ref_report})."
+    )
+    lines.append("")
+    lines.append("## How to read this")
+    lines.append("")
+    if meta.get("machine"):
+        lines.append(f"* **Machine**: {meta['machine']}.")
+    if meta.get("os"):
+        lines.append(f"* **OS**: {meta['os']}.")
+    if meta.get("compiler"):
+        lines.append(f"* **Compiler**: {meta['compiler']}.")
+    if meta.get("flags"):
+        lines.append(f"* **Flags**: {meta['flags']}.")
+    if meta.get("commit") or meta.get("date"):
+        parts = []
+        if meta.get("commit"):
+            parts.append(f"base commit `{meta['commit']}`")
+        if meta.get("date"):
+            parts.append(meta["date"])
+        lines.append(f"* **Snapshot**: {', '.join(parts)}.")
+    lines.append(
+        "* **Timing**: each workload runs 3 times per dataset; a table cell is the geometric mean over "
+        "the 7 datasets of the per dataset mean, in **ms**. Only the mean is shown. A multi thread cell "
+        "is the best of 3 whole runs, ranked by median."
+    )
+    lines.append(
+        "* **Datasets**: the 7 generated sets of `MakeClusteringDatasets.py`, 10 000 samples each, at "
+        "1, 2, 3, 4, and 10 features. `kmedoids` and the single tree MST are capped at 5 000 samples."
+    )
+    lines.append(
+        "* **Leaf size**: `max(16, sqrt(n)/3)`, equal to 33 at 10 000 samples and 23 at the 5 000 sample cap."
+    )
+    lines.append("")
+
+    notes = meta.get("notes") or []
+    if notes:
+        lines.append("## Notes")
+        lines.append("")
+        for note in notes:
+            lines.append(f"* {note}")
+        lines.append("")
+
+    main_algorithms = [a for a in matrix.ROW_ORDER if a not in matrix.CAP_ALGORITHMS]
+    for dim in matrix.DIMS:
+        lines.append(f"## {dim}D")
+        lines.append("")
+        for threads in matrix.THREADS:
+            lines.append(f"### {threads} thread{'s' if threads > 1 else ''}")
+            lines.append("")
+            lines.append(table(cells, dim, threads, matrix.SIZES, main_algorithms))
+            lines.append("")
+
+    lines.append("## Capped rows, 5 000 samples")
+    lines.append("")
+    lines.append(
+        "The single tree MST is quadratic in the sample count and KMedoids builds a full distance "
+        "matrix, so both are measured at 5 000 samples only. The single tree MST is at k = 2."
+    )
+    lines.append("")
+    for threads in matrix.THREADS:
+        lines.append(f"### {threads} thread{'s' if threads > 1 else ''}")
+        lines.append("")
+        lines.append("| dim | mst_single k=2 | kmedoids |")
+        lines.append("|---|---|---|")
+        for dim in matrix.DIMS:
+            single = cells.get(("mst_single", 2, dim, matrix.CAP_SAMPLES, threads))
+            medoids = cells.get(("kmedoids", 0, dim, matrix.CAP_SAMPLES, threads))
+            lines.append(f"| {dim} | {fmt(single)} | {fmt(medoids)} |")
+        lines.append("")
+
+    lines.append("## Reproducing")
+    lines.append("")
+    lines.append("```sh")
+    lines.append(f"python3 benchmark/scripts/make_tables.py --from-snapshot {rel_snap} --output {rel_out}")
+    lines.append("```")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def render_live_report(cells, output_path):
+    """Render the live cell store report (preserving upstream Linux benchmark/README.md format)."""
     lines = []
     lines.append("# FFCL benchmark")
     lines.append("")
@@ -99,6 +238,12 @@ def main():
         "renders this document from them. The cross-library comparison lives in "
         "[`benchmark_references/README.md`](../benchmark_references/README.md)."
     )
+    if os.path.realpath(output_path) == os.path.realpath(README_PATH) and os.path.exists(M3_REPORT_PATH):
+        lines.append("")
+        lines.append(
+            "For Apple Silicon results (190 cells on Apple M3 Pro, macOS arm64), see "
+            "[`benchmark/apple_m3_pro_macos.md`](apple_m3_pro_macos.md)."
+        )
     lines.append("")
     lines.append("## How to read this")
     lines.append("")
@@ -224,11 +369,43 @@ def main():
         "file it writes is `benchmark/bin/results/cells/<key>.json`."
     )
     lines.append("")
+    return "\n".join(lines)
 
-    with open(README_PATH, "w") as stream:
-        stream.write("\n".join(lines))
 
-    print(f"wrote {README_PATH}")
+def default_output_path():
+    if platform.system() == "Linux":
+        return README_PATH
+    return os.path.join(BENCHMARK_DIR, "local_results.md")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Render FFCL standalone benchmark tables.")
+    parser.add_argument("--from-snapshot", help="Render tables from a committed JSON snapshot.")
+    parser.add_argument("--save-snapshot", help="Save loaded cell timings to a JSON snapshot.")
+    parser.add_argument("--output", help="Output markdown path.")
+    args = parser.parse_args()
+
+    output_path = args.output or default_output_path()
+
+    if args.from_snapshot:
+        cells, meta = load_snapshot(args.from_snapshot)
+        content = render_snapshot_report(cells, meta, args.from_snapshot, output_path)
+    else:
+        cells = load_cells(CELLS_DIR)
+        if not cells:
+            sys.exit(
+                f"no cell files in {CELLS_DIR}\n"
+                "Generate the datasets and run the cells first (see the Reproducing section of "
+                "benchmark/README.md)."
+            )
+        if args.save_snapshot:
+            save_snapshot(args.save_snapshot, cells)
+        content = render_live_report(cells, output_path)
+
+    with open(output_path, "w") as stream:
+        stream.write(content)
+
+    print(f"wrote {output_path}")
 
 
 if __name__ == "__main__":

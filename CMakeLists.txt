@@ -84,23 +84,44 @@ set(FFCL_WARNING_FLAGS
     -Wshadow
     -Wfatal-errors
 )
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # the vendored rapidjson carries `#pragma GCC diagnostic ignored` groups clang does not know
+    list(APPEND FFCL_WARNING_FLAGS -Wno-unknown-warning-option)
+endif()
 
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     message("Building in Debug mode")
     add_compile_options(-std=c++17 -g -pg -O0)
 elseif(CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo" OR CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
     message("Building in ${CMAKE_BUILD_TYPE} mode: the optimisation level comes from CMake")
-    add_compile_options(-std=c++17 ${FFCL_WARNING_FLAGS} -fopenmp)
+    add_compile_options(-std=c++17 ${FFCL_WARNING_FLAGS})
 else()
     message("Building in ${CMAKE_BUILD_TYPE} mode")
-    add_compile_options(-std=c++17 ${FFCL_OPTIMIZATION_FLAGS} ${FFCL_WARNING_FLAGS} -fopenmp)
+    add_compile_options(-std=c++17 ${FFCL_OPTIMIZATION_FLAGS} ${FFCL_WARNING_FLAGS})
+endif()
+
+# On macOS, Homebrew keeps libomp out of the default search paths. Hint its prefix so FindOpenMP
+# finds it under AppleClang without manual flags.
+if(APPLE AND NOT DEFINED OpenMP_ROOT AND NOT DEFINED ENV{OpenMP_ROOT})
+    foreach(_omp_prefix IN ITEMS "/opt/homebrew/opt/libomp" "/usr/local/opt/libomp")
+        if(EXISTS "${_omp_prefix}/include/omp.h")
+            list(APPEND CMAKE_PREFIX_PATH "${_omp_prefix}")
+            set(OpenMP_ROOT "${_omp_prefix}")
+            break()
+        endif()
+    endforeach()
 endif()
 
 find_package(OpenMP REQUIRED)
 
 if(FFCL_NATIVE_ARCH)
-    message("Building for the host CPU (-march=native): the binary will not run on a different CPU")
-    add_compile_options(-march=native)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64|ARM64)$")
+        message("Building for the host CPU (-mcpu=native): the binary will not run on a different CPU")
+        add_compile_options(-mcpu=native)
+    else()
+        message("Building for the host CPU (-march=native): the binary will not run on a different CPU")
+        add_compile_options(-march=native)
+    endif()
 endif()
 
 if(FFCL_SANITIZE)
@@ -326,6 +347,10 @@ if(MODE STREQUAL "gtest")
 
         add_executable(${test_name} ${test_source})
         target_link_libraries(${test_name} PUBLIC GTest::gtest_main GTest::gmock_main OpenMP::OpenMP_CXX)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            # GoogleTest's TYPED_TEST_SUITE(Suite, Types) omits the trailing variadic argument.
+            target_compile_options(${test_name} PRIVATE -Wno-unknown-warning-option -Wno-variadic-macro-arguments-omitted)
+        endif()
         add_test(${test_name} ${test_name})
     endforeach()
 

@@ -2,6 +2,8 @@
 
 FFCL alone, in milliseconds. Every number is a pure function of the cell files under `benchmark/bin/results/cells/`, one file per table cell; `benchmark/scripts/make_tables.py` renders this document from them. The cross-library comparison lives in [`benchmark_references/README.md`](../benchmark_references/README.md).
 
+For Apple Silicon results (190 cells on Apple M3 Pro, macOS arm64), see [`benchmark/apple_m3_pro_macos.md`](apple_m3_pro_macos.md).
+
 ## How to read this
 
 - **Machine**: Intel(R) Core(TM) i5-9600KF CPU @ 3.70GHz, 6 physical cores, 6 hardware threads (no SMT), governor `performance`.
