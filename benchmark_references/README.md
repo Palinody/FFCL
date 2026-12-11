@@ -2,6 +2,8 @@
 
 FFCL against the reference libraries under `benchmark_references/`, at 10 000 samples, five feature counts, one and six threads. Every table is a pure function of the cell files; nothing is hand-edited.
 
+For Apple Silicon results (503 cells on Apple M3 Pro, macOS arm64), see [`benchmark_references/apple_m3_pro_macos.md`](apple_m3_pro_macos.md).
+
 ## How to read this
 
 - **CPU** Intel(R) Core(TM) i5-9600KF CPU @ 3.70GHz, 6 physical cores, 6 hardware threads (no SMT), governor `performance`.
