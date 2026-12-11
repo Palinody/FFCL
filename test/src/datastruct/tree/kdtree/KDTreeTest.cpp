@@ -260,12 +260,12 @@ TEST(KDTreeTest, EveryNodeBoxAndCutValueMatchItsSubtree) {
     using SamplesIterator = typename std::vector<float>::iterator;
     using IndexerType     = ffcl::datastruct::KDTree<IndicesIterator, SamplesIterator>;
 
-    constexpr std::size_t kFeatures = 3;
+    constexpr std::size_t kSubtreeFeatures = 3;
 
     for (const std::size_t n_samples : {1u, 2u, 3u, 17u, 200u}) {
         for (const std::size_t bucket_size : {1u, 4u, 40u}) {
             for (const bool use_midpoint : {false, true}) {
-                auto data    = duplicated_coordinates(n_samples, kFeatures);
+                auto data    = duplicated_coordinates(n_samples, kSubtreeFeatures);
                 auto indices = fixtures::make_indices(n_samples);
 
                 auto options = typename IndexerType::Options()
@@ -277,11 +277,11 @@ TEST(KDTreeTest, EveryNodeBoxAndCutValueMatchItsSubtree) {
                         ffcl::datastruct::kdtree::policy::MidpointRange<IndicesIterator, SamplesIterator>{});
                 }
                 const auto tree =
-                    IndexerType(indices.begin(), indices.end(), data.begin(), data.end(), kFeatures, options);
+                    IndexerType(indices.begin(), indices.end(), data.begin(), data.end(), kSubtreeFeatures, options);
 
                 ASSERT_NE(tree.root(), nullptr);
-                expect_bound_matches_subtree(*tree.root(), data, kFeatures);
-                expect_cut_values_match_their_pivot(*tree.root(), data, kFeatures);
+                expect_bound_matches_subtree(*tree.root(), data, kSubtreeFeatures);
+                expect_cut_values_match_their_pivot(*tree.root(), data, kSubtreeFeatures);
             }
         }
     }

@@ -42,7 +42,7 @@ SHIFT = 0
 DATA_TYPE = np.float32
 
 # n_samples for all the toy datasets except mnist
-n_samples = 10000
+n_samples = int(os.environ.get("FFCL_N_SAMPLES") or 10000)
 n_features = int(os.environ.get("FFCL_N_FEATURES") or 2)
 # None to load everything else specify
 n_samples_mnist = None

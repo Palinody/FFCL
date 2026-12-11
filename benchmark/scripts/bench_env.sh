@@ -16,9 +16,21 @@ FFCL_PYTHON="${FFCL_PYTHON:-python3}"
 # shellcheck source=benchmark/scripts/cpu_topology.sh
 . "$(dirname "${BASH_SOURCE[0]}")/cpu_topology.sh"
 
+# Pin a command to <threads> physical cores when taskset is available (Linux).
+# macOS does not expose userland hard CPU pinning, so the command runs directly there.
+ffcl_pin() {
+    local threads="$1"
+    shift
+    if command -v taskset >/dev/null 2>&1; then
+        taskset -c "$(ffcl_cpus "$threads")" "$@"
+    else
+        "$@"
+    fi
+}
+
 # One second of busy work on the first pinned CPU, so the next run does not start on an idling core.
 ffcl_spin() {
-    taskset -c "$(ffcl_first_cpu)" bash -c 'end=$((SECONDS+1)); while [ $SECONDS -lt $end ]; do :; done'
+    ffcl_pin 1 bash -c 'end=$((SECONDS+1)); while [ $SECONDS -lt $end ]; do :; done'
 }
 
 # Thread settings for a row measured on <threads> threads. OpenMP reads OMP_NUM_THREADS, parlay reads
@@ -30,6 +42,12 @@ ffcl_thread_env() {
     export OMP_NUM_THREADS="$threads"
     export OMP_PROC_BIND=true
     export OMP_PLACES=cores
+    if [ "$(uname -s)" = "Darwin" ]; then
+        # Homebrew libomp defaults to KMP_BLOCKTIME=0ms on macOS, putting worker threads to sleep
+        # after every parallel region and inflating short loops (e.g. KMeans Hamerly) by 2 to 3x.
+        # Match the Linux libomp and libgomp active wait window (200 ms) unless the caller overrides it.
+        export KMP_BLOCKTIME="${KMP_BLOCKTIME:-200}"
+    fi
     export PARLAY_NUM_THREADS="$threads"
     export FFCL_THREADS="$threads"
 }
