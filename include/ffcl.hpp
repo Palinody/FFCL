@@ -8,8 +8,8 @@
 
 #include "ffcl/common.hpp"
 #include "ffcl/datastruct.hpp"
-#include "ffcl/search.hpp"
 #include "ffcl/dbscan.hpp"
 #include "ffcl/hdbscan.hpp"
 #include "ffcl/kmeans.hpp"
 #include "ffcl/kmedoids.hpp"
+#include "ffcl/search.hpp"

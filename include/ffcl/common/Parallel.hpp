@@ -8,7 +8,7 @@
 #include <algorithm>
 #include <cstddef>
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #include <omp.h>
 #endif
 
@@ -16,7 +16,7 @@ namespace ffcl::common {
 
 // The number of threads the next parallel region can use. One in the default build.
 inline auto thread_count() -> std::size_t {
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
     return static_cast<std::size_t>(std::max(1, omp_get_max_threads()));
 #else
     return std::size_t{1};
@@ -25,7 +25,7 @@ inline auto thread_count() -> std::size_t {
 
 // The thread the caller runs on, which is the index into its per-thread buffers.
 inline auto thread_index() -> std::size_t {
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
     return static_cast<std::size_t>(omp_get_thread_num());
 #else
     return std::size_t{0};
@@ -36,7 +36,7 @@ inline auto thread_index() -> std::size_t {
 // range is long enough to pay for the team. `body` may write anything that belongs to its own index.
 template <typename Body>
 void parallel_for_indices(std::size_t count, [[maybe_unused]] std::size_t min_parallel, Body body) {
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(dynamic, 8) if (count >= min_parallel)
 #endif
     for (std::size_t index = 0; index < count; ++index) {
@@ -50,7 +50,7 @@ template <typename Value, typename Body>
 auto parallel_sum_indices(std::size_t count, [[maybe_unused]] std::size_t min_parallel, Value init, Body body)
     -> Value {
     auto total = init;
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(dynamic, 8) reduction(+ : total) if (count >= min_parallel)
 #endif
     for (std::size_t index = 0; index < count; ++index) {

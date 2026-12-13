@@ -19,14 +19,18 @@ using GridType    = Fixture::GridType;
 using StencilType = Fixture::StencilType;
 
 auto make_stencil(const GridType& grid) -> StencilType {
-    return StencilType(grid.dim(), grid.reach(), grid.gap_limit(), grid.strides(), grid.row_strides());
+    return StencilType(StencilType::Options()
+                           .n_features(grid.n_features())
+                           .reach(grid.reach())
+                           .gap_limit(grid.gap_limit())
+                           .stride(grid.strides())
+                           .row_stride(grid.row_strides()));
 }
 
 // Decode a key delta back into the per-axis offset it stands for. The delta is applied to the centre of
 // the padded grid first, so the key it is decoded from is never negative.
-auto offsets_of(const GridType&                    grid,
-                const std::vector<std::ptrdiff_t>& keys,
-                const std::vector<std::size_t>&    strides) -> std::vector<std::vector<int>> {
+auto offsets_of(const GridType& grid, const std::vector<std::ptrdiff_t>& keys, const std::vector<std::size_t>& strides)
+    -> std::vector<std::vector<int>> {
     auto offsets = std::vector<std::vector<int>>{};
 
     std::ptrdiff_t centre = 0;
@@ -40,8 +44,7 @@ auto offsets_of(const GridType&                    grid,
         auto decoded = std::vector<int>(strides.size());
         for (std::size_t axis = 0; axis < strides.size(); ++axis) {
             const auto axis_cells = static_cast<std::uint64_t>(grid.cells(axis) + 2 * grid.reach());
-            decoded[axis] =
-                static_cast<int>((absolute / strides[axis]) % axis_cells) - static_cast<int>(grid.reach());
+            decoded[axis] = static_cast<int>((absolute / strides[axis]) % axis_cells) - static_cast<int>(grid.reach());
         }
         offsets.push_back(std::move(decoded));
     }
@@ -54,7 +57,7 @@ auto cell_offsets_of(const GridType& grid, const std::vector<std::ptrdiff_t>& ke
 
 // A row offset is a delta of the row space, whose strides are the cell strides without the last axis.
 auto row_offsets_of(const GridType& grid, const std::vector<std::ptrdiff_t>& keys) -> std::vector<std::vector<int>> {
-    if (grid.dim() == 1) {
+    if (grid.n_features() == 1) {
         return std::vector<std::vector<int>>(keys.size(), std::vector<int>(1, 0));
     }
     return offsets_of(grid, keys, grid.row_strides());
@@ -68,7 +71,8 @@ TEST(CellStencilTest, HoldsEveryReachableOffsetClosestFirst) {
         const auto n_samples = data.size() / n_features;
 
         auto grid = GridType{};
-        ASSERT_TRUE(grid.build(ffcl::SamplesView<float>(data.data(), n_samples, n_features), /*radius=*/0.8F));
+        ASSERT_TRUE(
+            grid.build(ffcl::SamplesView<float>(data.data(), n_samples, n_features), GridType::Options().radius(0.8F)));
 
         const auto stencil = make_stencil(grid);
 
@@ -92,17 +96,17 @@ TEST(CellStencilTest, HoldsEveryReachableOffsetClosestFirst) {
         EXPECT_EQ(std::unique(sorted.begin(), sorted.end()), sorted.end());
 
         // the count is the reachable part of the (2 * reach + 1)^dim box minus the cell itself
-        auto expected = std::size_t{0};
-        const auto span = 2 * grid.reach() + 1;
+        auto       expected     = std::size_t{0};
+        const auto span         = 2 * grid.reach() + 1;
         auto       combinations = std::size_t{1};
-        for (std::size_t axis = 0; axis < grid.dim(); ++axis) {
+        for (std::size_t axis = 0; axis < grid.n_features(); ++axis) {
             combinations *= span;
         }
         for (std::size_t combination = 0; combination < combinations; ++combination) {
-            auto       remainder = combination;
-            auto       gap       = 0;
-            auto       is_zero   = true;
-            for (std::size_t axis = 0; axis < grid.dim(); ++axis) {
+            auto remainder = combination;
+            auto gap       = 0;
+            auto is_zero   = true;
+            for (std::size_t axis = 0; axis < grid.n_features(); ++axis) {
                 const auto value = static_cast<int>(remainder % span) - static_cast<int>(grid.reach());
                 remainder /= span;
                 if (value != 0) {
@@ -139,7 +143,8 @@ TEST(CellStencilTest, RowOffsetsKeepTheRowItself) {
         const auto n_samples = data.size() / n_features;
 
         auto grid = GridType{};
-        ASSERT_TRUE(grid.build(ffcl::SamplesView<float>(data.data(), n_samples, n_features), /*radius=*/0.8F));
+        ASSERT_TRUE(
+            grid.build(ffcl::SamplesView<float>(data.data(), n_samples, n_features), GridType::Options().radius(0.8F)));
 
         const auto stencil = make_stencil(grid);
 
@@ -160,7 +165,7 @@ TEST(CellStencilTest, RowOffsetsKeepTheRowItself) {
         EXPECT_EQ(zero_offsets, 1u);
 
         // a one-dimensional grid has a single row, so its only row offset is the row itself
-        if (grid.dim() == 1) {
+        if (grid.n_features() == 1) {
             EXPECT_EQ(row_keys.size(), 1u);
         }
         // the row offsets are ordered closest first as well
@@ -175,7 +180,8 @@ TEST(CellStencilTest, RowOffsetsAreTheCellOffsetsWithoutTheLastAxis) {
     const auto n_samples  = data.size() / n_features;
 
     auto grid = GridType{};
-    ASSERT_TRUE(grid.build(ffcl::SamplesView<float>(data.data(), n_samples, n_features), /*radius=*/0.8F));
+    ASSERT_TRUE(
+        grid.build(ffcl::SamplesView<float>(data.data(), n_samples, n_features), GridType::Options().radius(0.8F)));
 
     const auto stencil = make_stencil(grid);
 
@@ -190,7 +196,7 @@ TEST(CellStencilTest, RowOffsetsAreTheCellOffsetsWithoutTheLastAxis) {
             for (std::size_t axis = 0; axis < row_offset.size(); ++axis) {
                 matches = matches && full_offset[axis] == row_offset[axis];
             }
-            if (matches && std::abs(full_offset[grid.dim() - 1]) <= static_cast<int>(grid.reach())) {
+            if (matches && std::abs(full_offset[grid.n_features() - 1]) <= static_cast<int>(grid.reach())) {
                 found = true;
                 break;
             }
@@ -206,7 +212,7 @@ TEST(CellStencilTest, ReachableMatchesTheGapLimit) {
     const auto n_samples = data.size() / 3;
 
     auto grid = GridType{};
-    ASSERT_TRUE(grid.build(ffcl::SamplesView<float>(data.data(), n_samples, 3), /*radius=*/0.8F));
+    ASSERT_TRUE(grid.build(ffcl::SamplesView<float>(data.data(), n_samples, 3), GridType::Options().radius(0.8F)));
 
     const auto stencil = make_stencil(grid);
 

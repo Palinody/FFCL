@@ -52,7 +52,8 @@ constexpr auto box_diameter(const B& box) -> box_value_t<B> {
 
     auto squared_extent = ValueType{};
     for (const auto& segment : box) {
-        const auto extent = static_cast<ValueType>(segment.upper_bound()) - static_cast<ValueType>(segment.lower_bound());
+        const auto extent =
+            static_cast<ValueType>(segment.upper_bound()) - static_cast<ValueType>(segment.lower_bound());
         squared_extent += extent * extent;
     }
     return static_cast<ValueType>(std::sqrt(squared_extent));
@@ -63,9 +64,9 @@ template <box_range FirstBox, box_range SecondBox>
 constexpr auto squared_min_distance(const FirstBox& first_box, const SecondBox& second_box) {
     using ValueType = std::common_type_t<box_value_t<FirstBox>, box_value_t<SecondBox>>;
 
-    const auto n_features = std::ranges::size(first_box);
-    const auto* first     = std::ranges::data(first_box);
-    const auto* second    = std::ranges::data(second_box);
+    const auto  n_features = std::ranges::size(first_box);
+    const auto* first      = std::ranges::data(first_box);
+    const auto* second     = std::ranges::data(second_box);
 
     auto squared_distance = ValueType{};
     for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
@@ -133,7 +134,9 @@ constexpr auto empty_segment() -> Segment<T> {
 }
 
 template <samples_view Samples, typename SampleSelection>
-constexpr auto make_tight_bound_from(const Samples& samples, const SampleSelection& sample_of, std::size_t n_positions) {
+constexpr auto make_tight_bound_from(const Samples&         samples,
+                                     const SampleSelection& sample_of,
+                                     std::size_t            n_positions) {
     using DataType = feature_type_t<Samples>;
 
     auto box = make_features_array<Segment<DataType>, static_n_features_v<Samples>>(n_features(samples));
@@ -152,7 +155,11 @@ template <samples_view Samples>
 constexpr auto make_tight_segment(const Samples& samples, std::size_t feature_index) {
     auto segment = detail::empty_segment<feature_type_t<Samples>>();
     detail::widen_tight_segment(
-        segment, samples, [](std::size_t position) { return position; }, n_samples(samples), feature_index);
+        segment,
+        samples,
+        [](std::size_t position) { return position; },
+        n_samples(samples),
+        feature_index);
     return segment;
 }
 
@@ -179,7 +186,9 @@ constexpr auto make_tight_bound(const Samples& samples) {
 template <indices_span Indices, samples_view Samples>
 constexpr auto make_tight_bound(const Indices& indices, const Samples& samples) {
     return detail::make_tight_bound_from(
-        samples, [&](std::size_t position) { return static_cast<std::size_t>(indices[position]); }, indices.size());
+        samples,
+        [&](std::size_t position) { return static_cast<std::size_t>(indices[position]); },
+        indices.size());
 }
 
 }  // namespace ffcl::datastruct::bounds

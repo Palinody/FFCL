@@ -30,6 +30,8 @@ class Lloyd {
 
     auto total_deviation() const;
 
+    auto centroids() const -> const std::vector<DataType>&;
+
     auto step();
 
   private:
@@ -63,7 +65,9 @@ template <typename Samples>
 Lloyd<Samples>::Lloyd(const Samples& samples, const std::vector<DataType>& centroids)
   : samples_{samples}
   , centroids_{centroids}
-  , buffers_ptr_{std::make_unique<Buffers>(n_samples(samples), centroids.size() / n_features(samples), n_features(samples))}
+  , buffers_ptr_{std::make_unique<Buffers>(n_samples(samples),
+                                           centroids.size() / n_features(samples),
+                                           n_features(samples))}
   , loss_{} {
     // the assignment of the initial centroids, and the loss that comes with it
     assign();
@@ -73,6 +77,11 @@ template <typename Samples>
 Lloyd<Samples>::Lloyd(const Samples& samples, const std::vector<DataType>& centroids, const DataType& loss)
   : Lloyd<Samples>::Lloyd(samples, centroids) {
     loss_ = loss;
+}
+
+template <typename Samples>
+auto Lloyd<Samples>::centroids() const -> const std::vector<DataType>& {
+    return centroids_;
 }
 
 template <typename Samples>
@@ -100,8 +109,8 @@ void Lloyd<Samples>::assign() {
                                   buffers_ptr_->samples_to_nearest_centroid_distances_,
                                   cluster_sums);
 
-    auto& cluster_sizes   = buffers_ptr_->cluster_sizes_;
-    auto& position_sums   = buffers_ptr_->cluster_position_sums_;
+    auto& cluster_sizes = buffers_ptr_->cluster_sizes_;
+    auto& position_sums = buffers_ptr_->cluster_position_sums_;
 
     const auto& merged_sizes = cluster_sums.sizes();
 

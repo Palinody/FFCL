@@ -1,5 +1,5 @@
-#include "ffcl/common/Views.hpp"
 #include "ffcl/datastruct/bounds/Box.hpp"
+#include "ffcl/common/Views.hpp"
 
 #include <gtest/gtest.h>
 
@@ -17,10 +17,14 @@ using Segment = bounds::Segment<float>;
 
 // 4 samples, 2 features:  x in [0, 3], y in [-1, 2]
 const std::vector<float> kData = {
-    0.0f, -1.0f,  // sample 0
-    3.0f, 2.0f,   // sample 1
-    1.0f, 0.5f,   // sample 2
-    2.0f, 1.0f,   // sample 3
+    0.0f,
+    -1.0f,  // sample 0
+    3.0f,
+    2.0f,  // sample 1
+    1.0f,
+    0.5f,  // sample 2
+    2.0f,
+    1.0f,  // sample 3
 };
 
 TEST(BoxTest, TightSegmentOfEveryFeature) {
@@ -86,7 +90,8 @@ TEST(BoxTest, BoxDistances) {
 
     // the gap is 2 on the first feature and 0 on the second
     EXPECT_FLOAT_EQ(bounds::squared_min_distance(first, second), 4.0F);
-    EXPECT_FLOAT_EQ(bounds::squared_min_distance(bounds::BoxView<float>(first), bounds::BoxView<float, 2>(second)), 4.0F);
+    EXPECT_FLOAT_EQ(bounds::squared_min_distance(bounds::BoxView<float>(first), bounds::BoxView<float, 2>(second)),
+                    4.0F);
 
     // the diagonal of the first box is sqrt(2)
     EXPECT_FLOAT_EQ(bounds::box_diameter(first), std::sqrt(2.0F));

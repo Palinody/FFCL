@@ -1,9 +1,9 @@
 #pragma once
 
-#include "ffcl/common/Constraints.hpp"
 #include <cstdio>
 #include <memory>
 #include <numeric>
+#include "ffcl/common/Constraints.hpp"
 
 #include <iostream>
 
@@ -12,7 +12,8 @@ namespace ffcl::datastruct {
 template <typename Index>
 class UnionFind {
   public:
-    static_assert(sample_index<Index>, "UnionFind: Index must be an unsigned integral type (it subscripts the parent array).");
+    static_assert(sample_index<Index>,
+                  "UnionFind: Index must be an unsigned integral type (it subscripts the parent array).");
 
     explicit UnionFind(std::size_t n_samples);
 

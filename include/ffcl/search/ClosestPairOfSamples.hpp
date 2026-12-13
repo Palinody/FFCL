@@ -13,16 +13,16 @@ namespace ffcl::search::algorithms {
 // The shortest edge between a sample `indices` lists in `samples` and a sample `other_indices` lists in
 // `other_samples`, by brute force. Pairs at distance zero (a sample with itself, duplicates) are ignored, and the
 // search starts from `initial_shortest_edge` (an infinite edge by default).
-template <indices_span Indices,
+template <indices_span          Indices,
           floating_samples_view Samples,
-          indices_span OtherIndices,
+          indices_span          OtherIndices,
           floating_samples_view OtherSamples,
           typename IndexType = std::remove_cv_t<typename Indices::element_type>,
           typename DataType  = feature_type_t<Samples>>
-auto simple_dual_set_shortest_edge(const Indices&      indices,
-                                   const Samples&      samples,
-                                   const OtherIndices& other_indices,
-                                   const OtherSamples& other_samples,
+auto simple_dual_set_shortest_edge(const Indices&                                    indices,
+                                   const Samples&                                    samples,
+                                   const OtherIndices&                               other_indices,
+                                   const OtherSamples&                               other_samples,
                                    const datastruct::mst::Edge<IndexType, DataType>& initial_shortest_edge =
                                        datastruct::mst::make_infinity_edge<IndexType, DataType>())
     -> datastruct::mst::Edge<IndexType, DataType> {
@@ -33,8 +33,9 @@ auto simple_dual_set_shortest_edge(const Indices&      indices,
 
     for (const auto index : indices) {
         for (const auto other_index : other_indices) {
-            const auto samples_distance = common::math::heuristics::auto_distance(
-                row(samples, static_cast<std::size_t>(index)), row(other_samples, static_cast<std::size_t>(other_index)));
+            const auto samples_distance =
+                common::math::heuristics::auto_distance(row(samples, static_cast<std::size_t>(index)),
+                                                        row(other_samples, static_cast<std::size_t>(other_index)));
 
             if (samples_distance > 0 && samples_distance < std::get<2>(shortest_edge)) {
                 shortest_edge = datastruct::mst::make_edge(static_cast<IndexType>(index),

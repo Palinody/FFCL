@@ -36,7 +36,7 @@ class ComponentShortestEdges {
     // proportional to the number of components of the previous step and not to the sample count.
     void clear() {
         for (const auto& component : components_) {
-            edges_[component] = make_infinity_edge<Index, Distance>();
+            edges_[component]    = make_infinity_edge<Index, Distance>();
             has_edge_[component] = 0;
         }
         components_.clear();

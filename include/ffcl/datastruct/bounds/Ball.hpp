@@ -42,14 +42,14 @@ template <typename B>
 concept query_bound = requires(const B& bound, const typename B::ValueType& value) {
     typename B::ValueType;
     typename B::CentroidType;
-    { B::kNFeatures } -> std::convertible_to<std::size_t>;
-    { B::kIsDistanceBounded } -> std::convertible_to<bool>;
-    { bound.centroid() } -> std::same_as<typename B::CentroidType>;
-    { bound.n_features() } -> std::same_as<std::size_t>;
-    { bound.distance_to_centroid(bound.centroid()) };
-    { bound.squared_distance_to_centroid(bound.centroid()) };
-    { bound.is_within_squared_bounds(value) } -> std::same_as<bool>;
-    { bound.centroid_to_furthest_bound_distance() } -> std::same_as<typename B::ValueType>;
+    {B::kNFeatures}->std::convertible_to<std::size_t>;
+    {B::kIsDistanceBounded}->std::convertible_to<bool>;
+    {bound.centroid()}->std::same_as<typename B::CentroidType>;
+    {bound.n_features()}->std::same_as<std::size_t>;
+    {bound.distance_to_centroid(bound.centroid())};
+    {bound.squared_distance_to_centroid(bound.centroid())};
+    {bound.is_within_squared_bounds(value)}->std::same_as<bool>;
+    {bound.centroid_to_furthest_bound_distance()}->std::same_as<typename B::ValueType>;
 };
 
 // A ball of radius `radius` around the query.

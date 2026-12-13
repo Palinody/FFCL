@@ -27,10 +27,10 @@ namespace ffcl::datastruct::kdtree::algorithms {
 // `pivot_position` is the pivot's position in the node's index span.
 template <typename IndexType>
 struct Split {
-    std::size_t           pivot_position;
-    std::span<IndexType>  left;
-    std::span<IndexType>  pivot;
-    std::span<IndexType>  right;
+    std::size_t          pivot_position;
+    std::span<IndexType> left;
+    std::span<IndexType> pivot;
+    std::span<IndexType> right;
 };
 
 // The feature with the largest extent of the box. An empty `feature_mask` makes every feature a candidate.
@@ -175,7 +175,7 @@ std::size_t select_largest_variance_axis(const Indices&               indices,
 // key equal to the median, it is the last element of the left range, and every key on the right is greater
 // or equal), so the tree they build is the same; only the time to build it differs.
 //
-// Measured on this machine with g++ 16, `-Ofast -march=native`, pinned to one core:
+// Measured on this machine with g++ 16, pinned to one core:
 //
 //  - one median selection over 10 000 indices with 2 features, 2 000 repetitions, shuffled input between
 //    repetitions: fat-pivot 115 to 119 us, `std::nth_element` 82 to 85 us, so introselect is 1.37 to 1.41
@@ -203,21 +203,28 @@ auto nth_element_median(const Indices& indices, const Samples& samples, std::siz
     // the median index uses left rounding for ranges of sizes that are even
     const std::size_t median_index = (indices.size() - 1) / 2;
 
-    const auto value_at = [&](const auto index) { return element(samples, static_cast<std::size_t>(index), feature_index); };
+    const auto value_at = [&](const auto index) {
+        return element(samples, static_cast<std::size_t>(index), feature_index);
+    };
 
-    std::nth_element(indices.begin(), indices.begin() + median_index, indices.end(), [&](const auto lhs, const auto rhs) {
-        return value_at(lhs) < value_at(rhs);
-    });
+    std::nth_element(indices.begin(),
+                     indices.begin() + median_index,
+                     indices.end(),
+                     [&](const auto lhs, const auto rhs) { return value_at(lhs) < value_at(rhs); });
     // move the keys equal to the median to the end of the left part, so that the pivot is the leftmost of them
     // and the right range starts after the ones that were already there
     const auto median_value = value_at(indices[median_index]);
 
-    const auto equal_range_first = std::partition(indices.begin(), indices.begin() + median_index, [&](const auto index) {
-        return common::inequality(value_at(index), median_value);
-    });
+    const auto equal_range_first =
+        std::partition(indices.begin(), indices.begin() + median_index, [&](const auto index) {
+            return common::inequality(value_at(index), median_value);
+        });
     const auto pivot_position = static_cast<std::size_t>(equal_range_first - indices.begin());
 
-    return {pivot_position, indices.first(pivot_position + 1), indices.subspan(pivot_position, 1), indices.subspan(pivot_position + 1)};
+    return {pivot_position,
+            indices.first(pivot_position + 1),
+            indices.subspan(pivot_position, 1),
+            indices.subspan(pivot_position + 1)};
 }
 
 // The median split through the fat-pivot quickselect, with the pivot moved to the leftmost key equal to it.
@@ -235,13 +242,18 @@ auto fat_pivot_median(const Indices& indices, const Samples& samples, std::size_
     // shift the pivot to the leftmost key equal to it
     const auto cut_value = element(samples, static_cast<std::size_t>(indices[median_index]), feature_index);
 
-    while (median_index > 0 && common::equality(element(samples, static_cast<std::size_t>(indices[median_index - 1]), feature_index), cut_value)) {
+    while (median_index > 0 &&
+           common::equality(element(samples, static_cast<std::size_t>(indices[median_index - 1]), feature_index),
+                            cut_value)) {
         --median_index;
     }
     // The pivot sample stays the last element of the left range so that the leaves of the tree cover every
     // sample exactly once (the node keeps its index to route the queries). Without that the pivots would only
     // live in internal nodes, and a dual-tree traversal would have to visit every node combination twice.
-    return {median_index, indices.first(median_index + 1), indices.subspan(median_index, 1), indices.subspan(median_index + 1)};
+    return {median_index,
+            indices.first(median_index + 1),
+            indices.subspan(median_index, 1),
+            indices.subspan(median_index + 1)};
 }
 
 template <mutable_indices_span Indices, samples_view Samples>
@@ -272,7 +284,9 @@ auto midpoint_range(const Indices& indices, const Samples& samples, std::size_t 
     if (indices.size() < 3) {
         return quickselect_median(indices, samples, feature_index);
     }
-    const auto value_at = [&](const auto index) { return element(samples, static_cast<std::size_t>(index), feature_index); };
+    const auto value_at = [&](const auto index) {
+        return element(samples, static_cast<std::size_t>(index), feature_index);
+    };
 
     auto lower_bound = std::numeric_limits<DataType>::max();
     auto upper_bound = std::numeric_limits<DataType>::lowest();
@@ -297,7 +311,7 @@ auto midpoint_range(const Indices& indices, const Samples& samples, std::size_t 
     // `std::partition` does not sort, so the last element of the left range is not necessarily its largest. The
     // routing test compares against the pivot, so the pivot has to be the maximum of the left side: move that
     // maximum to the end of the left range and use it.
-    const auto max_it = std::max_element(indices.begin(), median_it, [&](const auto& lhs, const auto& rhs) {
+    const auto max_it   = std::max_element(indices.begin(), median_it, [&](const auto& lhs, const auto& rhs) {
         return value_at(lhs) < value_at(rhs);
     });
     const auto pivot_it = std::prev(median_it);
@@ -306,7 +320,10 @@ auto midpoint_range(const Indices& indices, const Samples& samples, std::size_t 
 
     const auto pivot_position = static_cast<std::size_t>(pivot_it - indices.begin());
 
-    return {pivot_position, indices.first(pivot_position + 1), indices.subspan(pivot_position, 1), indices.subspan(pivot_position + 1)};
+    return {pivot_position,
+            indices.first(pivot_position + 1),
+            indices.subspan(pivot_position, 1),
+            indices.subspan(pivot_position + 1)};
 }
 
 }  // namespace ffcl::datastruct::kdtree::algorithms

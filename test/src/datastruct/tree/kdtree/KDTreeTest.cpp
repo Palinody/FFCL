@@ -11,6 +11,7 @@
 #include <numeric>
 #include <random>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -134,7 +135,6 @@ TEST(KDTreeTest, SerializeWritesAJsonObject) {
 
     std::filesystem::remove(filepath);
 }
-
 
 // A dataset with many duplicated coordinates: the boxes and the cut values have to stay exact when
 // several samples share the pivot's value.
@@ -260,12 +260,13 @@ TEST(KDTreeTest, EveryNodeBoxAndCutValueMatchItsSubtree) {
     using SamplesType = ffcl::SamplesView<float>;
     using IndexerType = ffcl::datastruct::KDTree<IndicesType, SamplesType>;
 
-    constexpr std::size_t kFeatures = 3;
+    // a different feature count from the file-wide kFeatures, so this test does not shadow it
+    constexpr std::size_t kTestFeatures = 3;
 
     for (const std::size_t n_samples : {1u, 2u, 3u, 17u, 200u}) {
         for (const std::size_t bucket_size : {1u, 4u, 40u}) {
             for (const bool use_midpoint : {false, true}) {
-                auto data    = duplicated_coordinates(n_samples, kFeatures);
+                auto data    = duplicated_coordinates(n_samples, kTestFeatures);
                 auto indices = fixtures::make_indices(n_samples);
 
                 auto options = typename IndexerType::Options()
@@ -277,11 +278,11 @@ TEST(KDTreeTest, EveryNodeBoxAndCutValueMatchItsSubtree) {
                         ffcl::datastruct::kdtree::policy::MidpointRange<IndicesType, SamplesType>{});
                 }
                 const auto tree =
-                    IndexerType(IndicesType(indices), ffcl::make_samples_view(data, kFeatures), options);
+                    IndexerType(IndicesType(indices), ffcl::make_samples_view(data, kTestFeatures), options);
 
                 ASSERT_NE(tree.root(), nullptr);
-                expect_bound_matches_subtree(*tree.root(), data, kFeatures);
-                expect_cut_values_match_their_pivot(*tree.root(), data, kFeatures);
+                expect_bound_matches_subtree(*tree.root(), data, kTestFeatures);
+                expect_cut_values_match_their_pivot(*tree.root(), data, kTestFeatures);
             }
         }
     }
@@ -293,7 +294,7 @@ TEST(KDTreeTest, NodeStaysCompact) {
     using IndicesType = std::span<std::size_t>;
     using SamplesType = ffcl::SamplesView<float>;
     using IndexerType = ffcl::datastruct::KDTree<IndicesType, SamplesType>;
-    using NodeType        = typename IndexerType::NodeType;
+    using NodeType    = typename IndexerType::NodeType;
 
     EXPECT_LE(sizeof(NodeType), 88u) << "the node is 88 bytes on a 64-bit build with a run-time feature count";
 
@@ -324,10 +325,11 @@ auto deterministic_tree_layout(std::vector<std::size_t>& indices, Samples sample
     using IndicesType = std::span<std::size_t>;
     using IndexerType = ffcl::datastruct::KDTree<IndicesType, Samples>;
 
-    const auto options = typename IndexerType::Options()
-                             .bucket_size(8)
-                             .axis_selection_policy(ffcl::datastruct::kdtree::policy::MaximumSpreadBuild<IndicesType, Samples>{})
-                             .splitting_rule_policy(ffcl::datastruct::kdtree::policy::MidpointRange<IndicesType, Samples>{});
+    const auto options =
+        typename IndexerType::Options()
+            .bucket_size(8)
+            .axis_selection_policy(ffcl::datastruct::kdtree::policy::MaximumSpreadBuild<IndicesType, Samples>{})
+            .splitting_rule_policy(ffcl::datastruct::kdtree::policy::MidpointRange<IndicesType, Samples>{});
 
     const auto tree = IndexerType(IndicesType(indices), samples, options);
 
@@ -358,6 +360,18 @@ TEST(KDTreeTest, StaticExtentsBuildTheSameTree) {
     EXPECT_EQ(dynamic, full);
     EXPECT_EQ(indices_dynamic, indices_static);
     EXPECT_EQ(indices_dynamic, indices_full);
+}
+
+// A bucket size of zero never reduces the index range, so the build recursed until the stack overflowed.
+TEST(KDTreeTest, ZeroBucketSizeIsRejected) {
+    auto& data    = fixtures::two_blobs();
+    auto  indices = fixtures::make_indices(kSampleCount);
+    auto  samples = ffcl::make_samples_view(data, kFeatures);
+
+    using IndexerType = decltype(fixtures::make_kdtree(data, indices, kFeatures));
+
+    EXPECT_THROW(IndexerType(std::span<std::size_t>(indices), samples, typename IndexerType::Options().bucket_size(0)),
+                 std::invalid_argument);
 }
 
 int main(int argc, char** argv) {

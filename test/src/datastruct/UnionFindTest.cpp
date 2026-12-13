@@ -35,7 +35,7 @@ TEST(UnionFindTest, TryMergeReportsWhetherAMergeHappened) {
 TEST(UnionFindTest, MergeOfAlreadyConnectedElementsIsIdempotent) {
     auto union_find = UnionFind(4);
 
-    const auto first_representative = union_find.merge(std::size_t{0}, std::size_t{1});
+    const auto first_representative  = union_find.merge(std::size_t{0}, std::size_t{1});
     const auto second_representative = union_find.merge(std::size_t{1}, std::size_t{0});
 
     EXPECT_EQ(first_representative, second_representative);

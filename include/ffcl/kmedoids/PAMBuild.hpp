@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <limits>
+#include <stdexcept>
 #include <tuple>
 #include <vector>
 
@@ -27,6 +28,9 @@ auto build(std::size_t             n_samples,
            const DistanceOf&       distance_of,
            const NearestDistances& nearest_distances)
     -> std::tuple<DataType, std::vector<std::size_t>, std::vector<DataType>> {
+    if (n_medoids == 0 || n_medoids > n_samples) {
+        throw std::invalid_argument("FFCL: PAM BUILD needs 1 <= n_medoids <= n_samples.");
+    }
     auto medoids_indices = std::vector<std::size_t>(1, first_medoid);
 
     // the distance from every sample to the first medoid
@@ -38,35 +42,36 @@ auto build(std::size_t             n_samples,
     // select the remaining medoids
     for (std::size_t medoid_index = 1; medoid_index < n_medoids; ++medoid_index) {
         // (∆TD*, x∗) ← (∞, null);
-        auto selected_deviation_candidate = std::numeric_limits<DataType>::infinity();
+        auto selected_total_deviation = std::numeric_limits<double>::infinity();
         // the index of the next chosen medoid
         std::size_t selected_medoid_index = 0;
         // foreach x_c !∈ {m_1 , ..., m_i}
-        for (std::size_t medoid_candidate_idx = 0; medoid_candidate_idx < n_samples; ++medoid_candidate_idx) {
-            if (is_medoid(medoid_candidate_idx)) {
+        for (std::size_t medoid_candidate_index = 0; medoid_candidate_index < n_samples; ++medoid_candidate_index) {
+            if (is_medoid(medoid_candidate_index)) {
                 continue;
             }
-            DataType loss_accumulator = 0;
+            // The total deviation after adding this candidate: every non-medoid sample keeps the nearer of its
+            // current medoid and the candidate. The candidate's own distance is zero, so it is included too.
+            auto candidate_total_deviation = 0.0;
 
-            // foreach x_o !∈ {m_0, ..., m_i, x c}
-            for (std::size_t other_sample_idx = 0; other_sample_idx < n_samples; ++other_sample_idx) {
-                if (medoid_candidate_idx != other_sample_idx && !is_medoid(other_sample_idx)) {
-                    const auto candidate_to_other_distance = distance_of(medoid_candidate_idx, other_sample_idx);
-
-                    if (candidate_to_other_distance < sample_to_nearest_medoid_distances[other_sample_idx]) {
-                        // "-" to accumulate positive loss (acc of reduction of total deviation)
-                        loss_accumulator -=
-                            candidate_to_other_distance - sample_to_nearest_medoid_distances[other_sample_idx];
-                    }
+            for (std::size_t other_sample_index = 0; other_sample_index < n_samples; ++other_sample_index) {
+                if (is_medoid(other_sample_index)) {
+                    continue;
                 }
+                const auto candidate_to_other_distance =
+                    static_cast<double>(distance_of(medoid_candidate_index, other_sample_index));
+                candidate_total_deviation +=
+                    std::min(static_cast<double>(sample_to_nearest_medoid_distances[other_sample_index]),
+                             candidate_to_other_distance);
             }
-            if (loss_accumulator < selected_deviation_candidate) {
-                selected_deviation_candidate = loss_accumulator;
-                selected_medoid_index        = medoid_candidate_idx;
+            // Ties keep the lowest index, which is the order the loop visits them in.
+            if (candidate_total_deviation < selected_total_deviation) {
+                selected_total_deviation = candidate_total_deviation;
+                selected_medoid_index    = medoid_candidate_index;
             }
         }
         medoids_indices.emplace_back(selected_medoid_index);
-        total_deviation += selected_deviation_candidate;
+        total_deviation = static_cast<DataType>(selected_total_deviation);
         // the distances from every sample to its nearest medoid, the new one included
         sample_to_nearest_medoid_distances = nearest_distances(medoids_indices);
     }

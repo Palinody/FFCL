@@ -41,7 +41,8 @@ std::vector<DataType> normalize_min_max(const Range& values) {
 
 template <feature_value DataType = double, std::ranges::forward_range Range>
 std::vector<DataType> normalize(const Range& values) {
-    const DataType sum = std::accumulate(std::ranges::begin(values), std::ranges::end(values), static_cast<DataType>(0));
+    const DataType sum =
+        std::accumulate(std::ranges::begin(values), std::ranges::end(values), static_cast<DataType>(0));
 
     auto result = std::vector<DataType>(static_cast<std::size_t>(std::ranges::distance(values)));
     std::ranges::transform(values, result.begin(), [sum](const DataType& value) { return value / sum; });
@@ -60,12 +61,14 @@ void min_container_inplace_left(Range& left, const Range& right) {
 // floats returned a float.
 template <std::ranges::forward_range Range>
 auto argmin(const Range& values) -> std::size_t {
-    return static_cast<std::size_t>(std::ranges::distance(std::ranges::begin(values), std::ranges::min_element(values)));
+    return static_cast<std::size_t>(
+        std::ranges::distance(std::ranges::begin(values), std::ranges::min_element(values)));
 }
 
 template <std::ranges::forward_range Range>
 auto argmax(const Range& values) -> std::size_t {
-    return static_cast<std::size_t>(std::ranges::distance(std::ranges::begin(values), std::ranges::max_element(values)));
+    return static_cast<std::size_t>(
+        std::ranges::distance(std::ranges::begin(values), std::ranges::max_element(values)));
 }
 
 template <std::ranges::forward_range Range>
@@ -120,8 +123,9 @@ auto find_nth_smallest_index_and_element(const Range& values, std::size_t n)
 // silhouette method needs; a positive `n_bins` keeps every bin up to that count, including the empty ones at
 // the end, which is what the k-means cluster sizes need.
 template <std::ranges::forward_range Labels>
-    requires cluster_label<std::ranges::range_value_t<Labels>>
-auto label_histogram(const Labels& labels, std::size_t n_bins = 0) -> std::vector<std::size_t> {
+requires cluster_label<std::ranges::range_value_t<Labels>> auto label_histogram(const Labels& labels,
+                                                                                std::size_t   n_bins = 0)
+    -> std::vector<std::size_t> {
     if (n_bins == 0) {
         if (std::ranges::empty(labels)) {
             return {};
@@ -137,8 +141,8 @@ auto label_histogram(const Labels& labels, std::size_t n_bins = 0) -> std::vecto
 
 // The sample variance of a sequence.
 template <std::ranges::forward_range Range>
-    requires floating_feature_value<std::ranges::range_value_t<Range>>
-auto compute_variance(const Range& values) -> std::ranges::range_value_t<Range> {
+requires floating_feature_value<std::ranges::range_value_t<Range>> auto compute_variance(const Range& values)
+    -> std::ranges::range_value_t<Range> {
     using DataType = std::ranges::range_value_t<Range>;
 
     const auto first      = std::ranges::begin(values);
@@ -281,7 +285,9 @@ auto argmax_variance_per_feature(const Samples&          samples,
 // The per-feature mean of every sample.
 template <samples_view Samples>
 auto compute_mean_per_feature(const Samples& samples) {
-    return detail::mean_per_feature(samples, detail::AllSamples{n_samples(samples)}, detail::AllFeatures{n_features(samples)});
+    return detail::mean_per_feature(samples,
+                                    detail::AllSamples{n_samples(samples)},
+                                    detail::AllFeatures{n_features(samples)});
 }
 
 // The per-feature mean of the samples `indices` lists.
@@ -289,62 +295,76 @@ template <indices_span Indices, samples_view Samples>
 auto compute_mean_per_feature(const Indices& indices, const Samples& samples) {
     using IndexType = std::remove_cv_t<typename Indices::element_type>;
 
-    return detail::mean_per_feature(
-        samples, detail::SelectedSamples<IndexType>{indices}, detail::AllFeatures{n_features(samples)});
+    return detail::mean_per_feature(samples,
+                                    detail::SelectedSamples<IndexType>{indices},
+                                    detail::AllFeatures{n_features(samples)});
 }
 
 // The mean of the masked features of the samples `indices` lists.
 template <indices_span Indices, samples_view Samples>
-auto compute_mean_per_feature(const Indices& indices, const Samples& samples, std::span<const std::size_t> feature_mask) {
+auto compute_mean_per_feature(const Indices&               indices,
+                              const Samples&               samples,
+                              std::span<const std::size_t> feature_mask) {
     using IndexType = std::remove_cv_t<typename Indices::element_type>;
 
-    return detail::mean_per_feature(samples, detail::SelectedSamples<IndexType>{indices}, detail::MaskedFeatures{feature_mask});
+    return detail::mean_per_feature(samples,
+                                    detail::SelectedSamples<IndexType>{indices},
+                                    detail::MaskedFeatures{feature_mask});
 }
 
 template <samples_view Samples>
 auto compute_variance_per_feature(const Samples& samples) {
-    return detail::variance_per_feature(
-        samples, detail::AllSamples{n_samples(samples)}, detail::AllFeatures{n_features(samples)});
+    return detail::variance_per_feature(samples,
+                                        detail::AllSamples{n_samples(samples)},
+                                        detail::AllFeatures{n_features(samples)});
 }
 
 template <indices_span Indices, samples_view Samples>
 auto compute_variance_per_feature(const Indices& indices, const Samples& samples) {
     using IndexType = std::remove_cv_t<typename Indices::element_type>;
 
-    return detail::variance_per_feature(
-        samples, detail::SelectedSamples<IndexType>{indices}, detail::AllFeatures{n_features(samples)});
+    return detail::variance_per_feature(samples,
+                                        detail::SelectedSamples<IndexType>{indices},
+                                        detail::AllFeatures{n_features(samples)});
 }
 
 template <indices_span Indices, samples_view Samples>
-auto compute_variance_per_feature(const Indices& indices, const Samples& samples, std::span<const std::size_t> feature_mask) {
+auto compute_variance_per_feature(const Indices&               indices,
+                                  const Samples&               samples,
+                                  std::span<const std::size_t> feature_mask) {
     using IndexType = std::remove_cv_t<typename Indices::element_type>;
 
-    return detail::variance_per_feature(
-        samples, detail::SelectedSamples<IndexType>{indices}, detail::MaskedFeatures{feature_mask});
+    return detail::variance_per_feature(samples,
+                                        detail::SelectedSamples<IndexType>{indices},
+                                        detail::MaskedFeatures{feature_mask});
 }
 
 // The feature of largest variance.
 template <samples_view Samples>
 auto argmax_variance_per_feature(const Samples& samples) -> std::size_t {
-    return detail::argmax_variance_per_feature(
-        samples, detail::AllSamples{n_samples(samples)}, detail::AllFeatures{n_features(samples)});
+    return detail::argmax_variance_per_feature(samples,
+                                               detail::AllSamples{n_samples(samples)},
+                                               detail::AllFeatures{n_features(samples)});
 }
 
 template <indices_span Indices, samples_view Samples>
 auto argmax_variance_per_feature(const Indices& indices, const Samples& samples) -> std::size_t {
     using IndexType = std::remove_cv_t<typename Indices::element_type>;
 
-    return detail::argmax_variance_per_feature(
-        samples, detail::SelectedSamples<IndexType>{indices}, detail::AllFeatures{n_features(samples)});
+    return detail::argmax_variance_per_feature(samples,
+                                               detail::SelectedSamples<IndexType>{indices},
+                                               detail::AllFeatures{n_features(samples)});
 }
 
 template <indices_span Indices, samples_view Samples>
-auto argmax_variance_per_feature(const Indices& indices, const Samples& samples, std::span<const std::size_t> feature_mask)
-    -> std::size_t {
+auto argmax_variance_per_feature(const Indices&               indices,
+                                 const Samples&               samples,
+                                 std::span<const std::size_t> feature_mask) -> std::size_t {
     using IndexType = std::remove_cv_t<typename Indices::element_type>;
 
-    return detail::argmax_variance_per_feature(
-        samples, detail::SelectedSamples<IndexType>{indices}, detail::MaskedFeatures{feature_mask});
+    return detail::argmax_variance_per_feature(samples,
+                                               detail::SelectedSamples<IndexType>{indices},
+                                               detail::MaskedFeatures{feature_mask});
 }
 
 }  // namespace ffcl::common::math::statistics

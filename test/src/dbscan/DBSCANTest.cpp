@@ -7,13 +7,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <numeric>
 #include <span>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #include <omp.h>
 #endif
 
@@ -106,8 +108,10 @@ auto reference_dbscan(const std::vector<dType>& data, std::size_t n_features, dT
     auto neighbours_of = [&](std::size_t sample_index) {
         auto neighbours = std::vector<std::size_t>{};
         for (std::size_t other_index = 0; other_index < n_samples; ++other_index) {
-            const auto squared_distance = Fixture::reference_squared_euclidean_distance(
-                data.data() + sample_index * n_features, data.data() + other_index * n_features, n_features);
+            const auto squared_distance =
+                Fixture::reference_squared_euclidean_distance(data.data() + sample_index * n_features,
+                                                              data.data() + other_index * n_features,
+                                                              n_features);
 
             if (squared_distance < radius * radius) {
                 neighbours.push_back(other_index);
@@ -417,16 +421,16 @@ TEST(DBSCANTest, TreePhasesMatchTheSequentialFrontierInFourDimensions) {
     for (const auto min_samples : {std::size_t{2}, std::size_t{4}, std::size_t{7}}) {
         const auto expected = reference_dbscan(data, n_features, radius, min_samples);
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
         const auto previous_threads = omp_get_max_threads();
         omp_set_num_threads(1);
 #endif
         const auto frontier_labels = Fixture::run_dbscan(data, n_features, radius, min_samples);
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
         omp_set_num_threads(4);
 #endif
         const auto phase_labels = Fixture::run_dbscan(data, n_features, radius, min_samples);
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
         omp_set_num_threads(previous_threads);
 #endif
         EXPECT_EQ(frontier_labels, phase_labels) << "min_samples " << min_samples;
@@ -599,10 +603,10 @@ TEST(DBSCANTest, MatchesReferenceAcrossRadiiAndMinSamples) {
     }
 }
 
-// The samples-first entry point builds the indexer itself, and only when the grid cannot be used. It
-// must produce exactly the labels of the indexer-first entry point, on the grid path (one to three
-// features) and on the tree path (four features).
-TEST(DBSCANTest, SamplesFirstEntryPointMatchesTheIndexerFirstOne) {
+// The dispatcher builds the structure itself. Its labels must be exactly the ones of the tree strategy over
+// an indexer the caller built, whatever path the dispatcher takes: the grid for one to three features, the
+// tree for four.
+TEST(DBSCANTest, DispatcherSamplesFirstMatchesTheTreeIndexerFirst) {
     const auto radius      = 1.05F;
     const auto min_samples = std::size_t{4};
 
@@ -623,11 +627,14 @@ TEST(DBSCANTest, SamplesFirstEntryPointMatchesTheIndexerFirstOne) {
         auto indexer = Fixture::make_kdtree(data, indices, n_features);
 
         using IndexerType = decltype(indexer);
-        auto dbscan       = ffcl::DBSCAN<IndexerType>();
-        dbscan.set_options(typename ffcl::DBSCAN<IndexerType>::Options().radius(radius).min_samples(min_samples));
+        auto tree_dbscan  = ffcl::DBSCAN<IndexerType>();
+        tree_dbscan.set_options(typename ffcl::DBSCAN<IndexerType>::Options().radius(radius).min_samples(min_samples));
 
-        const auto from_indexer = dbscan.predict(std::move(indexer));
-        const auto from_samples = dbscan.predict(ffcl::make_samples_view(data, n_features));
+        auto dispatcher = ffcl::DBSCAN<>();
+        dispatcher.set_options(ffcl::DBSCAN<>::Options().radius(static_cast<double>(radius)).min_samples(min_samples));
+
+        const auto from_indexer = tree_dbscan.predict(std::move(indexer));
+        const auto from_samples = dispatcher.predict(ffcl::make_samples_view(data, n_features));
 
         EXPECT_EQ(from_indexer, from_samples) << "n_features " << n_features;
     }
@@ -676,12 +683,14 @@ void expect_static_extents_match_dynamic(std::vector<dType> data) {
 
     auto static_indices = Fixture::make_indices(n_samples);
     const auto [static_from_samples, static_from_indexer] =
-        predict_with(Fixture::make_kdtree<NFeatures>(data, static_indices, NFeatures), ffcl::make_samples_view<NFeatures>(data));
+        predict_with(Fixture::make_kdtree<NFeatures>(data, static_indices, NFeatures),
+                     ffcl::make_samples_view<NFeatures>(data));
 
     EXPECT_EQ(dynamic_from_samples, dynamic_from_indexer) << "n_features " << NFeatures;
     EXPECT_EQ(static_from_samples, dynamic_from_samples) << "n_features " << NFeatures;
     EXPECT_EQ(static_from_indexer, dynamic_from_indexer) << "n_features " << NFeatures;
-    EXPECT_EQ(dynamic_from_samples, reference_dbscan(data, NFeatures, radius, min_samples)) << "n_features " << NFeatures;
+    EXPECT_EQ(dynamic_from_samples, reference_dbscan(data, NFeatures, radius, min_samples))
+        << "n_features " << NFeatures;
 }
 
 TEST(DBSCANTest, StaticFeatureExtentGivesTheSameLabels) {
@@ -713,7 +722,70 @@ void expect_fully_static_view_matches_reference(std::vector<dType> data) {
 
 TEST(DBSCANTest, FullyStaticViewMatchesTheReference) {
     expect_fully_static_view_matches_reference<25, 2>(gapped_grid_nd(/*n_side=*/5, 2));
-    expect_fully_static_view_matches_reference<48, 4>(gapped_grid_nd(/*n_side=*/4, 4));  // the generator leaves gaps: 48 samples
+    expect_fully_static_view_matches_reference<48, 4>(
+        gapped_grid_nd(/*n_side=*/4, 4));  // the generator leaves gaps: 48 samples
+}
+
+// A NaN, infinite or negative radius is a caller error. Zero stays valid: only coincident samples are
+// neighbours then.
+TEST(DBSCANTest, InvalidRadiiAreRejected) {
+    auto       data       = std::vector<dType>{0.0f, 0.0f, 1.0f, 0.0f};
+    const auto n_features = std::size_t{2};
+    const auto samples    = ffcl::make_samples_view(data, n_features);
+
+    auto indices      = Fixture::make_indices(2);
+    auto indexer      = Fixture::make_kdtree(data, indices, n_features);
+    using IndexerType = decltype(indexer);
+
+    const auto invalid_radii =
+        std::vector<dType>{-1.0f, std::numeric_limits<dType>::quiet_NaN(), std::numeric_limits<dType>::infinity()};
+
+    for (const auto radius : invalid_radii) {
+        auto dbscan = ffcl::DBSCAN<IndexerType>();
+        dbscan.set_options(typename ffcl::DBSCAN<IndexerType>::Options().radius(radius).min_samples(1));
+
+        EXPECT_THROW(dbscan.predict(samples), std::invalid_argument) << "samples-first radius " << radius;
+
+        auto tree = Fixture::make_kdtree(data, indices, n_features);
+        EXPECT_THROW(dbscan.predict(std::move(tree)), std::invalid_argument) << "indexer-first radius " << radius;
+    }
+}
+
+// A float radius whose square rounds down: 0.3f * 0.3f is below the double square of 0.3f. The grid used to
+// square in the feature type and the tree in double, so two samples exactly one radius apart were neighbours
+// on one path and not on the other.
+TEST(DBSCANTest, GridAndTreeAgreeAtExactlyOneRadius) {
+    const auto radius = 0.3f;
+    ASSERT_LT(static_cast<double>(radius * radius), static_cast<double>(radius) * static_cast<double>(radius));
+
+    auto data_2d = std::vector<dType>{0.0f, 0.0f, radius, 0.0f};
+    auto data_4d = std::vector<dType>{0.0f, 0.0f, 0.0f, 0.0f, radius, 0.0f, 0.0f, 0.0f};
+
+    // the dispatcher: two features take the grid, four take the tree
+    auto dbscan = ffcl::DBSCAN<>();
+    dbscan.set_options(ffcl::DBSCAN<>::Options().radius(static_cast<double>(radius)).min_samples(1));
+
+    const auto grid_labels = dbscan.predict(ffcl::make_samples_view(data_2d, 2));
+    const auto tree_labels = dbscan.predict(ffcl::make_samples_view(data_4d, 4));
+
+    ASSERT_EQ(grid_labels.size(), 2u);
+    ASSERT_EQ(tree_labels.size(), 2u);
+    EXPECT_NE(grid_labels[0], 0u);
+    EXPECT_EQ(grid_labels[0], grid_labels[1]);
+    EXPECT_EQ(grid_labels, tree_labels);
+}
+
+// Two samples at the extremes of the float range give a grid extent no 64-bit key can hold. The grid path
+// must decline and the tree path must label the data instead of casting an out-of-range cell count.
+TEST(DBSCANTest, HugeExtentFallsBackToTheTreePath) {
+    const auto maximum = std::numeric_limits<dType>::max();
+    auto       data    = std::vector<dType>{-maximum, 0.0f, maximum, 0.0f};
+
+    const auto labels = Fixture::run_dbscan(data, 2, 0.5f, 1);
+
+    ASSERT_EQ(labels.size(), 2u);
+    EXPECT_EQ(labels[0], 0u);
+    EXPECT_EQ(labels[1], 0u);
 }
 
 }  // namespace

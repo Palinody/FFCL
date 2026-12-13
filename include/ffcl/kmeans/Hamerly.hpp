@@ -19,8 +19,9 @@ namespace ffcl {
 template <typename Samples>
 class Hamerly {
   public:
-    static_assert(floating_samples_view<Samples>,
-                  "Hamerly: the samples must be a samples view (rank-2 row-major std::mdspan) of a floating point type.");
+    static_assert(
+        floating_samples_view<Samples>,
+        "Hamerly: the samples must be a samples view (rank-2 row-major std::mdspan) of a floating point type.");
 
     using SamplesViewType = Samples;
     using DataType        = feature_type_t<Samples>;
@@ -30,6 +31,8 @@ class Hamerly {
     Hamerly(const Hamerly&) = delete;
 
     auto total_deviation() const;
+
+    auto centroids() const -> const std::vector<DataType>&;
 
     auto step();
 
@@ -79,6 +82,11 @@ Hamerly<Samples>::Hamerly(const Samples& samples, const std::vector<DataType>& c
   , centroids_{centroids}
   , buffers_ptr_{std::make_unique<Buffers>(samples, centroids_)}
   , loss_{} {}
+
+template <typename Samples>
+auto Hamerly<Samples>::centroids() const -> const std::vector<DataType>& {
+    return centroids_;
+}
 
 template <typename Samples>
 auto Hamerly<Samples>::total_deviation() const {
@@ -139,7 +147,7 @@ void Hamerly<Samples>::swap_bounds() {
     // the loop is parallel over the fixed sample chunks. The shared cluster sizes, position sums and the
     // loss are not touched here: each chunk records its own deltas and they are applied afterwards in
     // chunk order.
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(static) if (n_samples_value >= kmeans::utils::kMinParallelSamples)
 #endif
     for (std::size_t chunk = 0; chunk < cluster_deltas.n_chunks(); ++chunk) {
@@ -154,8 +162,9 @@ void Hamerly<Samples>::swap_bounds() {
             const auto upper_bound_comparison =
                 std::max(centroid_to_nearest_centroid_distances[assigned_centroid_index] / 2,
                          samples_to_second_nearest_centroid_distances[sample_index]);
-            // first bound test
-            if (samples_to_nearest_centroid_distances[sample_index] > upper_bound_comparison) {
+            // first bound test. Equality rescans too: another centroid at the same distance but with a lower
+            // index is the assignment Lloyd would choose.
+            if (!(samples_to_nearest_centroid_distances[sample_index] < upper_bound_comparison)) {
                 const auto sample = row(samples_, sample_index);
 
                 // tighten upper bound
@@ -167,41 +176,47 @@ void Hamerly<Samples>::swap_bounds() {
                 samples_to_nearest_centroid_distances[sample_index] = upper_bound;
 
                 // second bound test
-                if (samples_to_nearest_centroid_distances[sample_index] > upper_bound_comparison) {
-                    auto lower_bound = std::numeric_limits<DataType>::infinity();
+                if (!(upper_bound < upper_bound_comparison)) {
+                    // Compare squared distances, like Lloyd, and break a tie by the lower centroid index.
+                    auto best_comparison =
+                        kmeans::utils::comparison_distance(sample, row(centroids, assigned_centroid_index));
+                    auto lower_bound_comparison = std::numeric_limits<DataType>::max();
+                    auto best_centroid_index    = assigned_centroid_index;
 
-                    for (std::size_t other_centroid_index = 0; other_centroid_index < n_centroids; ++other_centroid_index) {
-                        if (other_centroid_index != assigned_centroid_index) {
-                            const auto other_nearest_candidate =
-                                common::math::heuristics::auto_distance(sample, row(centroids, other_centroid_index));
+                    for (std::size_t other_centroid_index = 0; other_centroid_index < n_centroids;
+                         ++other_centroid_index) {
+                        if (other_centroid_index == assigned_centroid_index) {
+                            continue;
+                        }
+                        const auto other_comparison =
+                            kmeans::utils::comparison_distance(sample, row(centroids, other_centroid_index));
 
-                            // if another center is closer than the current assignment
-                            if (other_nearest_candidate < upper_bound) {
-                                // change the lower bound to be the current upper bound
-                                lower_bound = upper_bound;
-                                // adjust the upper bound
-                                upper_bound = other_nearest_candidate;
-                                // adjust the current assignment
-                                assigned_centroid_index = other_centroid_index;
+                        if (other_comparison < best_comparison ||
+                            (!(best_comparison < other_comparison) && other_centroid_index < best_centroid_index)) {
+                            lower_bound_comparison = best_comparison;
+                            best_comparison        = other_comparison;
+                            best_centroid_index    = other_centroid_index;
 
-                            } else if (other_nearest_candidate < lower_bound) {
-                                // reduce the lower bound to the second nearest centroid
-                                lower_bound = other_nearest_candidate;
-                            }
+                        } else if (other_comparison < lower_bound_comparison) {
+                            lower_bound_comparison = other_comparison;
                         }
                     }
-                    samples_to_second_nearest_centroid_distances[sample_index] = lower_bound;
+                    samples_to_second_nearest_centroid_distances[sample_index] =
+                        lower_bound_comparison < std::numeric_limits<DataType>::max()
+                            ? kmeans::utils::loss_from_comparison(lower_bound_comparison)
+                            : std::numeric_limits<DataType>::max();
+
+                    upper_bound = kmeans::utils::loss_from_comparison(best_comparison);
+                    samples_to_nearest_centroid_distances[sample_index] = upper_bound;
 
                     // if the assignment for sample_index has changed
-                    if (samples_to_nearest_centroid_indices[sample_index] != assigned_centroid_index) {
-                        samples_to_nearest_centroid_distances[sample_index] = upper_bound;
-
+                    if (samples_to_nearest_centroid_indices[sample_index] != best_centroid_index) {
                         const auto previous_assigned_centroid_index = samples_to_nearest_centroid_indices[sample_index];
 
-                        samples_to_nearest_centroid_indices[sample_index] = assigned_centroid_index;
+                        samples_to_nearest_centroid_indices[sample_index] = best_centroid_index;
 
                         cluster_deltas.remove_sample(chunk, previous_assigned_centroid_index, sample);
-                        cluster_deltas.add_sample(chunk, assigned_centroid_index, sample);
+                        cluster_deltas.add_sample(chunk, best_centroid_index, sample);
 
                         // update the loss by removing its previous contribution and adding the new one
                         cluster_deltas.add_loss(chunk, upper_bound - previous_assigned_centroid_distance);
@@ -275,14 +290,14 @@ void Hamerly<Samples>::update_bounds() {
 
     const auto& samples_to_nearest_centroid_indices    = buffers_ptr_->samples_to_nearest_centroid_indices_;
     auto&       samples_to_nearest_centroid_distances  = buffers_ptr_->samples_to_nearest_centroid_distances_;
-    auto&       samples_to_second_nearest_centroid_distances = buffers_ptr_->samples_to_second_nearest_centroid_distances_;
+    auto& samples_to_second_nearest_centroid_distances = buffers_ptr_->samples_to_second_nearest_centroid_distances_;
     const auto& centroid_velocities                    = buffers_ptr_->centroid_velocities_;
 
     const auto n_samples_value = ffcl::n_samples(samples_);
 
     // every sample updates only its own two bounds, so the loop needs no accumulation and is parallel
     // over the sample range
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(static) if (n_samples_value >= kmeans::utils::kMinParallelSamples)
 #endif
     for (std::size_t sample_index = 0; sample_index < n_samples_value; ++sample_index) {

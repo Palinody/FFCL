@@ -2,16 +2,17 @@
 
 #include "ffcl/common/Constraints.hpp"
 #include "ffcl/common/Views.hpp"
+#include "ffcl/common/math/Finite.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 
 #include <algorithm>
 #include <cstddef>
 #include <iomanip>
 #include <iostream>
-#include "ffcl/common/Mdspan.hpp"
 #include <vector>
+#include "ffcl/common/Mdspan.hpp"
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #include <omp.h>
 #endif
 
@@ -68,6 +69,9 @@ PairwiseDistanceMatrix<Samples>::PairwiseDistanceMatrix(const Samples& samples)
 
 template <samples_view Samples>
 auto PairwiseDistanceMatrix<Samples>::compute_pairwise_distances(const Samples& samples) -> std::vector<ValueType> {
+    // A NaN or infinite coordinate would poison a whole row and column of the matrix.
+    common::validate_finite_samples(samples);
+
     const std::size_t n_samples = ffcl::n_samples(samples);
 
     // The full square matrix, row major: the k-medoids swap loops read one candidate's distances to every
@@ -85,7 +89,7 @@ auto PairwiseDistanceMatrix<Samples>::compute_pairwise_distances(const Samples& 
 
     // Every tile row writes its own rows and the matching columns of the upper triangle, which no other tile
     // row writes, so the tile rows are independent.
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(dynamic, 1)
 #endif
     for (std::size_t row_tile = 0; row_tile < n_tiles; ++row_tile) {

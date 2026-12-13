@@ -26,7 +26,8 @@ TEST(MidpointRangeTest, PivotIsTheLargestValueOnTheLeftAndTheRightIsStrictlyGrea
 
     ASSERT_FALSE(split.left.empty()) << "the left side must not be empty";
     ASSERT_FALSE(split.right.empty()) << "the right side must not be empty";
-    EXPECT_EQ(split.pivot.data(), split.left.data() + split.left.size() - 1) << "the pivot is the last element on the left";
+    EXPECT_EQ(split.pivot.data(), split.left.data() + split.left.size() - 1)
+        << "the pivot is the last element on the left";
     EXPECT_EQ(split.pivot.data() + 1, split.right.data());
     EXPECT_EQ(split.pivot[0], indices[split.pivot_position]);
 

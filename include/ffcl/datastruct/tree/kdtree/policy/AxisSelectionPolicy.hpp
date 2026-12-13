@@ -52,9 +52,8 @@ class FeatureMaskPolicy {
 template <mutable_indices_span Indices,
           samples_view         Samples,
           typename Box = bounds::Box<feature_type_t<Samples>, static_n_features_v<Samples>>>
-class CycleThroughAxesBuild
-  : public AxisSelectionPolicy<Indices, Samples, Box>
-  , public FeatureMaskPolicy<CycleThroughAxesBuild<Indices, Samples, Box>> {
+class CycleThroughAxesBuild : public AxisSelectionPolicy<Indices, Samples, Box>,
+                              public FeatureMaskPolicy<CycleThroughAxesBuild<Indices, Samples, Box>> {
   public:
     std::size_t operator()(const Indices&, const Samples& samples, std::size_t depth, const Box&) const override {
         const auto mask = this->feature_mask();
@@ -66,9 +65,8 @@ class CycleThroughAxesBuild
 template <mutable_indices_span Indices,
           samples_view         Samples,
           typename Box = bounds::Box<feature_type_t<Samples>, static_n_features_v<Samples>>>
-class HighestVarianceBuild
-  : public AxisSelectionPolicy<Indices, Samples, Box>
-  , public FeatureMaskPolicy<HighestVarianceBuild<Indices, Samples, Box>> {
+class HighestVarianceBuild : public AxisSelectionPolicy<Indices, Samples, Box>,
+                             public FeatureMaskPolicy<HighestVarianceBuild<Indices, Samples, Box>> {
   public:
     constexpr HighestVarianceBuild& sampling_rate(double sampling_rate) {
         sampling_rate_ = sampling_rate;
@@ -87,9 +85,8 @@ class HighestVarianceBuild
 template <mutable_indices_span Indices,
           samples_view         Samples,
           typename Box = bounds::Box<feature_type_t<Samples>, static_n_features_v<Samples>>>
-class MaximumSpreadBuild
-  : public AxisSelectionPolicy<Indices, Samples, Box>
-  , public FeatureMaskPolicy<MaximumSpreadBuild<Indices, Samples, Box>> {
+class MaximumSpreadBuild : public AxisSelectionPolicy<Indices, Samples, Box>,
+                           public FeatureMaskPolicy<MaximumSpreadBuild<Indices, Samples, Box>> {
   public:
     std::size_t operator()(const Indices&, const Samples&, std::size_t, const Box& box) const override {
         return algorithms::select_longest_axis(box, this->feature_mask());

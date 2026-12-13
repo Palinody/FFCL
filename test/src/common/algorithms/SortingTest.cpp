@@ -7,8 +7,8 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <numeric>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <vector>
@@ -81,8 +81,10 @@ TYPED_TEST(SortingTestFixture, MedianIndexOfThreeRangesTest) {
                 const auto view         = ffcl::make_samples_view(data, features);
 
                 for (std::size_t feature_index = 0; feature_index < features; ++feature_index) {
-                    const auto index = ffcl::common::algorithms::median_index_of_three(
-                        std::span<const std::size_t>(data_indices), view, feature_index);
+                    const auto index =
+                        ffcl::common::algorithms::median_index_of_three(std::span<const std::size_t>(data_indices),
+                                                                        view,
+                                                                        feature_index);
 
                     ASSERT_TRUE(index == 0 || index == (samples - 1) / 2 || index == samples - 1);
                 }
@@ -103,15 +105,20 @@ TYPED_TEST(SortingTestFixture, PartitionAroundNTHRangeTest) {
 
                 for (std::size_t feature_index = 0; feature_index < features; ++feature_index) {
                     for (std::size_t pivot_index = 0; pivot_index < samples; ++pivot_index) {
-                        const auto new_pivot_index = ffcl::common::algorithms::partition_fat_pivot(
-                            std::span(data_indices), view, pivot_index, feature_index);
+                        const auto new_pivot_index =
+                            ffcl::common::algorithms::partition_fat_pivot(std::span(data_indices),
+                                                                          view,
+                                                                          pivot_index,
+                                                                          feature_index);
 
-                        const auto res = this->is_pivot_faulty(
-                            std::span<const std::size_t>(data_indices), view, new_pivot_index, feature_index);
+                        const auto res = this->is_pivot_faulty(std::span<const std::size_t>(data_indices),
+                                                               view,
+                                                               new_pivot_index,
+                                                               feature_index);
 
                         if (res.has_value()) {
-                            std::cout << "n_samples " << samples << ", pivot_index " << pivot_index << ", faulty sample "
-                                      << res->first << " with value " << res->second << "\n";
+                            std::cout << "n_samples " << samples << ", pivot_index " << pivot_index
+                                      << ", faulty sample " << res->first << " with value " << res->second << "\n";
                             this->print_data(data, features);
                         }
                         ASSERT_TRUE(!res.has_value());
@@ -133,12 +140,16 @@ TYPED_TEST(SortingTestFixture, QuickselectRangeTest) {
 
                         auto data_indices = this->generate_indices(samples);
 
-                        const auto pivot = ffcl::common::algorithms::quickselect_fat_pivot(
-                            std::span(data_indices), ffcl::make_samples_view(shuffled, features), kth_smallest_index, feature_index);
+                        const auto pivot =
+                            ffcl::common::algorithms::quickselect_fat_pivot(std::span(data_indices),
+                                                                            ffcl::make_samples_view(shuffled, features),
+                                                                            kth_smallest_index,
+                                                                            feature_index);
 
                         // the pivot is the sample that sits at `kth_smallest_index` once sorted
                         ASSERT_EQ(pivot.size(), 1u);
-                        ASSERT_EQ(row_of(shuffled, pivot[0], features), row_of(ascending, kth_smallest_index, features));
+                        ASSERT_EQ(row_of(shuffled, pivot[0], features),
+                                  row_of(ascending, kth_smallest_index, features));
                         // and the index array points to it at that position
                         ASSERT_EQ(row_of(shuffled, data_indices[kth_smallest_index], features),
                                   row_of(ascending, kth_smallest_index, features));
@@ -161,14 +172,18 @@ TYPED_TEST(SortingTestFixture, QuicksortRangeTest) {
                         auto data_indices = this->generate_indices(samples);
 
                         // where the initial pivot ends up once sorted
-                        const auto new_pivot_index = ffcl::common::algorithms::quicksort(
-                            std::span(data_indices), ffcl::make_samples_view(shuffled, features), pivot_index, feature_index);
+                        const auto new_pivot_index =
+                            ffcl::common::algorithms::quicksort(std::span(data_indices),
+                                                                ffcl::make_samples_view(shuffled, features),
+                                                                pivot_index,
+                                                                feature_index);
 
                         // the rows in the order of the sorted index array are the ascending dataset
                         const auto sorted = rows_in_order(shuffled, data_indices, features);
 
                         ASSERT_EQ(sorted, ascending);
-                        ASSERT_EQ(row_of(sorted, new_pivot_index, features), row_of(ascending, new_pivot_index, features));
+                        ASSERT_EQ(row_of(sorted, new_pivot_index, features),
+                                  row_of(ascending, new_pivot_index, features));
                     }
                 }
             }
@@ -195,8 +210,8 @@ TEST(SortingTest, CountingSortByKeyIsStableAndReportsTheKeyStarts) {
 
     ASSERT_EQ(key_start.size(), 4u);
     EXPECT_EQ(key_start[0], 0u);
-    EXPECT_EQ(key_start[1], 3u);  // three elements with key 0
-    EXPECT_EQ(key_start[2], 6u);  // three with key 1
+    EXPECT_EQ(key_start[1], 3u);   // three elements with key 0
+    EXPECT_EQ(key_start[2], 6u);   // three with key 1
     EXPECT_EQ(key_start[3], 10u);  // four with key 2
 
     ASSERT_EQ(output.size(), keys.size());
@@ -236,8 +251,8 @@ TEST(SortingTest, CountingSortHandlesEmptyKeys) {
 
 // The radix sort has to be stable, otherwise the samples of a grid cell would not stay in index order.
 TEST(SortingTest, RadixSortIsStable) {
-    const auto keys  = std::vector<std::uint64_t>{5, 1, 5, 1, 5, 0};
-    auto       order = std::vector<std::size_t>{0, 1, 2, 3, 4, 5};
+    const auto keys   = std::vector<std::uint64_t>{5, 1, 5, 1, 5, 0};
+    auto       order  = std::vector<std::size_t>{0, 1, 2, 3, 4, 5};
     auto       buffer = std::vector<std::size_t>{};
 
     ffcl::common::algorithms::stable_radix_sort_by_key(keys, order, buffer);

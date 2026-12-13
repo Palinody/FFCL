@@ -19,11 +19,13 @@ using GridType = Fixture::GridType;
 // by key, and the samples of a cell stay contiguous and in index order.
 TEST(SparseGridTest, BucketsEverySampleIntoTheCellItsCoordinatesGive) {
     for (const auto n_features : {std::size_t{1}, std::size_t{2}, std::size_t{3}}) {
-        auto       data  = Fixture::uniform_samples(/*n_samples=*/500, n_features, 0.0F, /*extent=*/20.0F);
+        auto       data      = Fixture::uniform_samples(/*n_samples=*/500, n_features, 0.0F, /*extent=*/20.0F);
         const auto n_samples = data.size() / n_features;
 
         auto grid = GridType{};
-        ASSERT_TRUE(grid.build(ffcl::SamplesView<float>(data.data(), n_samples, n_features), /*radius=*/0.8F)) << "n_features " << n_features;
+        ASSERT_TRUE(
+            grid.build(ffcl::SamplesView<float>(data.data(), n_samples, n_features), GridType::Options().radius(0.8F)))
+            << "n_features " << n_features;
 
         ASSERT_EQ(grid.sample_cell().size(), n_samples);
         ASSERT_EQ(grid.cell_start().size(), grid.size() + 1);
@@ -45,8 +47,9 @@ TEST(SparseGridTest, BucketsEverySampleIntoTheCellItsCoordinatesGive) {
                 EXPECT_EQ(grid.key_of(sample), grid.cell_key()[cell]);
             }
             // samples of one cell keep their index order
-            EXPECT_TRUE(std::is_sorted(grid.cell_items().begin() + static_cast<std::ptrdiff_t>(grid.cell_start()[cell]),
-                                       grid.cell_items().begin() + static_cast<std::ptrdiff_t>(grid.cell_start()[cell + 1])));
+            EXPECT_TRUE(
+                std::is_sorted(grid.cell_items().begin() + static_cast<std::ptrdiff_t>(grid.cell_start()[cell]),
+                               grid.cell_items().begin() + static_cast<std::ptrdiff_t>(grid.cell_start()[cell + 1])));
         }
         EXPECT_EQ(std::count(seen.begin(), seen.end(), 1), static_cast<std::ptrdiff_t>(n_samples));
     }
@@ -61,7 +64,8 @@ TEST(SparseGridTest, SortBucketingMatchesAStableSortByKey) {
     const auto n_samples = data.size() / n_features;
 
     auto grid = GridType{};
-    ASSERT_TRUE(grid.build(ffcl::SamplesView<float>(data.data(), n_samples, n_features), /*radius=*/0.5F));
+    ASSERT_TRUE(
+        grid.build(ffcl::SamplesView<float>(data.data(), n_samples, n_features), GridType::Options().radius(0.5F)));
     ASSERT_GT(grid.table_cells(), GridType::kMaxTableCellCount);
 
     // reference: stable-sort the samples by key
@@ -95,9 +99,9 @@ TEST(SparseGridTest, OneDimensionalGridHasOneCellPerOccupiedSlot) {
     const auto n_samples = data.size();
 
     auto grid = GridType{};
-    ASSERT_TRUE(grid.build(ffcl::SamplesView<float>(data.data(), n_samples, 1), /*radius=*/0.5F));
+    ASSERT_TRUE(grid.build(ffcl::SamplesView<float>(data.data(), n_samples, 1), GridType::Options().radius(0.5F)));
 
-    EXPECT_EQ(grid.dim(), 1u);
+    EXPECT_EQ(grid.n_features(), 1u);
     EXPECT_EQ(grid.n_rows(), 1u);
     EXPECT_EQ(grid.last_cells(), grid.table_cells());
 
@@ -114,8 +118,10 @@ TEST(SparseGridTest, RefusesTheGridsItCannotBuild) {
     auto data = Fixture::uniform_samples(/*n_samples=*/10, /*n_features=*/4, 0.0F, /*extent=*/1.0F);
 
     auto grid = GridType{};
-    EXPECT_FALSE(grid.build(ffcl::SamplesView<float>(data.data(), 10, /*n_features=*/4), /*radius=*/0.5F));
-    EXPECT_FALSE(grid.build(ffcl::SamplesView<float>(data.data(), 10, /*n_features=*/0), /*radius=*/0.5F));
+    EXPECT_FALSE(
+        grid.build(ffcl::SamplesView<float>(data.data(), 10, /*n_features=*/4), GridType::Options().radius(0.5F)));
+    EXPECT_FALSE(
+        grid.build(ffcl::SamplesView<float>(data.data(), 10, /*n_features=*/0), GridType::Options().radius(0.5F)));
 }
 
 // The samples of one cell are all within the radius of each other, which is the property the phases
@@ -127,20 +133,104 @@ TEST(SparseGridTest, SamplesOfOneCellAreAlwaysNeighbours) {
     const auto n_samples  = data.size() / n_features;
 
     auto grid = GridType{};
-    ASSERT_TRUE(grid.build(ffcl::SamplesView<float>(data.data(), n_samples, n_features), radius));
+    ASSERT_TRUE(
+        grid.build(ffcl::SamplesView<float>(data.data(), n_samples, n_features), GridType::Options().radius(radius)));
 
     for (std::size_t cell = 0; cell < grid.size(); ++cell) {
         for (auto first = grid.cell_start()[cell]; first < grid.cell_start()[cell + 1]; ++first) {
             for (auto second = first + 1; second < grid.cell_start()[cell + 1]; ++second) {
-                const auto squared_distance = Fixture::reference_squared_euclidean_distance(
-                    data.data() + grid.cell_items()[first] * n_features,
-                    data.data() + grid.cell_items()[second] * n_features,
-                    n_features);
+                const auto squared_distance =
+                    Fixture::reference_squared_euclidean_distance(data.data() + grid.cell_items()[first] * n_features,
+                                                                  data.data() + grid.cell_items()[second] * n_features,
+                                                                  n_features);
 
                 EXPECT_LT(squared_distance, radius * radius);
             }
         }
     }
+}
+
+// The radius search of the grid indexer visits exactly the samples the definition names, the query sample
+// included, and stops when the visitor asks it to.
+TEST(SparseGridTest, RadiusSearchMatchesTheBruteForce) {
+    const auto n_features = std::size_t{2};
+    const auto radius     = 1.0F;
+    auto       data       = Fixture::uniform_samples(/*n_samples=*/600, n_features, 0.0F, /*extent=*/20.0F);
+    const auto n_samples  = data.size() / n_features;
+
+    auto grid = GridType{};
+    ASSERT_TRUE(
+        grid.build(ffcl::SamplesView<float>(data.data(), n_samples, n_features), GridType::Options().radius(radius)));
+
+    const auto squared_radius = static_cast<double>(radius) * static_cast<double>(radius);
+
+    for (std::size_t query_index = 0; query_index < n_samples; query_index += 41) {
+        auto expected = std::vector<std::size_t>{};
+        for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
+            const auto squared_distance =
+                Fixture::reference_squared_euclidean_distance(data.data() + query_index * n_features,
+                                                              data.data() + sample_index * n_features,
+                                                              n_features);
+            if (static_cast<double>(squared_distance) < squared_radius) {
+                expected.push_back(sample_index);
+            }
+        }
+
+        auto actual = std::vector<std::size_t>{};
+        grid.radius_search(query_index, squared_radius, [&actual](std::size_t neighbour_index) {
+            actual.push_back(neighbour_index);
+            return false;
+        });
+
+        std::sort(actual.begin(), actual.end());
+        EXPECT_EQ(actual, expected) << "query " << query_index;
+
+        auto       n_visited = std::size_t{0};
+        const bool stopped   = grid.radius_search(query_index, squared_radius, [&n_visited](std::size_t) {
+            ++n_visited;
+            return n_visited == 2;
+        });
+        EXPECT_EQ(stopped, expected.size() >= 2) << "query " << query_index;
+        EXPECT_EQ(n_visited, std::min<std::size_t>(2, expected.size())) << "query " << query_index;
+    }
+}
+
+// The options derive the squared radius once, so a caller that only sets the radius never has to square it.
+TEST(SparseGridTest, OptionsDeriveTheSquaredRadius) {
+    const auto options = GridType::Options().radius(0.5F);
+
+    EXPECT_FLOAT_EQ(options.radius_, 0.5F);
+    EXPECT_DOUBLE_EQ(options.squared_radius_, 0.25);
+
+    auto grid = GridType{};
+    grid.set_options(options);
+
+    EXPECT_FLOAT_EQ(grid.radius(), 0.5F);
+    EXPECT_DOUBLE_EQ(grid.squared_radius(), 0.25);
+}
+
+// Rebuilding a grid gives the same grid: the bucketing state is reset, not appended to.
+TEST(SparseGridTest, RebuildingReplacesThePreviousGrid) {
+    const auto n_features = std::size_t{2};
+    auto       data       = Fixture::uniform_samples(/*n_samples=*/400, n_features, 0.0F, /*extent=*/20.0F);
+    const auto n_samples  = data.size() / n_features;
+    const auto samples    = ffcl::SamplesView<float>(data.data(), n_samples, n_features);
+
+    auto once = GridType{};
+    ASSERT_TRUE(once.build(samples, GridType::Options().radius(0.8F)));
+
+    auto twice = GridType{};
+    ASSERT_TRUE(twice.build(samples, GridType::Options().radius(0.8F)));
+    ASSERT_TRUE(twice.build(samples, GridType::Options().radius(0.8F)));
+
+    EXPECT_EQ(twice.size(), once.size());
+    EXPECT_EQ(twice.cell_key(), once.cell_key());
+    EXPECT_EQ(twice.cell_start(), once.cell_start());
+    EXPECT_EQ(twice.cell_items(), once.cell_items());
+    EXPECT_EQ(twice.sample_cell(), once.sample_cell());
+    // the stencil and the adjacency are rebuilt too, not appended to
+    EXPECT_EQ(twice.adjacency().neighbour_start(), once.adjacency().neighbour_start());
+    EXPECT_EQ(twice.adjacency().neighbour_cells(), once.adjacency().neighbour_cells());
 }
 
 }  // namespace

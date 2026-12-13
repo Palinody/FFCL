@@ -28,6 +28,7 @@ struct RestartOptions {
 // every candidate.
 //
 //   make_candidate(index)  builds the algorithm object of one restart
+//   state_of(candidate)    its current state, before any iteration
 //   step(candidate)        advances it one iteration and returns its new state
 //   loss_of(candidate)     its loss
 //   same(left, right)      whether two states count as unchanged
@@ -35,10 +36,17 @@ struct RestartOptions {
 // A single restart is run directly rather than through a parallel loop: the loop would build a thread
 // team for one iteration, and the restart would then run inside it, so every parallel region of the
 // algorithm would become a nested team rebuilt at each iteration.
-template <typename Candidate, typename State, typename Factory, typename StepFn, typename LossFn, typename SameFn>
+template <typename Candidate,
+          typename State,
+          typename Factory,
+          typename StateOf,
+          typename StepFn,
+          typename LossFn,
+          typename SameFn>
 auto run_restarts(const std::size_t     n_candidates,
                   const RestartOptions& options,
                   const Factory&        make_candidate,
+                  const StateOf&        state_of,
                   const StepFn&         step,
                   const LossFn&         loss_of,
                   const SameFn&         same) -> std::pair<std::size_t, std::vector<State>> {
@@ -52,6 +60,11 @@ auto run_restarts(const std::size_t     n_candidates,
     auto states   = std::vector<State>(n_candidates);
     auto previous = std::vector<State>(n_candidates);
     auto losses   = std::vector<LossType>(n_candidates);
+
+    // The state a candidate starts from is also the result when no iteration runs (`max_iter == 0`).
+    for (std::size_t index = 0; index < n_candidates; ++index) {
+        states[index] = state_of(*candidates[index]);
+    }
 
     const auto run_candidate = [&](const std::size_t index) {
         auto&       candidate          = *candidates[index];
@@ -88,7 +101,7 @@ auto run_restarts(const std::size_t     n_candidates,
     } else {
         // several independent initialisations: parallelise over the restarts only, so a single level of
         // parallelism stays active
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for
 #endif
         for (std::size_t index = 0; index < n_candidates; ++index) {

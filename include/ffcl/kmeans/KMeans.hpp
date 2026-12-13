@@ -21,6 +21,9 @@
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <ranges>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace ffcl {
@@ -97,21 +100,23 @@ class KMeans {
     // centroids of every restart when none were given (`kmeansplusplus::make_centroids` by default,
     // `common::math::random::init_uniform` or `init_spatial_uniform` otherwise).
     template <template <typename> class KMeansAlgorithm, typename Samples, typename Function>
-        requires floating_samples_view<Samples> && std::same_as<feature_type_t<Samples>, Data>
-    std::vector<Data> fit(const Samples& samples, const Function& centroids_initializer);
+    requires floating_samples_view<Samples>&& std::same_as<feature_type_t<Samples>, Data> std::vector<Data> fit(
+        const Samples&  samples,
+        const Function& centroids_initializer);
 
     template <template <typename> class KMeansAlgorithm, typename Samples>
-        requires floating_samples_view<Samples> && std::same_as<feature_type_t<Samples>, Data>
-    std::vector<Data> fit(const Samples& samples);
+    requires floating_samples_view<Samples>&& std::same_as<feature_type_t<Samples>, Data> std::vector<Data> fit(
+        const Samples& samples);
 
     // The same with `Hamerly`.
     template <typename Samples, typename Function>
-        requires floating_samples_view<Samples> && std::same_as<feature_type_t<Samples>, Data>
-    std::vector<Data> fit(const Samples& samples, const Function& centroids_initializer);
+    requires floating_samples_view<Samples>&& std::same_as<feature_type_t<Samples>, Data> std::vector<Data> fit(
+        const Samples&  samples,
+        const Function& centroids_initializer);
 
     template <typename Samples>
-        requires floating_samples_view<Samples> && std::same_as<feature_type_t<Samples>, Data>
-    std::vector<Data> fit(const Samples& samples);
+    requires floating_samples_view<Samples>&& std::same_as<feature_type_t<Samples>, Data> std::vector<Data> fit(
+        const Samples& samples);
 
     // The distance from every sample to its nearest centroid.
     template <floating_samples_view Samples>
@@ -160,9 +165,29 @@ KMeans<Data>& KMeans<Data>::set_options(const Options& options) {
 
 template <typename Data>
 template <template <typename> class KMeansAlgorithm, typename Samples, typename Function>
-    requires floating_samples_view<Samples> && std::same_as<feature_type_t<Samples>, Data>
-std::vector<Data> KMeans<Data>::fit(const Samples& samples, const Function& centroids_initializer) {
-    const std::size_t n_samples = ffcl::n_samples(samples);
+requires floating_samples_view<Samples>&& std::same_as<feature_type_t<Samples>, Data> std::vector<Data>
+KMeans<Data>::fit(const Samples& samples, const Function& centroids_initializer) {
+    const std::size_t n_samples  = ffcl::n_samples(samples);
+    const std::size_t n_features = ffcl::n_features(samples);
+
+    if (n_centroids_ == 0) {
+        throw std::invalid_argument("FFCL: KMeans needs at least one centroid.");
+    }
+    if (options_.n_init_ == 0) {
+        throw std::invalid_argument("FFCL: KMeans needs at least one restart (n_init > 0).");
+    }
+    if (!centroids_.empty() && centroids_.size() != n_centroids_ * n_features) {
+        throw std::invalid_argument("FFCL: the initial centroids must hold n_centroids * n_features values (" +
+                                    std::to_string(centroids_.size()) + " given for " + std::to_string(n_centroids_) +
+                                    " centroids of " + std::to_string(n_features) + " features).");
+    }
+#if FFCL_VALIDATE_INPUT == 1
+    // A non-finite starting centroid makes every distance to it NaN, so the assignment is arbitrary.
+    if (!centroids_.empty() &&
+        !std::ranges::all_of(centroids_, [](const Data& value) { return common::is_finite_value(value); })) {
+        throw std::invalid_argument("FFCL: an initial KMeans centroid coordinate is NaN or infinite.");
+    }
+#endif
 
     // An empty input has no centroids to place. Returning an empty result keeps `fit` total; a caller that then
     // calls `predict` gets an empty label vector rather than a read past the end.
@@ -170,7 +195,9 @@ std::vector<Data> KMeans<Data>::fit(const Samples& samples, const Function& cent
         centroids_.clear();
         return centroids_;
     }
+#if FFCL_VALIDATE_INPUT == 1
     common::validate_finite_samples(samples);
+#endif
 
     // the initial centroids of every restart (`options_.n_init_` of them), or the given ones once
     auto centroids_candidates = std::vector<std::vector<Data>>();
@@ -192,6 +219,7 @@ std::vector<Data> KMeans<Data>::fit(const Samples& samples, const Function& cent
         centroids_candidates.size(),
         restart_options,
         [&](const std::size_t index) { return std::make_unique<AlgorithmType>(samples, centroids_candidates[index]); },
+        [](const AlgorithmType& algorithm) { return algorithm.centroids(); },
         [](AlgorithmType& algorithm) { return algorithm.step(); },
         [](AlgorithmType& algorithm) { return algorithm.total_deviation(); },
         [&](const std::vector<Data>& left, const std::vector<Data>& right) {
@@ -205,8 +233,8 @@ std::vector<Data> KMeans<Data>::fit(const Samples& samples, const Function& cent
 
 template <typename Data>
 template <template <typename> class KMeansAlgorithm, typename Samples>
-    requires floating_samples_view<Samples> && std::same_as<feature_type_t<Samples>, Data>
-std::vector<Data> KMeans<Data>::fit(const Samples& samples) {
+requires floating_samples_view<Samples>&& std::same_as<feature_type_t<Samples>, Data> std::vector<Data>
+KMeans<Data>::fit(const Samples& samples) {
     return fit<KMeansAlgorithm>(samples, [](const Samples& view, std::size_t n_centroids) {
         return kmeansplusplus::make_centroids(view, n_centroids);
     });
@@ -214,15 +242,15 @@ std::vector<Data> KMeans<Data>::fit(const Samples& samples) {
 
 template <typename Data>
 template <typename Samples, typename Function>
-    requires floating_samples_view<Samples> && std::same_as<feature_type_t<Samples>, Data>
-std::vector<Data> KMeans<Data>::fit(const Samples& samples, const Function& centroids_initializer) {
+requires floating_samples_view<Samples>&& std::same_as<feature_type_t<Samples>, Data> std::vector<Data>
+KMeans<Data>::fit(const Samples& samples, const Function& centroids_initializer) {
     return fit<Hamerly>(samples, centroids_initializer);
 }
 
 template <typename Data>
 template <typename Samples>
-    requires floating_samples_view<Samples> && std::same_as<feature_type_t<Samples>, Data>
-std::vector<Data> KMeans<Data>::fit(const Samples& samples) {
+requires floating_samples_view<Samples>&& std::same_as<feature_type_t<Samples>, Data> std::vector<Data>
+KMeans<Data>::fit(const Samples& samples) {
     return fit<Hamerly>(samples);
 }
 
@@ -232,7 +260,9 @@ std::vector<Data> KMeans<Data>::forward(const Samples& samples) const {
     if (centroids_.empty() || ffcl::n_samples(samples) == 0) {
         return {};
     }
+#if FFCL_VALIDATE_INPUT == 1
     common::validate_finite_samples(samples);
+#endif
 
     return kmeans::utils::samples_to_nearest_centroid_distances(samples, centroids_);
 }
@@ -244,7 +274,9 @@ std::vector<std::size_t> KMeans<Data>::predict(const Samples& samples) const {
     if (centroids_.empty() || ffcl::n_samples(samples) == 0) {
         return {};
     }
+#if FFCL_VALIDATE_INPUT == 1
     common::validate_finite_samples(samples);
+#endif
 
     return kmeans::utils::samples_to_nearest_centroid_indices(samples, centroids_);
 }

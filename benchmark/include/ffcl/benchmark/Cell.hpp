@@ -28,14 +28,22 @@ namespace fs = std::filesystem;
 
 // The algorithms a cell can name. `mst` is the dual-tree Boruvka traversal, `mst_single` the
 // single-tree one; both are cumulative (index build + core distances + Boruvka).
-inline constexpr std::string_view kAlgorithms[] = {"build",   "knn",    "radius",   "dbscan",     "mst",
-                                                   "mst_single", "dendrogram", "condensed", "hdbscan", "kmeans",
+inline constexpr std::string_view kAlgorithms[] = {"build",
+                                                   "knn",
+                                                   "radius",
+                                                   "dbscan",
+                                                   "mst",
+                                                   "mst_single",
+                                                   "dendrogram",
+                                                   "condensed",
+                                                   "hdbscan",
+                                                   "kmeans",
                                                    "kmedoids"};
 
 // The algorithms whose cost depends on the mutual-reachability k.
 inline auto is_k_dependent(std::string_view algorithm) -> bool {
-    return algorithm == "mst" || algorithm == "mst_single" || algorithm == "dendrogram" ||
-           algorithm == "condensed" || algorithm == "hdbscan";
+    return algorithm == "mst" || algorithm == "mst_single" || algorithm == "dendrogram" || algorithm == "condensed" ||
+           algorithm == "hdbscan";
 }
 
 // The algorithms that build and use a KD-tree, so that the leaf size belongs in the key.
@@ -121,8 +129,8 @@ void for_each_cell_dataset(const Cell& cell, Function&& function) {
         const auto dataset = load_dataset_from(root, name);
         if (dataset.n_features != cell.dim || dataset.n_samples != cell.n) {
             throw std::runtime_error("dataset '" + name + "' is " + std::to_string(dataset.n_samples) + "x" +
-                                     std::to_string(dataset.n_features) + ", the cell wants " +
-                                     std::to_string(cell.n) + "x" + std::to_string(cell.dim));
+                                     std::to_string(dataset.n_features) + ", the cell wants " + std::to_string(cell.n) +
+                                     "x" + std::to_string(cell.dim));
         }
         function(dataset);
     }

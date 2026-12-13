@@ -269,10 +269,13 @@ void EdgesBuffer<QueryIndexer, ReferenceIndexer>::base_case(const QueryNodePtr& 
             // sample of the reference node. If it cannot beat the component's current candidate the node is
             // skipped.
             if (component_has_edge_vec_[query_component]) {
-                auto squared_lower_bound = datastruct::bounds::squared_min_distance(query_features, reference_node->bound_);
+                auto squared_lower_bound =
+                    datastruct::bounds::squared_min_distance(query_features, reference_node->bound_);
 
-                squared_lower_bound = common::math::heuristics::mutual_reachability_distance(
-                    squared_lower_bound, query_squared_core, reference_min_squared_core);
+                squared_lower_bound =
+                    common::math::heuristics::mutual_reachability_distance(squared_lower_bound,
+                                                                           query_squared_core,
+                                                                           reference_min_squared_core);
 
                 if (squared_lower_bound >= std::get<2>(component_best_edge_vec_[query_component])) {
                     continue;
@@ -284,7 +287,8 @@ void EdgesBuffer<QueryIndexer, ReferenceIndexer>::base_case(const QueryNodePtr& 
                 if (query_component == representative_vec_[reference_index]) {
                     continue;
                 }
-                const auto reference_squared_core = squared_core_distances_ptr_[static_cast<std::size_t>(reference_index)];
+                const auto reference_squared_core =
+                    squared_core_distances_ptr_[static_cast<std::size_t>(reference_index)];
 
                 // Cheap per-candidate prune: if the reference sample's own core distance already exceeds the
                 // component's current candidate there is nothing to gain.
@@ -292,14 +296,18 @@ void EdgesBuffer<QueryIndexer, ReferenceIndexer>::base_case(const QueryNodePtr& 
                     reference_squared_core >= std::get<2>(component_best_edge_vec_[query_component])) {
                     continue;
                 }
-                const auto squared_distance = common::math::heuristics::squared_euclidean_distance(
-                    query_features, row_of(reference_samples, reference_index));
+                const auto squared_distance =
+                    common::math::heuristics::squared_euclidean_distance(query_features,
+                                                                         row_of(reference_samples, reference_index));
 
-                const auto squared_mutual_reachability = common::math::heuristics::mutual_reachability_distance(
-                    squared_distance, query_squared_core, reference_squared_core);
+                const auto squared_mutual_reachability =
+                    common::math::heuristics::mutual_reachability_distance(squared_distance,
+                                                                           query_squared_core,
+                                                                           reference_squared_core);
 
-                offer_to_component(query_component,
-                                   ffcl::datastruct::mst::make_edge(query_index, reference_index, squared_mutual_reachability));
+                offer_to_component(
+                    query_component,
+                    ffcl::datastruct::mst::make_edge(query_index, reference_index, squared_mutual_reachability));
             }
         }
     };
@@ -309,8 +317,7 @@ void EdgesBuffer<QueryIndexer, ReferenceIndexer>::base_case(const QueryNodePtr& 
 }
 
 template <typename QueryIndexer, typename ReferenceIndexer>
-auto EdgesBuffer<QueryIndexer, ReferenceIndexer>::leaf_max_bound(const QueryNodePtr& leaf_node) const
-    -> DistanceType {
+auto EdgesBuffer<QueryIndexer, ReferenceIndexer>::leaf_max_bound(const QueryNodePtr& leaf_node) const -> DistanceType {
     auto max_bound = DistanceType{};
 
     for (const auto index : leaf_node->indices_) {
@@ -443,8 +450,9 @@ auto EdgesBuffer<QueryIndexer, ReferenceIndexer>::cost(const QueryNodePtr&     q
     const auto min_squared_core =
         std::max(node_min_squared_core_distance(query_node), node_min_squared_core_distance(reference_node));
 
-    squared_min_distance = common::math::heuristics::mutual_reachability_distance(
-        squared_min_distance, min_squared_core, min_squared_core);
+    squared_min_distance = common::math::heuristics::mutual_reachability_distance(squared_min_distance,
+                                                                                  min_squared_core,
+                                                                                  min_squared_core);
 
     return node_max_bound_vec_[query_node->node_id()] <= squared_min_distance
                ? std::nullopt
@@ -477,10 +485,8 @@ void EdgesBuffer<QueryIndexer, ReferenceIndexer>::offer_edge(IndexType    sample
     const auto component_2 = representative_vec_[sample_index_2];
 
     // oriented so that each stored edge starts at a sample of the component it is stored for
-    offer_to_component(
-        component_1, ffcl::datastruct::mst::make_edge(sample_index_1, sample_index_2, squared_weight));
-    offer_to_component(
-        component_2, ffcl::datastruct::mst::make_edge(sample_index_2, sample_index_1, squared_weight));
+    offer_to_component(component_1, ffcl::datastruct::mst::make_edge(sample_index_1, sample_index_2, squared_weight));
+    offer_to_component(component_2, ffcl::datastruct::mst::make_edge(sample_index_2, sample_index_1, squared_weight));
 }
 
 template <typename QueryIndexer, typename ReferenceIndexer>
@@ -546,7 +552,8 @@ void EdgesBuffer<QueryIndexer, ReferenceIndexer>::seed() {
 
             if (previous_component != component) {
                 const auto squared_distance = common::math::heuristics::squared_euclidean_distance(
-                    query_indexer_const_ref_.features(*previous_index), query_indexer_const_ref_.features(sample_index));
+                    query_indexer_const_ref_.features(*previous_index),
+                    query_indexer_const_ref_.features(sample_index));
 
                 const auto squared_mutual_reachability = common::math::heuristics::mutual_reachability_distance(
                     squared_distance,

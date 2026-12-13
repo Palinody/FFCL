@@ -34,8 +34,9 @@ class SingleLinkageClusterTree {
     using ValueType = Value;
 
     static_assert(sample_index<IndexType>, "SingleLinkageClusterTree: IndexType must be an unsigned integral type.");
-    static_assert(floating_feature_value<ValueType>,
-                  "SingleLinkageClusterTree: ValueType must be floating point (levels start at infinity, lambda = 1 / level).");
+    static_assert(
+        floating_feature_value<ValueType>,
+        "SingleLinkageClusterTree: ValueType must be floating point (levels start at infinity, lambda = 1 / level).");
 
     using MinimumSpanningTreeType = mst::EdgesList<IndexType, ValueType>;
     using UnionFindType           = UnionFind<IndexType>;

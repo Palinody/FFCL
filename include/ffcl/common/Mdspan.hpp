@@ -58,8 +58,8 @@ class extents {
     constexpr extents() = default;
 
     template <class... OtherIndexTypes>
-        requires(sizeof...(OtherIndexTypes) == rank_dynamic())
-    explicit constexpr extents(OtherIndexTypes... dynamic_extents)
+    requires(sizeof...(OtherIndexTypes) ==
+             rank_dynamic()) explicit constexpr extents(OtherIndexTypes... dynamic_extents)
       : dynamic_extents_{static_cast<IndexType>(dynamic_extents)...} {}
 
     constexpr auto extent(std::size_t rank_index) const noexcept -> std::size_t {
@@ -85,8 +85,7 @@ class extents {
 namespace detail {
 
 template <class IndexType, std::size_t Rank, std::size_t... Indices>
-constexpr auto make_dextents(std::index_sequence<Indices...>)
-    -> extents<IndexType, ((void)Indices, dynamic_extent)...>;
+constexpr auto make_dextents(std::index_sequence<Indices...>) -> extents<IndexType, ((void)Indices, dynamic_extent)...>;
 
 }  // namespace detail
 
@@ -131,8 +130,8 @@ struct default_accessor {
     constexpr default_accessor() noexcept = default;
 
     template <class OtherElementType>
-        requires std::is_convertible_v<OtherElementType (*)[], ElementType (*)[]>
-    constexpr default_accessor(default_accessor<OtherElementType>) noexcept {}
+    requires std::is_convertible_v<OtherElementType (*)[], ElementType (*)[]> constexpr default_accessor(
+        default_accessor<OtherElementType>) noexcept {}
 
     constexpr auto access(data_handle_type pointer, std::size_t offset) const -> reference {
         return pointer[offset];
@@ -172,14 +171,13 @@ class mdspan {
       , extents_{extents_values} {}
 
     // A view whose extents are all static takes the data pointer alone.
-    explicit constexpr mdspan(pointer data)
-        requires(Extents::rank_dynamic() == 0)
+    explicit constexpr mdspan(pointer data) requires(Extents::rank_dynamic() == 0)
       : data_{data}
       , extents_{} {}
 
     template <class... OtherIndexTypes>
-        requires(sizeof...(OtherIndexTypes) == Extents::rank_dynamic())
-    explicit constexpr mdspan(pointer data, OtherIndexTypes... dynamic_extents)
+    requires(sizeof...(OtherIndexTypes) ==
+             Extents::rank_dynamic()) explicit constexpr mdspan(pointer data, OtherIndexTypes... dynamic_extents)
       : data_{data}
       , extents_{static_cast<index_type>(dynamic_extents)...} {}
 
@@ -204,24 +202,22 @@ class mdspan {
     }
 
     template <class... OtherIndexTypes>
-        requires(sizeof...(OtherIndexTypes) == rank())
-    constexpr auto operator[](OtherIndexTypes... indices) const -> reference {
+    requires(sizeof...(OtherIndexTypes) == rank()) constexpr auto operator[](OtherIndexTypes... indices) const
+        -> reference {
         std::size_t extents_values[rank() == 0 ? 1 : rank()];
         for (std::size_t rank_index = 0; rank_index < rank(); ++rank_index) {
             extents_values[rank_index] = extents_.extent(rank_index);
         }
-        std::size_t offset          = 0;
-        std::size_t rank_index      = 0;
-        ((offset += static_cast<std::size_t>(indices) *
-                    Layout::stride(rank_index++, extents_values, rank())),
-         ...);
+        std::size_t offset     = 0;
+        std::size_t rank_index = 0;
+        ((offset += static_cast<std::size_t>(indices) * Layout::stride(rank_index++, extents_values, rank())), ...);
         return accessor_.access(data_, offset);
     }
 
   private:
-    pointer   data_{nullptr};
-    Extents   extents_{};
-    Accessor  accessor_{};
+    pointer  data_{nullptr};
+    Extents  extents_{};
+    Accessor accessor_{};
 };
 
 }  // namespace std

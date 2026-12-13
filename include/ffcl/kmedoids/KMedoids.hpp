@@ -92,22 +92,22 @@ class KMedoids {
     // `KMedoidsAlgorithm` (`FasterPAM` or `FasterMSC`). The pairwise distance matrix is precomputed when
     // `PrecomputePairwiseDistanceMatrix` is set.
     template <template <typename> class KMedoidsAlgorithm, typename Samples>
-        requires floating_samples_view<Samples> && std::same_as<feature_type_t<Samples>, Data>
-    std::vector<std::size_t> fit(const Samples& samples);
+    requires floating_samples_view<Samples>&& std::same_as<feature_type_t<Samples>, Data> std::vector<std::size_t> fit(
+        const Samples& samples);
 
     // The same with `FasterPAM`.
     template <typename Samples>
-        requires floating_samples_view<Samples> && std::same_as<feature_type_t<Samples>, Data>
-    std::vector<std::size_t> fit(const Samples& samples);
+    requires floating_samples_view<Samples>&& std::same_as<feature_type_t<Samples>, Data> std::vector<std::size_t> fit(
+        const Samples& samples);
 
     // Fits the medoids on a precomputed pairwise distance matrix, which must outlive the call.
     template <template <typename> class KMedoidsAlgorithm, typename Samples>
-        requires std::same_as<feature_type_t<Samples>, Data>
-    std::vector<std::size_t> fit(const datastruct::PairwiseDistanceMatrix<Samples>& pairwise_distance_matrix);
+    requires std::same_as<feature_type_t<Samples>, Data> std::vector<std::size_t> fit(
+        const datastruct::PairwiseDistanceMatrix<Samples>& pairwise_distance_matrix);
 
     template <typename Samples>
-        requires std::same_as<feature_type_t<Samples>, Data>
-    std::vector<std::size_t> fit(const datastruct::PairwiseDistanceMatrix<Samples>& pairwise_distance_matrix);
+    requires std::same_as<feature_type_t<Samples>, Data> std::vector<std::size_t> fit(
+        const datastruct::PairwiseDistanceMatrix<Samples>& pairwise_distance_matrix);
 
     // The distance from every sample to its nearest medoid.
     template <floating_samples_view Samples>
@@ -124,6 +124,9 @@ class KMedoids {
     std::vector<std::size_t> predict(const datastruct::PairwiseDistanceMatrix<Samples>& pairwise_distance_matrix) const;
 
   private:
+    // Rejects a zero medoid count, zero restarts, more medoids than samples and an invalid initial start.
+    void validate_start(std::size_t n_samples) const;
+
     // the initial medoids of every restart
     auto make_medoids_candidates(std::size_t n_samples) const -> std::vector<std::vector<std::size_t>>;
 
@@ -171,17 +174,47 @@ KMedoids<Data, PrecomputePairwiseDistanceMatrix>& KMedoids<Data, PrecomputePairw
 }
 
 template <typename Data, bool PrecomputePairwiseDistanceMatrix>
+void KMedoids<Data, PrecomputePairwiseDistanceMatrix>::validate_start(const std::size_t n_samples) const {
+    if (n_medoids_ == 0) {
+        throw std::invalid_argument("FFCL: KMedoids needs at least one medoid.");
+    }
+    if (options_.n_init_ == 0) {
+        throw std::invalid_argument("FFCL: KMedoids needs at least one restart (n_init > 0).");
+    }
+    // An empty input is handled before this check: `fit` returns an empty result rather than throwing, the same
+    // way KMeans and the tree algorithms do.
+    if (n_samples != 0 && n_medoids_ > n_samples) {
+        throw std::invalid_argument("FFCL: KMedoids needs n_medoids <= n_samples (" + std::to_string(n_medoids_) +
+                                    " medoids requested for " + std::to_string(n_samples) + " samples).");
+    }
+    if (medoids_.empty()) {
+        return;
+    }
+    if (medoids_.size() != n_medoids_) {
+        throw std::invalid_argument("FFCL: the initial medoids must hold exactly n_medoids indices (" +
+                                    std::to_string(medoids_.size()) + " given for " + std::to_string(n_medoids_) +
+                                    " medoids).");
+    }
+    auto sorted_medoids = medoids_;
+    std::ranges::sort(sorted_medoids);
+    for (std::size_t position = 0; position < sorted_medoids.size(); ++position) {
+        if (sorted_medoids[position] >= n_samples) {
+            throw std::invalid_argument("FFCL: an initial medoid index is out of range (" +
+                                        std::to_string(sorted_medoids[position]) + " >= " + std::to_string(n_samples) +
+                                        ").");
+        }
+        if (position != 0 && sorted_medoids[position] == sorted_medoids[position - 1]) {
+            throw std::invalid_argument("FFCL: the initial medoid indices must be distinct.");
+        }
+    }
+}
+
+template <typename Data, bool PrecomputePairwiseDistanceMatrix>
 auto KMedoids<Data, PrecomputePairwiseDistanceMatrix>::make_medoids_candidates(std::size_t n_samples) const
     -> std::vector<std::vector<std::size_t>> {
     // the given medoids once, or one random draw per restart
     if (!medoids_.empty()) {
         return {medoids_};
-    }
-    // The medoids are distinct sample indices, so there have to be at least `n_medoids_` samples. This used to
-    // abort inside the random index draw; a clear exception says what is wrong.
-    if (n_samples != 0 && n_medoids_ > n_samples) {
-        throw std::invalid_argument("FFCL: KMedoids needs n_medoids <= n_samples (" + std::to_string(n_medoids_) +
-                                    " medoids requested for " + std::to_string(n_samples) + " samples).");
     }
     auto medoids_candidates = std::vector<std::vector<std::size_t>>();
 
@@ -207,6 +240,7 @@ auto KMedoids<Data, PrecomputePairwiseDistanceMatrix>::run(
         medoids_candidates.size(),
         restart_options,
         [&](const std::size_t index) { return make_algorithm(medoids_candidates[index]); },
+        [](const AlgorithmType& algorithm) { return algorithm.medoids(); },
         [](AlgorithmType& algorithm) { return algorithm.step(); },
         [](AlgorithmType& algorithm) { return algorithm.total_deviation(); },
         [](const std::vector<std::size_t>& left, const std::vector<std::size_t>& right) { return left == right; });
@@ -218,16 +252,20 @@ auto KMedoids<Data, PrecomputePairwiseDistanceMatrix>::run(
 
 template <typename Data, bool PrecomputePairwiseDistanceMatrix>
 template <template <typename> class KMedoidsAlgorithm, typename Samples>
-    requires floating_samples_view<Samples> && std::same_as<feature_type_t<Samples>, Data>
-std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(const Samples& samples) {
+requires floating_samples_view<Samples>&& std::same_as<feature_type_t<Samples>, Data> std::vector<std::size_t>
+KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(const Samples& samples) {
     using AlgorithmType = KMedoidsAlgorithm<Samples>;
 
-    // An empty input has no medoid to pick. Returning an empty result keeps `fit` total.
+    // An empty input has no medoid to pick. Returning an empty result keeps `fit` total, which is what every
+    // other entry point does.
     if (ffcl::n_samples(samples) == 0) {
         medoids_.clear();
         return medoids_;
     }
+    validate_start(ffcl::n_samples(samples));
+#if FFCL_VALIDATE_INPUT == 1
     common::validate_finite_samples(samples);
+#endif
 
     const auto medoids_candidates = make_medoids_candidates(ffcl::n_samples(samples));
 
@@ -246,15 +284,15 @@ std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(c
 
 template <typename Data, bool PrecomputePairwiseDistanceMatrix>
 template <typename Samples>
-    requires floating_samples_view<Samples> && std::same_as<feature_type_t<Samples>, Data>
-std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(const Samples& samples) {
+requires floating_samples_view<Samples>&& std::same_as<feature_type_t<Samples>, Data> std::vector<std::size_t>
+KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(const Samples& samples) {
     return fit<FasterPAM>(samples);
 }
 
 template <typename Data, bool PrecomputePairwiseDistanceMatrix>
 template <template <typename> class KMedoidsAlgorithm, typename Samples>
-    requires std::same_as<feature_type_t<Samples>, Data>
-std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(
+requires std::same_as<feature_type_t<Samples>, Data> std::vector<std::size_t>
+KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(
     const datastruct::PairwiseDistanceMatrix<Samples>& pairwise_distance_matrix) {
     using AlgorithmType = KMedoidsAlgorithm<Samples>;
 
@@ -262,6 +300,7 @@ std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(
         medoids_.clear();
         return medoids_;
     }
+    validate_start(pairwise_distance_matrix.n_rows());
     return run<AlgorithmType>(make_medoids_candidates(pairwise_distance_matrix.n_rows()),
                               [&](const std::vector<std::size_t>& medoids) {
                                   return std::make_unique<AlgorithmType>(pairwise_distance_matrix, medoids);
@@ -270,8 +309,8 @@ std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(
 
 template <typename Data, bool PrecomputePairwiseDistanceMatrix>
 template <typename Samples>
-    requires std::same_as<feature_type_t<Samples>, Data>
-std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(
+requires std::same_as<feature_type_t<Samples>, Data> std::vector<std::size_t>
+KMedoids<Data, PrecomputePairwiseDistanceMatrix>::fit(
     const datastruct::PairwiseDistanceMatrix<Samples>& pairwise_distance_matrix) {
     return fit<FasterPAM>(pairwise_distance_matrix);
 }
@@ -282,7 +321,9 @@ std::vector<Data> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::forward(cons
     if (medoids_.empty() || ffcl::n_samples(samples) == 0) {
         return {};
     }
+#if FFCL_VALIDATE_INPUT == 1
     common::validate_finite_samples(samples);
+#endif
 
     return pam::utils::samples_to_nearest_medoid_distances(samples, medoids_);
 }
@@ -303,7 +344,9 @@ std::vector<std::size_t> KMedoids<Data, PrecomputePairwiseDistanceMatrix>::predi
     if (medoids_.empty() || ffcl::n_samples(samples) == 0) {
         return {};
     }
+#if FFCL_VALIDATE_INPUT == 1
     common::validate_finite_samples(samples);
+#endif
 
     return pam::utils::samples_to_nth_nearest_medoid_indices(samples, medoids_);
 }

@@ -19,7 +19,8 @@ namespace ffcl::common::math::random {
 // `n_elements` distinct elements of `values`, drawn uniformly (a partial Fisher-Yates shuffle of a copy).
 template <std::ranges::forward_range Range>
 auto select_n_elements(const Range& values, std::size_t n_elements) {
-    auto selected_elements = std::vector<std::ranges::range_value_t<Range>>(std::ranges::begin(values), std::ranges::end(values));
+    auto selected_elements =
+        std::vector<std::ranges::range_value_t<Range>>(std::ranges::begin(values), std::ranges::end(values));
 
     for (std::size_t element_index = 0; element_index < n_elements; ++element_index) {
         std::swap(selected_elements[element_index],

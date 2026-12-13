@@ -1,22 +1,24 @@
 #pragma once
 
-// The grid path of DBSCAN.
+// The grid strategy of DBSCAN.
 //
-// The samples are bucketed into a sparse grid of cells whose diagonal is below the radius, so every
-// pair of samples in one cell is a neighbour without any distance computation. Core samples are found
-// cell by cell, connected with a union-find over core cells, and the labels are assigned afterwards:
-// core samples take their component's label, the others take the label of the earliest component that
-// reaches them, or stay noise.
+// The samples are bucketed into a sparse grid of cells whose diagonal is below the radius, so every pair of
+// samples in one cell is a neighbour without any distance computation. Core samples are found cell by cell,
+// connected with a union-find over core cells, and the labels are assigned afterwards: core samples take
+// their component's label, the others take the label of the earliest component that reaches them, or stay
+// noise.
 //
-// `GridDBSCAN` is the narrow interface the caller uses: `build` buckets the samples and `predict`
-// labels them. `build` returns false when the grid path does not apply, which is the caller's signal
-// to use the tree instead.
+// The grid is a datastructure the caller builds and passes, exactly as an indexer is: `GridDBSCAN` only
+// labels it. `SparseGrid::build` returns false when the grid path does not apply, which is the caller's
+// signal to use the tree.
+//
+// `Grid` models the `indexer` and `radius_index` capabilities of <ffcl/search/Indexer.hpp> and the
+// `datastruct::grid::grid_cells` layout the phases below walk.
 
 #include "ffcl/common/Constraints.hpp"
 #include "ffcl/common/Parallel.hpp"
 #include "ffcl/common/Views.hpp"
 
-#include "ffcl/common/math/Finite.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 
 #include "ffcl/datastruct/ConcurrentUnionFind.hpp"
@@ -24,97 +26,82 @@
 #include "ffcl/datastruct/grid/CellStencil.hpp"
 #include "ffcl/datastruct/grid/SparseGrid.hpp"
 
+#include "ffcl/dbscan/Options.hpp"
+
+#include "ffcl/search/Indexer.hpp"
+
 #include <algorithm>
 #include <cstddef>
 #include <limits>
-#include <type_traits>
 #include <vector>
 
 namespace ffcl::dbscan {
 
-// The grid path handles at most this many features; the tree handles the rest.
-inline constexpr std::size_t kMaxGridFeatures = datastruct::grid::kMaxGridFeatures;
-
-// Below this many samples the thread team costs more than the loop it splits.
-inline constexpr std::size_t kMinParallelSamples = 1024;
-
-// `Samples` is the samples view type. With a static feature extent the grid's distance loops are compiled for
-// that count only; with a run-time count `predict` dispatches on it once.
-template <typename LabelType, typename Samples>
+// `Grid` is the grid indexer (a `SparseGrid`). It models `radius_index`; the phases below additionally need
+// the cell layout `datastruct::grid::grid_cells` describes.
+template <datastruct::grid::grid_index Grid>
 class GridDBSCAN {
   public:
-    static_assert(cluster_label<LabelType>, "GridDBSCAN: the labels must be of an integral type other than bool.");
-    static_assert(floating_samples_view<Samples>,
-                  "GridDBSCAN: the samples must be a samples view of a floating point type (the grid's cell size "
-                  "assumes Euclidean distances, which integral features do not use).");
+    using GridType  = Grid;
+    using LabelType = std::size_t;
+    using DataType  = typename Grid::DataType;
+    using Options   = GridOptions;
 
-    using DataType      = feature_type_t<Samples>;
-    using GridType      = datastruct::grid::SparseGrid<Samples>;
-    using AdjacencyType = datastruct::grid::CellAdjacency<GridType>;
+    GridDBSCAN() = default;
 
-    // the view's static feature count, or `dynamic_extent`
-    static constexpr std::size_t kNFeatures = static_n_features_v<Samples>;
+    explicit GridDBSCAN(const Options& options);
 
-    static_assert(kNFeatures == dynamic_extent || kNFeatures <= kMaxGridFeatures,
-                  "GridDBSCAN: the grid handles at most kMaxGridFeatures (3) features; use the tree path above.");
+    auto set_options(const Options& options) -> GridDBSCAN&;
 
-    GridDBSCAN(std::size_t min_samples, DataType radius);
-
-    // Buckets the samples and builds the cell adjacency. Returns false when the grid path does not
-    // apply: more than `kMaxGridFeatures` features, a zero radius, or a padded grid whose keys would
-    // not fit in 64 bits. The samples must outlive the grid.
-    auto build(const Samples& samples) -> bool;
-
-    // Labels the samples of the built grid.
-    auto predict() const -> std::vector<LabelType>;
+    // Labels every sample of a built grid.
+    auto predict(const Grid& grid) const -> std::vector<LabelType>;
 
   private:
+    // The grid handles at most this many features; the tree handles the rest.
+    static constexpr std::size_t kMaxGridFeatures = datastruct::grid::kMaxGridFeatures;
+
     // The phases below take the grid's feature count as a template argument, chosen once per `predict`,
     // so every distance in their loops is the fixed-size kernel instead of a choice per pair.
     template <std::size_t NFeatures>
-    auto predict(const GridType& grid, const AdjacencyType& adjacency) const -> std::vector<LabelType>;
+    auto predict_n(const Grid& grid) const -> std::vector<LabelType>;
 
     // Squared Euclidean distance between two samples of the grid, in the grid's own feature count.
     template <std::size_t NFeatures>
-    auto squared_distance(const GridType& grid, std::size_t left_index, std::size_t right_index) const -> DataType;
+    auto squared_distance(const Grid& grid, std::size_t left_sample_index, std::size_t right_sample_index) const
+        -> DataType;
 
     // Phase 1: the samples whose neighbourhood holds more than `min_samples_` samples. Returns whether
     // the per-cell candidate bound was used, which the later phases need.
     template <std::size_t NFeatures>
-    auto mark_core_samples(const GridType&      grid,
-                           const AdjacencyType& adjacency,
-                           std::vector<char>&   core,
-                           std::vector<char>&   cell_is_dense) const -> bool;
+    auto mark_core_samples(const Grid& grid, std::vector<char>& core, std::vector<char>& cell_is_dense) const -> bool;
 
     // Phase 2: the cells that hold at least one core sample.
-    void mark_core_cells(const GridType& grid, const std::vector<char>& core, std::vector<char>& cell_has_core) const;
+    void mark_core_cells(const Grid& grid, const std::vector<char>& core, std::vector<char>& cell_has_core) const;
 
     // Phase 2: the cells whose own or neighbouring cells hold a core sample. A non-core sample outside
     // of that region is noise and does not have to look at its neighbourhood at all.
-    void mark_cells_near_core(const GridType&          grid,
-                              const AdjacencyType&     adjacency,
+    void mark_cells_near_core(const Grid&              grid,
                               const std::vector<char>& cell_has_core,
                               bool                     use_bounds,
                               std::vector<char>&       cell_has_core_nearby) const;
 
     // Phase 2: the union-find over cells.
     template <std::size_t NFeatures>
-    void connect_core_cells(const GridType&                              grid,
-                            const AdjacencyType&                         adjacency,
-                            const std::vector<char>&                     core,
-                            const std::vector<char>&                     cell_has_core,
+    void connect_core_cells(const Grid&                                 grid,
+                            const std::vector<char>&                    core,
+                            const std::vector<char>&                    cell_has_core,
                             datastruct::ConcurrentUnionFind<LabelType>& union_find) const;
 
     // Phase 3: number the components by their smallest core sample index, which is exactly the order in
     // which the sequential frontier expansion discovers them.
-    void number_components(const GridType&                                   grid,
+    void number_components(const Grid&                                       grid,
                            const std::vector<char>&                          core,
                            const datastruct::ConcurrentUnionFind<LabelType>& union_find,
                            std::vector<LabelType>&                           component_label) const;
 
     // Phase 3: give every core sample its component's label and remember the smallest label of every
     // cell.
-    void label_core_samples(const GridType&                                   grid,
+    void label_core_samples(const Grid&                                       grid,
                             const std::vector<char>&                          core,
                             const datastruct::ConcurrentUnionFind<LabelType>& union_find,
                             const std::vector<LabelType>&                     component_label,
@@ -124,80 +111,61 @@ class GridDBSCAN {
 
     // Phase 3: a non-core sample takes the smallest label among the core samples within the radius.
     template <std::size_t NFeatures>
-    void label_border_samples(const GridType&               grid,
-                              const AdjacencyType&          adjacency,
+    void label_border_samples(const Grid&                   grid,
                               const std::vector<char>&      core,
                               const std::vector<char>&      cell_has_core_nearby,
                               const std::vector<LabelType>& core_label,
                               const std::vector<LabelType>& cell_min_label,
                               std::vector<LabelType>&       predictions) const;
 
-    GridType      grid_;
-    AdjacencyType adjacency_;
-    std::size_t   min_samples_;
-    DataType      radius_;
+    Options options_;
 };
 
-template <typename LabelType, typename Samples>
-GridDBSCAN<LabelType, Samples>::GridDBSCAN(const std::size_t min_samples, const DataType radius)
-  : min_samples_{min_samples}
-  , radius_{radius} {}
+template <datastruct::grid::grid_index Grid>
+GridDBSCAN<Grid>::GridDBSCAN(const Options& options)
+  : options_{options} {}
 
-template <typename LabelType, typename Samples>
-auto GridDBSCAN<LabelType, Samples>::build(const Samples& samples) -> bool {
-    // the feature count is checked by the grid (at compile time for a static extent)
-    if (!(radius_ > static_cast<DataType>(0))) {
-        return false;
-    }
-    // The grid keys are computed from the coordinates, so a NaN or an infinity would land in an arbitrary cell
-    // (or in undefined behaviour on the key cast). Reject it here rather than bucket it.
-    common::validate_finite_samples(samples);
-
-    if (!grid_.build(samples, radius_)) {
-        return false;
-    }
-    const auto stencil = datastruct::grid::CellStencil(
-        grid_.dim(), grid_.reach(), grid_.gap_limit(), grid_.strides(), grid_.row_strides());
-    adjacency_.build(grid_, stencil);
-
-    return true;
+template <datastruct::grid::grid_index Grid>
+auto GridDBSCAN<Grid>::set_options(const Options& options) -> GridDBSCAN& {
+    options_ = options;
+    return *this;
 }
 
-template <typename LabelType, typename Samples>
-auto GridDBSCAN<LabelType, Samples>::predict() const -> std::vector<LabelType> {
+template <datastruct::grid::grid_index Grid>
+auto GridDBSCAN<Grid>::predict(const Grid& grid) const -> std::vector<LabelType> {
     // One dispatch per prediction, none for a static feature extent. `build` only accepts one to
     // `kMaxGridFeatures` features, so the other branches of the dispatch are only reached by a grid that was
     // never built, which holds no sample: they take the one-feature path, as they always did.
-    return dispatch_n_features<kNFeatures>(grid_.dim(), [this]<std::size_t NFeatures>() -> std::vector<LabelType> {
-        if constexpr (NFeatures != dynamic_extent && NFeatures >= 1 && NFeatures <= kMaxGridFeatures) {
-            return predict<NFeatures>(grid_, adjacency_);
-        } else {
-            return predict<1>(grid_, adjacency_);
-        }
-    });
+    return dispatch_n_features<Grid::kNFeatures>(
+        grid.n_features(),
+        [this, &grid]<std::size_t NFeatures>() -> std::vector<LabelType> {
+            if constexpr (NFeatures != dynamic_extent && NFeatures >= 1 && NFeatures <= kMaxGridFeatures) {
+                return predict_n<NFeatures>(grid);
+            } else {
+                return predict_n<1>(grid);
+            }
+        });
 }
 
-template <typename LabelType, typename Samples>
+template <datastruct::grid::grid_index Grid>
 template <std::size_t NFeatures>
-auto GridDBSCAN<LabelType, Samples>::predict(const GridType&      grid,
-                                                               const AdjacencyType& adjacency) const
-    -> std::vector<LabelType> {
+auto GridDBSCAN<Grid>::predict_n(const Grid& grid) const -> std::vector<LabelType> {
     const std::size_t n_samples = grid.n_samples();
     const std::size_t n_cells   = grid.size();
 
     auto core          = std::vector<char>(n_samples, 0);
     auto cell_is_dense = std::vector<char>(n_cells, 0);
 
-    const bool use_bounds = mark_core_samples<NFeatures>(grid, adjacency, core, cell_is_dense);
+    const bool use_bounds = mark_core_samples<NFeatures>(grid, core, cell_is_dense);
 
     auto cell_has_core = std::vector<char>(n_cells, 0);
     mark_core_cells(grid, core, cell_has_core);
 
     auto cell_has_core_nearby = std::vector<char>(n_cells, use_bounds ? 0 : 1);
-    mark_cells_near_core(grid, adjacency, cell_has_core, use_bounds, cell_has_core_nearby);
+    mark_cells_near_core(grid, cell_has_core, use_bounds, cell_has_core_nearby);
 
     auto union_find = datastruct::ConcurrentUnionFind<LabelType>(n_cells);
-    connect_core_cells<NFeatures>(grid, adjacency, core, cell_has_core, union_find);
+    connect_core_cells<NFeatures>(grid, core, cell_has_core, union_find);
 
     // noise is label 0
     auto predictions     = std::vector<LabelType>(n_samples, static_cast<LabelType>(0));
@@ -208,49 +176,50 @@ auto GridDBSCAN<LabelType, Samples>::predict(const GridType&      grid,
     number_components(grid, core, union_find, component_label);
 
     label_core_samples(grid, core, union_find, component_label, core_label, cell_min_label, predictions);
-    label_border_samples<NFeatures>(grid, adjacency, core, cell_has_core_nearby, core_label, cell_min_label, predictions);
+    label_border_samples<NFeatures>(grid, core, cell_has_core_nearby, core_label, cell_min_label, predictions);
 
     return predictions;
 }
 
-template <typename LabelType, typename Samples>
+template <datastruct::grid::grid_index Grid>
 template <std::size_t NFeatures>
-auto GridDBSCAN<LabelType, Samples>::squared_distance(const GridType&   grid,
-                                                                        const std::size_t left_index,
-                                                                        const std::size_t right_index) const
-    -> DataType {
+auto GridDBSCAN<Grid>::squared_distance(const Grid&       grid,
+                                        const std::size_t left_sample_index,
+                                        const std::size_t right_sample_index) const -> DataType {
     // The library's distance for a fixed feature count: the same kernel `squared_auto_distance` reaches
     // for one to three features, so the grid and the tree agree on what a neighbour is for every feature
     // type. With the count fixed, the compiler no longer has to inline a choice per pair, which g++ 11
     // stopped doing when unrelated code in the same file changed (2-D DBSCAN up to 25% slower).
-    return common::math::heuristics::squared_auto_distance(grid.template features_of<NFeatures>(left_index),
-                                                           grid.template features_of<NFeatures>(right_index));
+    return common::math::heuristics::squared_auto_distance(grid.template features_of<NFeatures>(left_sample_index),
+                                                           grid.template features_of<NFeatures>(right_sample_index));
 }
 
-template <typename LabelType, typename Samples>
+template <datastruct::grid::grid_index Grid>
 template <std::size_t NFeatures>
-auto GridDBSCAN<LabelType, Samples>::mark_core_samples(const GridType&      grid,
-                                                                         const AdjacencyType& adjacency,
-                                                                         std::vector<char>&   core,
-                                                                         std::vector<char>&   cell_is_dense) const
-    -> bool {
-    const std::size_t min_samples = min_samples_;
-    const DataType    radius_sq   = radius_ * radius_;
-    const std::size_t n_cells     = grid.size();
+auto GridDBSCAN<Grid>::mark_core_samples(const Grid&        grid,
+                                         std::vector<char>& core,
+                                         std::vector<char>& cell_is_dense) const -> bool {
+    const std::size_t min_samples  = options_.min_samples_;
+    const std::size_t min_parallel = options_.min_parallel_samples_;
+    // Squared in double and compared in double, exactly like the tree path, so a sample exactly one radius away
+    // is classified the same way on both paths.
+    const double      squared_radius = grid.squared_radius();
+    const std::size_t n_cells        = grid.size();
+    const auto&       adjacency      = grid.adjacency();
 
-    common::parallel_for_indices(n_cells, kMinParallelSamples, [&](const std::size_t cell) {
-        cell_is_dense[cell] = grid.cell_size(cell) > min_samples ? char{1} : char{0};
+    common::parallel_for_indices(n_cells, min_parallel, [&](const std::size_t cell_index) {
+        cell_is_dense[cell_index] = grid.cell_size(cell_index) > min_samples ? char{1} : char{0};
     });
 
-    const auto total_candidates = common::parallel_sum_indices(
-        n_cells, kMinParallelSamples, 0.0, [&](const std::size_t cell) {
-            auto candidates = static_cast<double>(grid.cell_size(cell));
-            for (auto neighbour = adjacency.neighbour_start()[cell];
-                 neighbour < adjacency.neighbour_start()[cell + 1];
-                 ++neighbour) {
-                candidates += static_cast<double>(grid.cell_size(adjacency.neighbour_cells()[neighbour]));
+    const auto total_candidates =
+        common::parallel_sum_indices(n_cells, min_parallel, 0.0, [&](const std::size_t cell_index) {
+            auto n_candidates = static_cast<double>(grid.cell_size(cell_index));
+            for (auto neighbour_it = adjacency.neighbour_start()[cell_index];
+                 neighbour_it < adjacency.neighbour_start()[cell_index + 1];
+                 ++neighbour_it) {
+                n_candidates += static_cast<double>(grid.cell_size(adjacency.neighbour_cells()[neighbour_it]));
             }
-            return candidates;
+            return n_candidates;
         });
 
     // When the neighbourhood of a cell holds no more samples than `min_samples` on average, most cells
@@ -259,24 +228,24 @@ auto GridDBSCAN<LabelType, Samples>::mark_core_samples(const GridType&      grid
     const bool use_bounds = total_candidates / static_cast<double>(n_cells) <= static_cast<double>(min_samples);
 
     // Every cell writes the flags of its own samples only, so the cells are independent.
-    common::parallel_for_indices(n_cells, kMinParallelSamples, [&](const std::size_t cell) {
-        const auto begin     = grid.cell_start()[cell];
-        const auto end       = grid.cell_start()[cell + 1];
-        const auto cell_size = end - begin;
+    common::parallel_for_indices(n_cells, min_parallel, [&](const std::size_t cell_index) {
+        const auto begin             = grid.cell_start()[cell_index];
+        const auto end               = grid.cell_start()[cell_index + 1];
+        const auto cell_sample_count = end - begin;
 
-        if (cell_is_dense[cell]) {
-            for (auto item = begin; item < end; ++item) {
-                core[grid.cell_items()[item]] = 1;
+        if (cell_is_dense[cell_index]) {
+            for (auto item_index = begin; item_index < end; ++item_index) {
+                core[grid.cell_items()[item_index]] = 1;
             }
             return;
         }
 
-        auto neighbourhood_size = cell_size;
+        auto neighbourhood_size = cell_sample_count;
         if (use_bounds) {
-            for (auto neighbour = adjacency.neighbour_start()[cell];
-                 neighbour < adjacency.neighbour_start()[cell + 1];
-                 ++neighbour) {
-                neighbourhood_size += grid.cell_size(adjacency.neighbour_cells()[neighbour]);
+            for (auto neighbour_it = adjacency.neighbour_start()[cell_index];
+                 neighbour_it < adjacency.neighbour_start()[cell_index + 1];
+                 ++neighbour_it) {
+                neighbourhood_size += grid.cell_size(adjacency.neighbour_cells()[neighbour_it]);
             }
             // The whole neighbourhood cannot hold enough samples: every sample of the cell is noise.
             if (neighbourhood_size <= min_samples) {
@@ -284,22 +253,25 @@ auto GridDBSCAN<LabelType, Samples>::mark_core_samples(const GridType&      grid
             }
         }
 
-        for (auto item = begin; item < end; ++item) {
-            const auto sample_index    = grid.cell_items()[item];
-            auto       neighbour_count = cell_size;
+        for (auto item_index = begin; item_index < end; ++item_index) {
+            const auto sample_index    = grid.cell_items()[item_index];
+            auto       neighbour_count = cell_sample_count;
             if (neighbour_count > min_samples) {
                 core[sample_index] = 1;
                 continue;
             }
             // candidates of the neighbouring cells that have not been looked at yet
-            auto remaining = use_bounds ? neighbourhood_size - cell_size : std::size_t{0};
-            for (auto neighbour = adjacency.neighbour_start()[cell];
-                 neighbour < adjacency.neighbour_start()[cell + 1];
-                 ++neighbour) {
-                const auto neighbour_cell = adjacency.neighbour_cells()[neighbour];
-                for (auto other = grid.cell_start()[neighbour_cell]; other < grid.cell_start()[neighbour_cell + 1];
-                     ++other) {
-                    if (squared_distance<NFeatures>(grid, sample_index, grid.cell_items()[other]) < radius_sq) {
+            auto remaining = use_bounds ? neighbourhood_size - cell_sample_count : std::size_t{0};
+            for (auto neighbour_it = adjacency.neighbour_start()[cell_index];
+                 neighbour_it < adjacency.neighbour_start()[cell_index + 1];
+                 ++neighbour_it) {
+                const auto neighbour_cell_index = adjacency.neighbour_cells()[neighbour_it];
+                for (auto other_item_index = grid.cell_start()[neighbour_cell_index];
+                     other_item_index < grid.cell_start()[neighbour_cell_index + 1];
+                     ++other_item_index) {
+                    if (static_cast<double>(
+                            squared_distance<NFeatures>(grid, sample_index, grid.cell_items()[other_item_index])) <
+                        squared_radius) {
                         ++neighbour_count;
                         if (neighbour_count > min_samples) {
                             break;
@@ -310,7 +282,7 @@ auto GridDBSCAN<LabelType, Samples>::mark_core_samples(const GridType&      grid
                     break;
                 }
                 if (use_bounds) {
-                    remaining -= grid.cell_size(neighbour_cell);
+                    remaining -= grid.cell_size(neighbour_cell_index);
                     // even counting every remaining candidate cannot reach the threshold
                     if (neighbour_count + remaining <= min_samples) {
                         break;
@@ -324,10 +296,10 @@ auto GridDBSCAN<LabelType, Samples>::mark_core_samples(const GridType&      grid
     return use_bounds;
 }
 
-template <typename LabelType, typename Samples>
-void GridDBSCAN<LabelType, Samples>::mark_core_cells(const GridType&           grid,
-                                                                       const std::vector<char>&  core,
-                                                                       std::vector<char>&        cell_has_core) const {
+template <datastruct::grid::grid_index Grid>
+void GridDBSCAN<Grid>::mark_core_cells(const Grid&              grid,
+                                       const std::vector<char>& core,
+                                       std::vector<char>&       cell_has_core) const {
     for (std::size_t sample_index = 0; sample_index < grid.n_samples(); ++sample_index) {
         if (core[sample_index]) {
             cell_has_core[grid.sample_cell()[sample_index]] = 1;
@@ -335,37 +307,37 @@ void GridDBSCAN<LabelType, Samples>::mark_core_cells(const GridType&           g
     }
 }
 
-template <typename LabelType, typename Samples>
-void GridDBSCAN<LabelType, Samples>::mark_cells_near_core(const GridType&          grid,
-                                                                            const AdjacencyType&     adjacency,
-                                                                            const std::vector<char>& cell_has_core,
-                                                                            const bool               use_bounds,
-                                                                            std::vector<char>& cell_has_core_nearby)
-    const {
+template <datastruct::grid::grid_index Grid>
+void GridDBSCAN<Grid>::mark_cells_near_core(const Grid&              grid,
+                                            const std::vector<char>& cell_has_core,
+                                            const bool               use_bounds,
+                                            std::vector<char>&       cell_has_core_nearby) const {
     if (!use_bounds) {
         return;
     }
-    for (std::size_t cell = 0; cell < grid.size(); ++cell) {
-        if (!cell_has_core[cell]) {
+    const auto& adjacency = grid.adjacency();
+
+    for (std::size_t cell_index = 0; cell_index < grid.size(); ++cell_index) {
+        if (!cell_has_core[cell_index]) {
             continue;
         }
-        cell_has_core_nearby[cell] = 1;
-        for (auto neighbour = adjacency.neighbour_start()[cell]; neighbour < adjacency.neighbour_start()[cell + 1];
-             ++neighbour) {
-            cell_has_core_nearby[adjacency.neighbour_cells()[neighbour]] = 1;
+        cell_has_core_nearby[cell_index] = 1;
+        for (auto neighbour_it = adjacency.neighbour_start()[cell_index];
+             neighbour_it < adjacency.neighbour_start()[cell_index + 1];
+             ++neighbour_it) {
+            cell_has_core_nearby[adjacency.neighbour_cells()[neighbour_it]] = 1;
         }
     }
 }
 
-template <typename LabelType, typename Samples>
+template <datastruct::grid::grid_index Grid>
 template <std::size_t NFeatures>
-void GridDBSCAN<LabelType, Samples>::connect_core_cells(
-    const GridType&                              grid,
-    const AdjacencyType&                         adjacency,
-    const std::vector<char>&                     core,
-    const std::vector<char>&                     cell_has_core,
-    datastruct::ConcurrentUnionFind<LabelType>& union_find) const {
-    const DataType radius_sq = radius_ * radius_;
+void GridDBSCAN<Grid>::connect_core_cells(const Grid&                                 grid,
+                                          const std::vector<char>&                    core,
+                                          const std::vector<char>&                    cell_has_core,
+                                          datastruct::ConcurrentUnionFind<LabelType>& union_find) const {
+    const double squared_radius = grid.squared_radius();
+    const auto&  adjacency      = grid.adjacency();
 
     // All core samples of a cell are within the radius of each other, so they form a clique and the
     // union-find can run over cells instead of samples. The neighbour lists are symmetric, so only the
@@ -373,35 +345,40 @@ void GridDBSCAN<LabelType, Samples>::connect_core_cells(
     // As soon as one core pair of two cells is within the radius the cells are connected and the
     // remaining pairs cannot change that, so the scan stops. A cell only ever merges with a larger one,
     // which the lock-free union-find handles concurrently.
-    common::parallel_for_indices(grid.size(), kMinParallelSamples, [&](const std::size_t cell) {
-        if (!cell_has_core[cell]) {
+    common::parallel_for_indices(grid.size(), options_.min_parallel_samples_, [&](const std::size_t cell_index) {
+        if (!cell_has_core[cell_index]) {
             return;
         }
-        for (auto neighbour = adjacency.neighbour_start()[cell]; neighbour < adjacency.neighbour_start()[cell + 1];
-             ++neighbour) {
-            const auto neighbour_cell = adjacency.neighbour_cells()[neighbour];
-            if (neighbour_cell <= cell || !cell_has_core[neighbour_cell]) {
+        for (auto neighbour_it = adjacency.neighbour_start()[cell_index];
+             neighbour_it < adjacency.neighbour_start()[cell_index + 1];
+             ++neighbour_it) {
+            const auto neighbour_cell_index = adjacency.neighbour_cells()[neighbour_it];
+            if (neighbour_cell_index <= cell_index || !cell_has_core[neighbour_cell_index]) {
                 continue;
             }
-            if (union_find.find(static_cast<LabelType>(cell)) ==
-                union_find.find(static_cast<LabelType>(neighbour_cell))) {
+            if (union_find.find(static_cast<LabelType>(cell_index)) ==
+                union_find.find(static_cast<LabelType>(neighbour_cell_index))) {
                 continue;
             }
             bool connected = false;
-            for (auto item = grid.cell_start()[cell]; item < grid.cell_start()[cell + 1] && !connected; ++item) {
-                const auto sample_index = grid.cell_items()[item];
+            for (auto item_index = grid.cell_start()[cell_index];
+                 item_index < grid.cell_start()[cell_index + 1] && !connected;
+                 ++item_index) {
+                const auto sample_index = grid.cell_items()[item_index];
                 if (!core[sample_index]) {
                     continue;
                 }
-                for (auto neighbour_item = grid.cell_start()[neighbour_cell];
-                     neighbour_item < grid.cell_start()[neighbour_cell + 1];
-                     ++neighbour_item) {
-                    const auto neighbour_index = grid.cell_items()[neighbour_item];
-                    if (!core[neighbour_index]) {
+                for (auto neighbour_item_index = grid.cell_start()[neighbour_cell_index];
+                     neighbour_item_index < grid.cell_start()[neighbour_cell_index + 1];
+                     ++neighbour_item_index) {
+                    const auto neighbour_sample_index = grid.cell_items()[neighbour_item_index];
+                    if (!core[neighbour_sample_index]) {
                         continue;
                     }
-                    if (squared_distance<NFeatures>(grid, sample_index, neighbour_index) < radius_sq) {
-                        union_find.merge(static_cast<LabelType>(cell), static_cast<LabelType>(neighbour_cell));
+                    if (static_cast<double>(squared_distance<NFeatures>(grid, sample_index, neighbour_sample_index)) <
+                        squared_radius) {
+                        union_find.merge(static_cast<LabelType>(cell_index),
+                                         static_cast<LabelType>(neighbour_cell_index));
                         connected = true;
                         break;
                     }
@@ -411,35 +388,33 @@ void GridDBSCAN<LabelType, Samples>::connect_core_cells(
     });
 }
 
-template <typename LabelType, typename Samples>
-void GridDBSCAN<LabelType, Samples>::number_components(
-    const GridType&                                   grid,
-    const std::vector<char>&                          core,
-    const datastruct::ConcurrentUnionFind<LabelType>& union_find,
-    std::vector<LabelType>&                           component_label) const {
+template <datastruct::grid::grid_index Grid>
+void GridDBSCAN<Grid>::number_components(const Grid&                                       grid,
+                                         const std::vector<char>&                          core,
+                                         const datastruct::ConcurrentUnionFind<LabelType>& union_find,
+                                         std::vector<LabelType>&                           component_label) const {
     LabelType next_label = 0;
 
     for (std::size_t sample_index = 0; sample_index < grid.n_samples(); ++sample_index) {
         if (!core[sample_index]) {
             continue;
         }
-        const auto root = union_find.find(static_cast<LabelType>(grid.sample_cell()[sample_index]));
-        if (component_label[root] == static_cast<LabelType>(0)) {
-            component_label[root] = ++next_label;
+        const auto root_index = union_find.find(static_cast<LabelType>(grid.sample_cell()[sample_index]));
+        if (component_label[root_index] == static_cast<LabelType>(0)) {
+            component_label[root_index] = ++next_label;
         }
     }
 }
 
-template <typename LabelType, typename Samples>
-void GridDBSCAN<LabelType, Samples>::label_core_samples(
-    const GridType&                                   grid,
-    const std::vector<char>&                          core,
-    const datastruct::ConcurrentUnionFind<LabelType>& union_find,
-    const std::vector<LabelType>&                     component_label,
-    std::vector<LabelType>&                           core_label,
-    std::vector<LabelType>&                           cell_min_label,
-    std::vector<LabelType>&                           predictions) const {
-    common::parallel_for_indices(grid.n_samples(), kMinParallelSamples, [&](const std::size_t sample_index) {
+template <datastruct::grid::grid_index Grid>
+void GridDBSCAN<Grid>::label_core_samples(const Grid&                                       grid,
+                                          const std::vector<char>&                          core,
+                                          const datastruct::ConcurrentUnionFind<LabelType>& union_find,
+                                          const std::vector<LabelType>&                     component_label,
+                                          std::vector<LabelType>&                           core_label,
+                                          std::vector<LabelType>&                           cell_min_label,
+                                          std::vector<LabelType>&                           predictions) const {
+    common::parallel_for_indices(grid.n_samples(), options_.min_parallel_samples_, [&](const std::size_t sample_index) {
         if (!core[sample_index]) {
             return;
         }
@@ -459,20 +434,19 @@ void GridDBSCAN<LabelType, Samples>::label_core_samples(
     }
 }
 
-template <typename LabelType, typename Samples>
+template <datastruct::grid::grid_index Grid>
 template <std::size_t NFeatures>
-void GridDBSCAN<LabelType, Samples>::label_border_samples(
-    const GridType&               grid,
-    const AdjacencyType&          adjacency,
-    const std::vector<char>&      core,
-    const std::vector<char>&      cell_has_core_nearby,
-    const std::vector<LabelType>& core_label,
-    const std::vector<LabelType>& cell_min_label,
-    std::vector<LabelType>&       predictions) const {
-    const DataType radius_sq = radius_ * radius_;
-    const auto     no_label  = std::numeric_limits<LabelType>::max();
+void GridDBSCAN<Grid>::label_border_samples(const Grid&                   grid,
+                                            const std::vector<char>&      core,
+                                            const std::vector<char>&      cell_has_core_nearby,
+                                            const std::vector<LabelType>& core_label,
+                                            const std::vector<LabelType>& cell_min_label,
+                                            std::vector<LabelType>&       predictions) const {
+    const double squared_radius = grid.squared_radius();
+    const auto   no_label       = std::numeric_limits<LabelType>::max();
+    const auto&  adjacency      = grid.adjacency();
 
-    common::parallel_for_indices(grid.n_samples(), kMinParallelSamples, [&](const std::size_t sample_index) {
+    common::parallel_for_indices(grid.n_samples(), options_.min_parallel_samples_, [&](const std::size_t sample_index) {
         if (core[sample_index]) {
             return;
         }
@@ -483,22 +457,23 @@ void GridDBSCAN<LabelType, Samples>::label_border_samples(
         // every sample of the own cell is within the radius, so its smallest label is a valid choice
         auto best_label = cell_min_label[cell_index];
         if (best_label > static_cast<LabelType>(1)) {
-            for (auto neighbour = adjacency.neighbour_start()[cell_index];
-                 neighbour < adjacency.neighbour_start()[cell_index + 1];
-                 ++neighbour) {
-                const auto neighbour_cell = adjacency.neighbour_cells()[neighbour];
-                if (cell_min_label[neighbour_cell] >= best_label) {
+            for (auto neighbour_it = adjacency.neighbour_start()[cell_index];
+                 neighbour_it < adjacency.neighbour_start()[cell_index + 1];
+                 ++neighbour_it) {
+                const auto neighbour_cell_index = adjacency.neighbour_cells()[neighbour_it];
+                if (cell_min_label[neighbour_cell_index] >= best_label) {
                     continue;
                 }
-                for (auto neighbour_item = grid.cell_start()[neighbour_cell];
-                     neighbour_item < grid.cell_start()[neighbour_cell + 1];
-                     ++neighbour_item) {
-                    const auto neighbour_index = grid.cell_items()[neighbour_item];
-                    if (!core[neighbour_index]) {
+                for (auto neighbour_item_index = grid.cell_start()[neighbour_cell_index];
+                     neighbour_item_index < grid.cell_start()[neighbour_cell_index + 1];
+                     ++neighbour_item_index) {
+                    const auto neighbour_sample_index = grid.cell_items()[neighbour_item_index];
+                    if (!core[neighbour_sample_index]) {
                         continue;
                     }
-                    if (squared_distance<NFeatures>(grid, sample_index, neighbour_index) < radius_sq) {
-                        best_label = std::min(best_label, core_label[neighbour_index]);
+                    if (static_cast<double>(squared_distance<NFeatures>(grid, sample_index, neighbour_sample_index)) <
+                        squared_radius) {
+                        best_label = std::min(best_label, core_label[neighbour_sample_index]);
                     }
                 }
                 if (best_label == static_cast<LabelType>(1)) {

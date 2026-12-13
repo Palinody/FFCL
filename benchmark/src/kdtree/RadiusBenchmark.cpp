@@ -34,30 +34,32 @@ void run_radius_cell(const Cell& cell, std::ostream& results) {
             // An untimed pass for the hit counts that make the row interpretable.
             auto hits = std::vector<std::size_t>(n_queries);
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(dynamic, 16)
 #endif
             for (std::size_t query_index = 0; query_index < n_queries; ++query_index) {
-                auto buffer = searcher(
-                    search::buffer::Unsorted(datastruct::bounds::Ball(searcher.features(query_index), k_dbscan_radius)));
+                auto buffer       = searcher(search::buffer::Unsorted(
+                    datastruct::bounds::Ball(searcher.features(query_index), k_dbscan_radius)));
                 hits[query_index] = buffer.size();
             }
             const auto total_hits = std::accumulate(hits.begin(), hits.end(), std::size_t{0});
             const auto mean_hits  = static_cast<double>(total_hits) / static_cast<double>(n_queries);
 
-            auto measurement = measurement_for(cell, dataset, "radius",
-                                              "queries=" + std::to_string(n_queries) +
-                                                  " radius=" + std::to_string(k_dbscan_radius) +
-                                                  " mean_hits=" + std::to_string(mean_hits) + " from_built_tree=1");
+            auto measurement =
+                measurement_for(cell,
+                                dataset,
+                                "radius",
+                                "queries=" + std::to_string(n_queries) + " radius=" + std::to_string(k_dbscan_radius) +
+                                    " mean_hits=" + std::to_string(mean_hits) + " from_built_tree=1");
 
             measure_and_emit(results, measurement, [&] {
                 auto hit_counts = std::vector<std::size_t>(n_queries);
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(dynamic, 16)
 #endif
                 for (std::size_t query_index = 0; query_index < n_queries; ++query_index) {
-                    auto buffer = searcher(search::buffer::Unsorted(
+                    auto buffer             = searcher(search::buffer::Unsorted(
                         datastruct::bounds::Ball(searcher.features(query_index), k_dbscan_radius)));
                     hit_counts[query_index] = buffer.size();
                 }

@@ -50,7 +50,8 @@ auto rank_medoids(std::size_t n_samples, std::size_t n_medoids, const DistanceOf
 
     for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
         ranking[sample_index] = ffcl::common::algorithms::nth_nearest_reference<N>(
-            n_medoids, [&](std::size_t medoid_position) { return distance_of(sample_index, medoid_position); });
+            n_medoids,
+            [&](std::size_t medoid_position) { return distance_of(sample_index, medoid_position); });
     }
     return ranking;
 }
@@ -85,12 +86,10 @@ inline void require_rank(std::size_t nth_closest, std::size_t n_medoids) {
 
 // From the samples.
 template <std::size_t N, floating_samples_view Samples>
-auto samples_to_nth_nearest_medoids(const Samples& samples,
-                                    const std::vector<std::size_t>& medoids) {
+auto samples_to_nth_nearest_medoids(const Samples& samples, const std::vector<std::size_t>& medoids) {
     detail::require_medoids(medoids, N);
 
-    const std::size_t n_samples =
-        ffcl::n_samples(samples);
+    const std::size_t n_samples = ffcl::n_samples(samples);
 
     return detail::rank_medoids<N>(n_samples, medoids.size(), [&](std::size_t sample_index, std::size_t position) {
         return sample_distance(samples, medoids[position], sample_index);
@@ -100,7 +99,7 @@ auto samples_to_nth_nearest_medoids(const Samples& samples,
 // From the precomputed distance matrix.
 template <std::size_t N, samples_view Samples>
 auto samples_to_nth_nearest_medoids(const ffcl::datastruct::PairwiseDistanceMatrix<Samples>& pairwise_distance_matrix,
-                                    const std::vector<std::size_t>&                                  medoids) {
+                                    const std::vector<std::size_t>&                          medoids) {
     detail::require_medoids(medoids, N);
 
     const std::size_t n_samples = pairwise_distance_matrix.n_rows();
@@ -113,73 +112,69 @@ auto samples_to_nth_nearest_medoids(const ffcl::datastruct::PairwiseDistanceMatr
 // --- indices --------------------------------------------------------------------------------------
 
 template <floating_samples_view Samples>
-std::vector<std::size_t> samples_to_nearest_medoid_indices(const Samples& samples,
+std::vector<std::size_t> samples_to_nearest_medoid_indices(const Samples&                  samples,
                                                            const std::vector<std::size_t>& medoids) {
-    return detail::reference_indices(
-        samples_to_nth_nearest_medoids<1>(samples, medoids));
+    return detail::reference_indices(samples_to_nth_nearest_medoids<1>(samples, medoids));
 }
 
 template <samples_view Samples>
 std::vector<std::size_t> samples_to_nearest_medoid_indices(
     const ffcl::datastruct::PairwiseDistanceMatrix<Samples>& pairwise_distance_matrix,
-    const std::vector<std::size_t>&                                  medoids) {
+    const std::vector<std::size_t>&                          medoids) {
     return detail::reference_indices(samples_to_nth_nearest_medoids<1>(pairwise_distance_matrix, medoids));
 }
 
 template <floating_samples_view Samples>
-std::vector<std::size_t> samples_to_second_nearest_medoid_indices(const Samples& samples,
+std::vector<std::size_t> samples_to_second_nearest_medoid_indices(const Samples&                  samples,
                                                                   const std::vector<std::size_t>& medoids) {
-    return detail::reference_indices(
-        samples_to_nth_nearest_medoids<2>(samples, medoids));
+    return detail::reference_indices(samples_to_nth_nearest_medoids<2>(samples, medoids));
 }
 
 template <samples_view Samples>
 std::vector<std::size_t> samples_to_second_nearest_medoid_indices(
     const ffcl::datastruct::PairwiseDistanceMatrix<Samples>& pairwise_distance_matrix,
-    const std::vector<std::size_t>&                                  medoids) {
+    const std::vector<std::size_t>&                          medoids) {
     return detail::reference_indices(samples_to_nth_nearest_medoids<2>(pairwise_distance_matrix, medoids));
 }
 
 template <floating_samples_view Samples>
-std::vector<std::size_t> samples_to_third_nearest_medoid_indices(const Samples& samples,
+std::vector<std::size_t> samples_to_third_nearest_medoid_indices(const Samples&                  samples,
                                                                  const std::vector<std::size_t>& medoids) {
-    return detail::reference_indices(
-        samples_to_nth_nearest_medoids<3>(samples, medoids));
+    return detail::reference_indices(samples_to_nth_nearest_medoids<3>(samples, medoids));
 }
 
 template <samples_view Samples>
 std::vector<std::size_t> samples_to_third_nearest_medoid_indices(
     const ffcl::datastruct::PairwiseDistanceMatrix<Samples>& pairwise_distance_matrix,
-    const std::vector<std::size_t>&                                  medoids) {
+    const std::vector<std::size_t>&                          medoids) {
     return detail::reference_indices(samples_to_nth_nearest_medoids<3>(pairwise_distance_matrix, medoids));
 }
 
 template <floating_samples_view Samples>
-std::vector<std::size_t> samples_to_nth_nearest_medoid_indices(const Samples& samples,
+std::vector<std::size_t> samples_to_nth_nearest_medoid_indices(const Samples&                  samples,
                                                                const std::vector<std::size_t>& medoids,
-                                                               std::size_t nth_closest = 1) {
+                                                               std::size_t                     nth_closest = 1) {
     detail::require_medoids(medoids, 1);
     detail::require_rank(nth_closest, medoids.size());
 
     switch (nth_closest) {
-        case 1:
-            return samples_to_nearest_medoid_indices(samples, medoids);
-        case 2:
-            return samples_to_second_nearest_medoid_indices(samples, medoids);
-        case 3:
-            return samples_to_third_nearest_medoid_indices(samples, medoids);
-        default:
-            break;
+    case 1:
+        return samples_to_nearest_medoid_indices(samples, medoids);
+    case 2:
+        return samples_to_second_nearest_medoid_indices(samples, medoids);
+    case 3:
+        return samples_to_third_nearest_medoid_indices(samples, medoids);
+    default:
+        break;
     }
     // above three the rank is decided at run time, so the ranking is built once per sample and the
     // requested rank is read out of it
-    const std::size_t n_samples =
-        ffcl::n_samples(samples);
+    const std::size_t n_samples = ffcl::n_samples(samples);
 
     auto indices = std::vector<std::size_t>(n_samples);
     for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
-        indices[sample_index] = ffcl::common::algorithms::nth_nearest_reference(
-            nth_closest, medoids.size(), [&](std::size_t position) {
+        indices[sample_index] =
+            ffcl::common::algorithms::nth_nearest_reference(nth_closest, medoids.size(), [&](std::size_t position) {
                 return sample_distance(samples, medoids[position], sample_index);
             }).index;
     }
@@ -189,27 +184,27 @@ std::vector<std::size_t> samples_to_nth_nearest_medoid_indices(const Samples& sa
 template <samples_view Samples>
 std::vector<std::size_t> samples_to_nth_nearest_medoid_indices(
     const ffcl::datastruct::PairwiseDistanceMatrix<Samples>& pairwise_distance_matrix,
-    const std::vector<std::size_t>&                                  medoids,
-    std::size_t                                                      nth_closest = 1) {
+    const std::vector<std::size_t>&                          medoids,
+    std::size_t                                              nth_closest = 1) {
     detail::require_medoids(medoids, 1);
     detail::require_rank(nth_closest, medoids.size());
 
     switch (nth_closest) {
-        case 1:
-            return samples_to_nearest_medoid_indices(pairwise_distance_matrix, medoids);
-        case 2:
-            return samples_to_second_nearest_medoid_indices(pairwise_distance_matrix, medoids);
-        case 3:
-            return samples_to_third_nearest_medoid_indices(pairwise_distance_matrix, medoids);
-        default:
-            break;
+    case 1:
+        return samples_to_nearest_medoid_indices(pairwise_distance_matrix, medoids);
+    case 2:
+        return samples_to_second_nearest_medoid_indices(pairwise_distance_matrix, medoids);
+    case 3:
+        return samples_to_third_nearest_medoid_indices(pairwise_distance_matrix, medoids);
+    default:
+        break;
     }
     const std::size_t n_samples = pairwise_distance_matrix.n_rows();
 
     auto indices = std::vector<std::size_t>(n_samples);
     for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
-        indices[sample_index] = ffcl::common::algorithms::nth_nearest_reference(
-            nth_closest, medoids.size(), [&](std::size_t position) {
+        indices[sample_index] =
+            ffcl::common::algorithms::nth_nearest_reference(nth_closest, medoids.size(), [&](std::size_t position) {
                 return pairwise_distance_matrix(medoids[position], sample_index);
             }).index;
     }
@@ -219,73 +214,71 @@ std::vector<std::size_t> samples_to_nth_nearest_medoid_indices(
 // --- distances ------------------------------------------------------------------------------------
 
 template <floating_samples_view Samples>
-std::vector<feature_type_t<Samples>> samples_to_nearest_medoid_distances(const Samples& samples,
-    const std::vector<std::size_t>& medoids) {
-    return detail::reference_distances(
-        samples_to_nth_nearest_medoids<1>(samples, medoids));
+std::vector<feature_type_t<Samples>> samples_to_nearest_medoid_distances(const Samples&                  samples,
+                                                                         const std::vector<std::size_t>& medoids) {
+    return detail::reference_distances(samples_to_nth_nearest_medoids<1>(samples, medoids));
 }
 
 template <samples_view Samples>
 std::vector<feature_type_t<Samples>> samples_to_nearest_medoid_distances(
     const ffcl::datastruct::PairwiseDistanceMatrix<Samples>& pairwise_distance_matrix,
-    const std::vector<std::size_t>&                                  medoids) {
+    const std::vector<std::size_t>&                          medoids) {
     return detail::reference_distances(samples_to_nth_nearest_medoids<1>(pairwise_distance_matrix, medoids));
 }
 
 template <floating_samples_view Samples>
-std::vector<feature_type_t<Samples>> samples_to_second_nearest_medoid_distances(const Samples& samples,
+std::vector<feature_type_t<Samples>> samples_to_second_nearest_medoid_distances(
+    const Samples&                  samples,
     const std::vector<std::size_t>& medoids) {
-    return detail::reference_distances(
-        samples_to_nth_nearest_medoids<2>(samples, medoids));
+    return detail::reference_distances(samples_to_nth_nearest_medoids<2>(samples, medoids));
 }
 
 template <samples_view Samples>
 std::vector<feature_type_t<Samples>> samples_to_second_nearest_medoid_distances(
     const ffcl::datastruct::PairwiseDistanceMatrix<Samples>& pairwise_distance_matrix,
-    const std::vector<std::size_t>&                                  medoids) {
+    const std::vector<std::size_t>&                          medoids) {
     return detail::reference_distances(samples_to_nth_nearest_medoids<2>(pairwise_distance_matrix, medoids));
 }
 
 template <floating_samples_view Samples>
-std::vector<feature_type_t<Samples>> samples_to_third_nearest_medoid_distances(const Samples& samples,
+std::vector<feature_type_t<Samples>> samples_to_third_nearest_medoid_distances(
+    const Samples&                  samples,
     const std::vector<std::size_t>& medoids) {
-    return detail::reference_distances(
-        samples_to_nth_nearest_medoids<3>(samples, medoids));
+    return detail::reference_distances(samples_to_nth_nearest_medoids<3>(samples, medoids));
 }
 
 template <samples_view Samples>
 std::vector<feature_type_t<Samples>> samples_to_third_nearest_medoid_distances(
     const ffcl::datastruct::PairwiseDistanceMatrix<Samples>& pairwise_distance_matrix,
-    const std::vector<std::size_t>&                                  medoids) {
+    const std::vector<std::size_t>&                          medoids) {
     return detail::reference_distances(samples_to_nth_nearest_medoids<3>(pairwise_distance_matrix, medoids));
 }
 
 template <floating_samples_view Samples>
-std::vector<feature_type_t<Samples>> samples_to_nth_nearest_medoid_distances(const Samples& samples,
-    const std::vector<std::size_t>& medoids,
-    std::size_t                     nth_closest = 1) {
+std::vector<feature_type_t<Samples>> samples_to_nth_nearest_medoid_distances(const Samples&                  samples,
+                                                                             const std::vector<std::size_t>& medoids,
+                                                                             std::size_t nth_closest = 1) {
     detail::require_medoids(medoids, 1);
     detail::require_rank(nth_closest, medoids.size());
 
     switch (nth_closest) {
-        case 1:
-            return samples_to_nearest_medoid_distances(samples, medoids);
-        case 2:
-            return samples_to_second_nearest_medoid_distances(samples, medoids);
-        case 3:
-            return samples_to_third_nearest_medoid_distances(samples, medoids);
-        default:
-            break;
+    case 1:
+        return samples_to_nearest_medoid_distances(samples, medoids);
+    case 2:
+        return samples_to_second_nearest_medoid_distances(samples, medoids);
+    case 3:
+        return samples_to_third_nearest_medoid_distances(samples, medoids);
+    default:
+        break;
     }
     using DataType = feature_type_t<Samples>;
 
-    const std::size_t n_samples =
-        ffcl::n_samples(samples);
+    const std::size_t n_samples = ffcl::n_samples(samples);
 
     auto distances = std::vector<DataType>(n_samples);
     for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
-        distances[sample_index] = ffcl::common::algorithms::nth_nearest_reference(
-            nth_closest, medoids.size(), [&](std::size_t position) {
+        distances[sample_index] =
+            ffcl::common::algorithms::nth_nearest_reference(nth_closest, medoids.size(), [&](std::size_t position) {
                 return sample_distance(samples, medoids[position], sample_index);
             }).distance;
     }
@@ -295,20 +288,20 @@ std::vector<feature_type_t<Samples>> samples_to_nth_nearest_medoid_distances(con
 template <samples_view Samples>
 std::vector<feature_type_t<Samples>> samples_to_nth_nearest_medoid_distances(
     const ffcl::datastruct::PairwiseDistanceMatrix<Samples>& pairwise_distance_matrix,
-    const std::vector<std::size_t>&                                  medoids,
-    std::size_t                                                      nth_closest = 1) {
+    const std::vector<std::size_t>&                          medoids,
+    std::size_t                                              nth_closest = 1) {
     detail::require_medoids(medoids, 1);
     detail::require_rank(nth_closest, medoids.size());
 
     switch (nth_closest) {
-        case 1:
-            return samples_to_nearest_medoid_distances(pairwise_distance_matrix, medoids);
-        case 2:
-            return samples_to_second_nearest_medoid_distances(pairwise_distance_matrix, medoids);
-        case 3:
-            return samples_to_third_nearest_medoid_distances(pairwise_distance_matrix, medoids);
-        default:
-            break;
+    case 1:
+        return samples_to_nearest_medoid_distances(pairwise_distance_matrix, medoids);
+    case 2:
+        return samples_to_second_nearest_medoid_distances(pairwise_distance_matrix, medoids);
+    case 3:
+        return samples_to_third_nearest_medoid_distances(pairwise_distance_matrix, medoids);
+    default:
+        break;
     }
     using DataType = feature_type_t<Samples>;
 
@@ -316,8 +309,8 @@ std::vector<feature_type_t<Samples>> samples_to_nth_nearest_medoid_distances(
 
     auto distances = std::vector<DataType>(n_samples);
     for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
-        distances[sample_index] = ffcl::common::algorithms::nth_nearest_reference(
-            nth_closest, medoids.size(), [&](std::size_t position) {
+        distances[sample_index] =
+            ffcl::common::algorithms::nth_nearest_reference(nth_closest, medoids.size(), [&](std::size_t position) {
                 return pairwise_distance_matrix(medoids[position], sample_index);
             }).distance;
     }
@@ -371,9 +364,9 @@ std::vector<DataType> compute_losses_with_closest_medoid_removal(
 
     for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
         // get the index of the nearest medoid w.r.t. the current sample
-        const auto nearest_medoid_idx = nearest_medoid_indices[sample_index];
+        const auto nearest_medoid_index = nearest_medoid_indices[sample_index];
         // accumulate the variation in total deviation for the correct medoid index
-        delta_td_mi[nearest_medoid_idx] +=
+        delta_td_mi[nearest_medoid_index] +=
             second_nearest_medoid_distances[sample_index] - nearest_medoid_distances[sample_index];
     }
     return delta_td_mi;
@@ -423,20 +416,20 @@ std::pair<feature_type_t<Samples>, std::size_t> first_medoid_td_index_pair(const
     std::size_t selected_medoid = 0;
     auto        total_deviation = ffcl::common::infinity<DataType>();
     // choose the first medoid
-    for (std::size_t medoid_candidate_idx = 0; medoid_candidate_idx < n_samples; ++medoid_candidate_idx) {
+    for (std::size_t medoid_candidate_index = 0; medoid_candidate_index < n_samples; ++medoid_candidate_index) {
         // total deviation accumulator w.r.t. current candidate medoid and all the other points
         DataType loss_acc = 0;
         for (std::size_t other_sample_index = 0; other_sample_index < n_samples; ++other_sample_index) {
-            // the following should be done if other_sample_index != medoid_candidate_idx
+            // the following should be done if other_sample_index != medoid_candidate_index
             // but the distance would be 0 anyway with dist(other_sample, medoid_candidate)
-            loss_acc += sample_distance(samples, medoid_candidate_idx, other_sample_index);
+            loss_acc += sample_distance(samples, medoid_candidate_index, other_sample_index);
         }
         // if the candidate total deviation is lower than the current total deviation
         if (loss_acc < total_deviation) {
             // update the current total deviation
             total_deviation = loss_acc;
             // save the chosen medoid index
-            selected_medoid = medoid_candidate_idx;
+            selected_medoid = medoid_candidate_index;
         }
     }
     return {total_deviation, selected_medoid};
@@ -452,20 +445,20 @@ std::pair<feature_type_t<Samples>, std::size_t> first_medoid_td_index_pair(
     std::size_t selected_medoid = 0;
     auto        total_deviation = ffcl::common::infinity<DataType>();
     // choose the first medoid
-    for (std::size_t medoid_candidate_idx = 0; medoid_candidate_idx < n_samples; ++medoid_candidate_idx) {
+    for (std::size_t medoid_candidate_index = 0; medoid_candidate_index < n_samples; ++medoid_candidate_index) {
         // total deviation accumulator w.r.t. current candidate medoid and all the other points
         DataType loss_acc = 0;
         for (std::size_t other_sample_index = 0; other_sample_index < n_samples; ++other_sample_index) {
-            // the following should be done if other_sample_index != medoid_candidate_idx
+            // the following should be done if other_sample_index != medoid_candidate_index
             // but the distance would be 0 anyway with dist(other_sample, medoid_candidate)
-            loss_acc += pairwise_distance_matrix(medoid_candidate_idx, other_sample_index);
+            loss_acc += pairwise_distance_matrix(medoid_candidate_index, other_sample_index);
         }
         // if the candidate total deviation is lower than the current total deviation
         if (loss_acc < total_deviation) {
             // update the current total deviation
             total_deviation = loss_acc;
             // save the chosen medoid index
-            selected_medoid = medoid_candidate_idx;
+            selected_medoid = medoid_candidate_index;
         }
     }
     return {total_deviation, selected_medoid};
@@ -473,7 +466,8 @@ std::pair<feature_type_t<Samples>, std::size_t> first_medoid_td_index_pair(
 
 // The features of every medoid, one after the other.
 template <floating_samples_view Samples>
-std::vector<feature_type_t<Samples>> medoids_to_centroids(const Samples& samples, const std::vector<std::size_t>& medoids) {
+std::vector<feature_type_t<Samples>> medoids_to_centroids(const Samples&                  samples,
+                                                          const std::vector<std::size_t>& medoids) {
     auto centroids = std::vector<feature_type_t<Samples>>();
     centroids.reserve(medoids.size() * ffcl::n_features(samples));
 

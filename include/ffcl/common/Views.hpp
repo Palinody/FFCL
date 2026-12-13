@@ -23,12 +23,12 @@
 #include <array>
 #include <concepts>
 #include <cstddef>
-#include "ffcl/common/Mdspan.hpp"
 #include <ranges>
 #include <span>
 #include <type_traits>
 #include <utility>
 #include <vector>
+#include "ffcl/common/Mdspan.hpp"
 
 namespace ffcl {
 
@@ -73,12 +73,13 @@ concept tree_samples_view = samples_view<M> && tree_feature_value<typename std::
 
 // A dataset of floating point features, what the clustering algorithms take.
 template <typename M>
-concept floating_samples_view = samples_view<M> && floating_feature_value<typename std::remove_cvref_t<M>::element_type>;
+concept floating_samples_view =
+    samples_view<M> && floating_feature_value<typename std::remove_cvref_t<M>::element_type>;
 
 // An index array: a `std::span` of sample indices.
 template <typename S>
-concept indices_span = detail::is_span<std::remove_cvref_t<S>>::value &&
-                       sample_index<typename std::remove_cvref_t<S>::element_type>;
+concept indices_span =
+    detail::is_span<std::remove_cvref_t<S>>::value && sample_index<typename std::remove_cvref_t<S>::element_type>;
 
 // An index array the callee reorders in place (a tree build, a sort).
 template <typename S>
@@ -90,8 +91,8 @@ concept size_indices_span = indices_span<S> && size_index<typename std::remove_c
 
 // One sample's features: a `std::span` of feature values.
 template <typename S>
-concept features_span = detail::is_span<std::remove_cvref_t<S>>::value &&
-                        feature_value<typename std::remove_cvref_t<S>::element_type>;
+concept features_span =
+    detail::is_span<std::remove_cvref_t<S>>::value && feature_value<typename std::remove_cvref_t<S>::element_type>;
 
 // The view types, spelled out.
 template <feature_value T, std::size_t NSamples = dynamic_extent, std::size_t NFeatures = dynamic_extent>
@@ -150,8 +151,8 @@ constexpr auto row(const M& samples, std::size_t sample_index) -> row_span_t<M> 
 // behind `operator[]` in the hot loops of the tree build (`std::__mdspan::__linear_index_right` stays an
 // out-of-line call), which made that configuration's tree build 20 to 60% slower than with run-time extents.
 template <samples_view M>
-constexpr auto element(const M& samples, std::size_t sample_index, std::size_t feature_index)
-    -> typename std::remove_cvref_t<M>::reference {
+constexpr auto element(const M& samples, std::size_t sample_index, std::size_t feature_index) ->
+    typename std::remove_cvref_t<M>::reference {
     constexpr auto kNFeatures = static_n_features_v<M>;
 
     const std::size_t n_features_value = kNFeatures != dynamic_extent ? kNFeatures : samples.extent(1);
@@ -165,8 +166,8 @@ template <std::size_t NFeatures, samples_view M>
 constexpr auto with_static_n_features(const M& samples) {
     using View = std::remove_cvref_t<M>;
     using Out  = std::mdspan<typename View::element_type,
-                            std::extents<std::size_t, View::static_extent(0), NFeatures>,
-                            std::layout_right>;
+                             std::extents<std::size_t, View::static_extent(0), NFeatures>,
+                             std::layout_right>;
     if constexpr (View::static_extent(0) == dynamic_extent) {
         return Out(samples.data_handle(), samples.extent(0));
     } else {
@@ -199,8 +200,9 @@ constexpr auto make_features_array(std::size_t n_features) -> features_array_t<T
 
 // A dataset view over a contiguous buffer of `n_samples * n_features` values, both counts at run time.
 template <std::ranges::contiguous_range Range>
-    requires feature_value<std::remove_reference_t<std::ranges::range_reference_t<Range>>>
-constexpr auto make_samples_view(Range&& values, std::size_t n_features) {
+requires feature_value<std::remove_reference_t<std::ranges::range_reference_t<Range>>> constexpr auto make_samples_view(
+    Range&&     values,
+    std::size_t n_features) {
     using T = std::remove_reference_t<std::ranges::range_reference_t<Range>>;
 
     return SamplesView<T>(std::ranges::data(values), std::ranges::size(values) / n_features, n_features);
@@ -208,8 +210,8 @@ constexpr auto make_samples_view(Range&& values, std::size_t n_features) {
 
 // The same with the feature count fixed at compile time.
 template <std::size_t NFeatures, std::ranges::contiguous_range Range>
-    requires feature_value<std::remove_reference_t<std::ranges::range_reference_t<Range>>> && (NFeatures > 0)
-constexpr auto make_samples_view(Range&& values) {
+    requires                       feature_value<std::remove_reference_t<std::ranges::range_reference_t<Range>>> &&
+    (NFeatures > 0) constexpr auto make_samples_view(Range&& values) {
     using T = std::remove_reference_t<std::ranges::range_reference_t<Range>>;
 
     return SamplesView<T, dynamic_extent, NFeatures>(std::ranges::data(values), std::ranges::size(values) / NFeatures);
@@ -218,8 +220,8 @@ constexpr auto make_samples_view(Range&& values) {
 // The same with both counts fixed at compile time. The buffer must hold exactly `NSamples * NFeatures`
 // values.
 template <std::size_t NSamples, std::size_t NFeatures, std::ranges::contiguous_range Range>
-    requires feature_value<std::remove_reference_t<std::ranges::range_reference_t<Range>>> && (NFeatures > 0)
-constexpr auto make_samples_view(Range&& values) {
+    requires                       feature_value<std::remove_reference_t<std::ranges::range_reference_t<Range>>> &&
+    (NFeatures > 0) constexpr auto make_samples_view(Range&& values) {
     using T = std::remove_reference_t<std::ranges::range_reference_t<Range>>;
 
     return SamplesView<T, NSamples, NFeatures>(std::ranges::data(values));

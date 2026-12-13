@@ -1,32 +1,23 @@
 import os
+import sys
 import time
 
-try:
-    import numpy as np
-except:
-    import sys
-    import subprocess
+def require(module, package):
+    """Import `module` or stop with the install command. Installing from here would fail on a system Python
+    protected by PEP 668, and a partial install would leave the interpreter without the module anyway."""
+    try:
+        return __import__(module, fromlist=["*"])
+    except ImportError:
+        print(
+            f"missing Python module '{module}': install the benchmark dependencies with "
+            f"'python3 -m pip install {package}' (or the distribution package)",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
 
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "numpy"])
-
-try:
-    from sklearn import datasets
-except:
-    import sys
-    import subprocess
-
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "scikit-learn"])
-    from sklearn import datasets
-
-try:
-    import pandas
-except:
-    import sys
-    import subprocess
-
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "pandas"])
-    import pandas
-
+np = require("numpy", "numpy")
+datasets = require("sklearn.datasets", "scikit-learn")
+pandas = require("pandas", "pandas")
 
 from sklearn.preprocessing import StandardScaler, MinMaxScaler
 

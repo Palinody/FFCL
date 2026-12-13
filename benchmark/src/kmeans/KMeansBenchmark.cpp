@@ -15,8 +15,10 @@ namespace ffcl::benchmark {
 void run_kmeans_cell(const Cell& cell, std::ostream& results) {
     for_each_cell_dataset(cell, [&](const Dataset& dataset) {
         with_configured_view_type(dataset.n_samples, dataset.n_features, [&]<typename Samples>() {
-            auto measurement = measurement_for(cell, dataset, "full",
-                                              "n_centroids=" + std::to_string(k_n_centroids) + " init=kmeans++");
+            auto measurement = measurement_for(cell,
+                                               dataset,
+                                               "full",
+                                               "n_centroids=" + std::to_string(k_n_centroids) + " init=kmeans++");
 
             measure_and_emit(results, measurement, [&] {
                 auto kmeans = KMeans<float>(k_n_centroids);

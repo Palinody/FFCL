@@ -36,30 +36,45 @@ auto loss_of(const Candidate& candidate) -> int {
     return std::abs(candidate.value - kTarget);
 }
 
+auto state_of(const Candidate& candidate) -> int {
+    return candidate.value;
+}
+
 auto same(const int& left, const int& right) -> bool {
     return left == right;
 }
 
 auto options(const std::size_t max_iter, const bool early_stopping, const std::size_t patience)
     -> ffcl::common::algorithms::RestartOptions {
-    return ffcl::common::algorithms::RestartOptions{
-        .max_iter = max_iter, .early_stopping = early_stopping, .patience = patience};
+    return ffcl::common::algorithms::RestartOptions{.max_iter       = max_iter,
+                                                    .early_stopping = early_stopping,
+                                                    .patience       = patience};
 }
 
 }  // namespace
 
 TEST(RestartDriverTest, ReturnsTheLowestLossCandidate) {
     // three steps each: 0 -> 3 (loss 2), 1 -> 4 (loss 1), 2 -> 5, 3 -> 5, 4 -> 5 (loss 0)
-    const auto [best_index, states] = ffcl::common::algorithms::run_restarts<Candidate, int>(
-        5, options(3, true, 0), make_candidate, step, loss_of, same);
+    const auto [best_index, states] = ffcl::common::algorithms::run_restarts<Candidate, int>(5,
+                                                                                             options(3, true, 0),
+                                                                                             make_candidate,
+                                                                                             state_of,
+                                                                                             step,
+                                                                                             loss_of,
+                                                                                             same);
 
     EXPECT_EQ(best_index, 2u);
     EXPECT_EQ(states, (std::vector<int>{3, 4, 5, 5, 5}));
 }
 
 TEST(RestartDriverTest, RunsASingleCandidateDirectly) {
-    const auto [best_index, states] = ffcl::common::algorithms::run_restarts<Candidate, int>(
-        1, options(10, true, 0), make_candidate, step, loss_of, same);
+    const auto [best_index, states] = ffcl::common::algorithms::run_restarts<Candidate, int>(1,
+                                                                                             options(10, true, 0),
+                                                                                             make_candidate,
+                                                                                             state_of,
+                                                                                             step,
+                                                                                             loss_of,
+                                                                                             same);
 
     EXPECT_EQ(best_index, 0u);
     ASSERT_EQ(states.size(), 1u);
@@ -76,8 +91,13 @@ TEST(RestartDriverTest, EarlyStoppingBreaksOnAnUnchangedState) {
     };
 
     const auto [best_index, states] = ffcl::common::algorithms::run_restarts<Candidate, int>(
-        1, options(100, true, 0), [](const std::size_t) { return std::make_unique<Candidate>(Candidate{kTarget}); },
-        counting_step, loss_of, same);
+        1,
+        options(100, true, 0),
+        [](const std::size_t) { return std::make_unique<Candidate>(Candidate{kTarget}); },
+        state_of,
+        counting_step,
+        loss_of,
+        same);
 
     EXPECT_EQ(best_index, 0u);
     EXPECT_EQ(states[0], kTarget);
@@ -93,12 +113,31 @@ TEST(RestartDriverTest, WithoutEarlyStoppingEveryIterationRuns) {
         return step(candidate);
     };
 
-    const auto [best_index, states] = ffcl::common::algorithms::run_restarts<Candidate, int>(
-        2, options(4, false, 0), make_candidate, counting_step, loss_of, same);
+    const auto [best_index, states] = ffcl::common::algorithms::run_restarts<Candidate, int>(2,
+                                                                                             options(4, false, 0),
+                                                                                             make_candidate,
+                                                                                             state_of,
+                                                                                             counting_step,
+                                                                                             loss_of,
+                                                                                             same);
 
     EXPECT_EQ(steps_taken.load(), 8u);
     EXPECT_EQ(best_index, 1u);
     EXPECT_EQ(states, (std::vector<int>{4, 5}));
+}
+
+// No iteration runs: every candidate keeps the state it started from, and the best initial state wins.
+TEST(RestartDriverTest, ZeroIterationsReturnsTheInitialStates) {
+    const auto [best_index, states] = ffcl::common::algorithms::run_restarts<Candidate, int>(3,
+                                                                                             options(0, true, 0),
+                                                                                             make_candidate,
+                                                                                             state_of,
+                                                                                             step,
+                                                                                             loss_of,
+                                                                                             same);
+
+    EXPECT_EQ(best_index, 2u);
+    EXPECT_EQ(states, (std::vector<int>{0, 1, 2}));
 }
 
 int main(int argc, char** argv) {

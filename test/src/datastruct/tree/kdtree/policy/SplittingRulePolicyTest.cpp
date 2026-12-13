@@ -1,5 +1,5 @@
-#include "ffcl/common/Views.hpp"
 #include "ffcl/datastruct/tree/kdtree/policy/SplittingRulePolicy.hpp"
+#include "ffcl/common/Views.hpp"
 
 #include "Range2DBaseFixture.hpp"
 

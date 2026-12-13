@@ -24,9 +24,9 @@
 // library actually sees (see the measurement below).
 //
 // Which one is faster depends on the toolchain, so both stay reachable and `kdtree::algorithms::
-// kMedianSelector` is the single place that picks. Measured on this machine with g++ 16 (-Ofast,
-// -march=native, 10 000 indices, 2 features, 2 000 repetitions of one median selection, shuffled input
-// between repetitions): one fat-pivot selection takes 115 to 119 us, one `std::nth_element` 82 to 85 us, so
+// kMedianSelector` is the single place that picks. Measured on this machine with g++ 16 (10 000 indices, 2
+// features, 2 000 repetitions of one median selection, shuffled input between repetitions): one fat-pivot
+// selection takes 115 to 119 us, one `std::nth_element` 82 to 85 us, so
 // introselect is 1.37 to 1.41 times faster here. Under g++ 11.4 the same benchmark gives 94 to 95 us
 // against 81 to 82 us, and on the full tree build the two are within 1.5% of each other (see
 // `kMedianSelector`).
@@ -77,7 +77,7 @@ void stable_radix_sort_by_key(const std::vector<Key>& keys, std::vector<Index>& 
     buffer.resize(order.size());
 
     constexpr std::size_t kBitsPerPass = 8;
-    constexpr std::size_t kBuckets      = std::size_t{1} << kBitsPerPass;
+    constexpr std::size_t kBuckets     = std::size_t{1} << kBitsPerPass;
 
     for (std::size_t shift = 0; shift < std::numeric_limits<Key>::digits; shift += kBitsPerPass) {
         if (shift != 0 && (max_key >> shift) == 0) {
@@ -110,7 +110,9 @@ std::size_t median_index_of_three(const Indices& indices, const Samples& samples
     if (indices_range_size < 3) {
         return 0;
     }
-    const auto value_at = [&](std::size_t position) { return element(samples, static_cast<std::size_t>(indices[position]), feature_index); };
+    const auto value_at = [&](std::size_t position) {
+        return element(samples, static_cast<std::size_t>(indices[position]), feature_index);
+    };
 
     std::size_t left_index  = 0;
     std::size_t right_index = indices_range_size - 1;

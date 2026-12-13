@@ -26,8 +26,8 @@ namespace ffcl::common::math::heuristics {
 
 // A sample's features, as the distance functions accept them.
 template <typename R>
-concept features_range = std::ranges::contiguous_range<R> && std::ranges::sized_range<R> &&
-                         feature_value<std::ranges::range_value_t<R>>;
+concept features_range =
+    std::ranges::contiguous_range<R> && std::ranges::sized_range<R> && feature_value<std::ranges::range_value_t<R>>;
 
 namespace detail {
 
@@ -93,8 +93,8 @@ constexpr auto squared_euclidean_kernel(const T* lhs, const T* rhs, std::size_t 
 // ---------------------------------------------------------------------------------------------------------------
 
 template <features_range R>
-    requires floating_feature_value<detail::value_t<R>>
-constexpr auto squared_euclidean_distance_from_origin(const R& features) -> detail::value_t<R> {
+requires floating_feature_value<detail::value_t<R>> constexpr auto squared_euclidean_distance_from_origin(
+    const R& features) -> detail::value_t<R> {
     using T = detail::value_t<R>;
 
     return std::transform_reduce(std::ranges::begin(features),
@@ -107,8 +107,7 @@ constexpr auto squared_euclidean_distance_from_origin(const R& features) -> deta
 // The unrolled squared Euclidean sum of a compile-time feature count, for a caller that already holds the
 // two pointers (the search buffers' leaf scan, which works on a flat buffer).
 template <std::size_t NFeatures, typename T>
-    requires floating_feature_value<T>
-constexpr auto squared_euclidean_distance_n(const T* lhs, const T* rhs) -> T {
+requires floating_feature_value<T> constexpr auto squared_euclidean_distance_n(const T* lhs, const T* rhs) -> T {
     return detail::squared_euclidean_kernel<NFeatures>(lhs, rhs, NFeatures);
 }
 
@@ -118,8 +117,9 @@ constexpr auto squared_euclidean_distance_n(const T* lhs, const T* rhs) -> T {
 // the two predictable comparisons this chain needs. The cases are ordered by how often the searches hit
 // them.
 template <features_range L, features_range R>
-    requires floating_feature_value<detail::value_t<L>> && std::same_as<detail::value_t<L>, detail::value_t<R>>
-constexpr auto squared_euclidean_distance(const L& lhs, const R& rhs) -> detail::value_t<L> {
+requires floating_feature_value<detail::value_t<L>>&&
+         std::same_as<detail::value_t<L>, detail::value_t<R>> constexpr auto
+         squared_euclidean_distance(const L& lhs, const R& rhs) -> detail::value_t<L> {
     static_assert(detail::extents_agree_v<L, R>, "squared_euclidean_distance: the two static extents differ.");
 
     constexpr auto kNFeatures = detail::common_static_extent_v<L, R>;
@@ -149,14 +149,13 @@ constexpr auto squared_euclidean_distance(const L& lhs, const R& rhs) -> detail:
 }
 
 template <features_range R>
-    requires floating_feature_value<detail::value_t<R>>
-auto euclidean_distance_from_origin(const R& features) {
+requires floating_feature_value<detail::value_t<R>> auto euclidean_distance_from_origin(const R& features) {
     return std::sqrt(squared_euclidean_distance_from_origin(features));
 }
 
 template <features_range L, features_range R>
-    requires floating_feature_value<detail::value_t<L>> && std::same_as<detail::value_t<L>, detail::value_t<R>>
-auto euclidean_distance(const L& lhs, const R& rhs) {
+requires floating_feature_value<detail::value_t<L>>&& std::same_as<detail::value_t<L>, detail::value_t<R>> auto
+euclidean_distance(const L& lhs, const R& rhs) {
     return std::sqrt(squared_euclidean_distance(lhs, rhs));
 }
 
@@ -165,8 +164,8 @@ auto euclidean_distance(const L& lhs, const R& rhs) {
 // ---------------------------------------------------------------------------------------------------------------
 
 template <features_range R>
-    requires std::is_signed_v<detail::value_t<R>>
-constexpr auto manhattan_distance_from_origin(const R& features) -> detail::value_t<R> {
+requires std::is_signed_v<detail::value_t<R>> constexpr auto manhattan_distance_from_origin(const R& features)
+    -> detail::value_t<R> {
     using T = detail::value_t<R>;
 
     return std::transform_reduce(std::ranges::begin(features),
@@ -177,8 +176,8 @@ constexpr auto manhattan_distance_from_origin(const R& features) -> detail::valu
 }
 
 template <features_range L, features_range R>
-    requires std::is_signed_v<detail::value_t<L>> && std::same_as<detail::value_t<L>, detail::value_t<R>>
-constexpr auto manhattan_distance(const L& lhs, const R& rhs) {
+requires std::is_signed_v<detail::value_t<L>>&& std::same_as<detail::value_t<L>, detail::value_t<R>> constexpr auto
+manhattan_distance(const L& lhs, const R& rhs) {
     static_assert(detail::extents_agree_v<L, R>, "manhattan_distance: the two static extents differ.");
 
     using T          = detail::value_t<L>;
@@ -193,16 +192,16 @@ constexpr auto manhattan_distance(const L& lhs, const R& rhs) {
 }
 
 template <features_range R>
-    requires std::is_unsigned_v<detail::value_t<R>>
-constexpr auto unsigned_manhattan_distance_from_origin(const R& features) -> detail::value_t<R> {
+requires std::is_unsigned_v<detail::value_t<R>> constexpr auto unsigned_manhattan_distance_from_origin(
+    const R& features) -> detail::value_t<R> {
     using T = detail::value_t<R>;
 
     return std::reduce(std::ranges::begin(features), std::ranges::end(features), static_cast<T>(0));
 }
 
 template <features_range L, features_range R>
-    requires std::is_unsigned_v<detail::value_t<L>> && std::same_as<detail::value_t<L>, detail::value_t<R>>
-constexpr auto unsigned_manhattan_distance(const L& lhs, const R& rhs) {
+requires std::is_unsigned_v<detail::value_t<L>>&& std::same_as<detail::value_t<L>, detail::value_t<R>> constexpr auto
+unsigned_manhattan_distance(const L& lhs, const R& rhs) {
     static_assert(detail::extents_agree_v<L, R>, "unsigned_manhattan_distance: the two static extents differ.");
 
     using T          = detail::value_t<L>;
@@ -223,8 +222,8 @@ constexpr auto unsigned_manhattan_distance(const L& lhs, const R& rhs) {
 
 // Returns infinity when one of the two vectors is zero.
 template <features_range L, features_range R>
-    requires floating_feature_value<detail::value_t<L>> && std::same_as<detail::value_t<L>, detail::value_t<R>>
-auto cosine_similarity(const L& lhs, const R& rhs) -> detail::value_t<L> {
+requires floating_feature_value<detail::value_t<L>>&& std::same_as<detail::value_t<L>, detail::value_t<R>> auto
+cosine_similarity(const L& lhs, const R& rhs) -> detail::value_t<L> {
     using T = detail::value_t<L>;
 
     const auto left_first  = std::ranges::begin(lhs);
@@ -241,8 +240,8 @@ auto cosine_similarity(const L& lhs, const R& rhs) -> detail::value_t<L> {
 
 // Iterative with two matrix rows https://en.wikipedia.org/wiki/Levenshtein_distance
 template <features_range L, features_range R>
-    requires std::integral<detail::value_t<L>> && std::integral<detail::value_t<R>>
-auto levenshtein_distance(const L& lhs, const R& rhs) {
+requires std::integral<detail::value_t<L>>&& std::integral<detail::value_t<R>> auto levenshtein_distance(const L& lhs,
+                                                                                                         const R& rhs) {
     using CostType = decltype(std::declval<detail::value_t<L>>() + std::declval<detail::value_t<R>>());
 
     const std::size_t n_features_left  = std::ranges::size(lhs);
@@ -280,8 +279,8 @@ auto levenshtein_distance(const L& lhs, const R& rhs) {
 // candidate can be rejected on this value before any square root is taken. For integral features
 // `auto_distance` is the Manhattan distance and this is its square.
 template <features_range L, features_range R>
-    requires std::same_as<detail::value_t<L>, detail::value_t<R>>
-constexpr auto squared_auto_distance(const L& lhs, const R& rhs) {
+requires std::same_as<detail::value_t<L>, detail::value_t<R>> constexpr auto squared_auto_distance(const L& lhs,
+                                                                                                   const R& rhs) {
     using T = detail::value_t<L>;
 
     if constexpr (std::is_floating_point_v<T>) {
@@ -299,8 +298,7 @@ constexpr auto squared_auto_distance(const L& lhs, const R& rhs) {
 
 // Euclidean for floating point features, Manhattan for signed ones, unsigned Manhattan for unsigned ones.
 template <features_range L, features_range R>
-    requires std::same_as<detail::value_t<L>, detail::value_t<R>>
-auto auto_distance(const L& lhs, const R& rhs) {
+requires std::same_as<detail::value_t<L>, detail::value_t<R>> auto auto_distance(const L& lhs, const R& rhs) {
     using T = detail::value_t<L>;
 
     if constexpr (std::is_floating_point_v<T>) {
@@ -331,8 +329,7 @@ auto auto_distance_from_origin(const R& features) {
 
 // Inverse of `squared_auto_distance`: the distance a caller reports.
 template <typename DistanceType>
-    requires feature_value<DistanceType>
-auto distance_from_squared(const DistanceType& squared_distance) {
+requires feature_value<DistanceType> auto distance_from_squared(const DistanceType& squared_distance) {
     if constexpr (std::is_floating_point_v<DistanceType>) {
         return std::sqrt(squared_distance);
 
@@ -347,10 +344,10 @@ auto distance_from_squared(const DistanceType& squared_distance) {
 // The same formula works on squared distances and on lower bounds, because the largest of three values is
 // monotone in each of them, so every call site can use it without converting first.
 template <typename DistanceType>
-    requires feature_value<DistanceType>
-constexpr auto mutual_reachability_distance(const DistanceType& distance,
-                                            const DistanceType& left_core_distance,
-                                            const DistanceType& right_core_distance) -> DistanceType {
+requires feature_value<DistanceType> constexpr auto mutual_reachability_distance(
+    const DistanceType& distance,
+    const DistanceType& left_core_distance,
+    const DistanceType& right_core_distance) -> DistanceType {
     return std::max(distance, std::max(left_core_distance, right_core_distance));
 }
 

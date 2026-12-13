@@ -43,9 +43,11 @@ void run_knn_cell(const Cell& cell, std::ostream& results) {
             auto samples = dataset.data;
             auto indexer = make_indexer<Samples>(indices, samples, dataset.n_features, cell.leaf);
 
-            auto measurement = measurement_for(cell, dataset, "knn",
-                                              "queries=" + std::to_string(n_queries) + " k=" + std::to_string(k_knn) +
-                                                  " from_built_tree=1");
+            auto measurement = measurement_for(
+                cell,
+                dataset,
+                "knn",
+                "queries=" + std::to_string(n_queries) + " k=" + std::to_string(k_knn) + " from_built_tree=1");
 
             measure_and_emit(results, measurement, [&] {
                 auto searcher = search::Searcher<IndexerType>(indexer);
@@ -53,7 +55,7 @@ void run_knn_cell(const Cell& cell, std::ostream& results) {
                 // One slot per query, so the queries can be spread over the threads without a lock.
                 auto furthest_distances = std::vector<float>(n_queries);
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(dynamic, 16)
 #endif
                 for (std::size_t query_index = 0; query_index < n_queries; ++query_index) {

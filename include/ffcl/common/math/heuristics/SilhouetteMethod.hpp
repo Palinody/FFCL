@@ -2,14 +2,15 @@
 
 #include "ffcl/common/Constraints.hpp"
 #include "ffcl/common/Views.hpp"
+#include "ffcl/common/math/Finite.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 #include "ffcl/common/math/statistics/Statistics.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <ranges>
-#include <limits>
 #include <vector>
 
 namespace ffcl::common::math::heuristics {
@@ -136,13 +137,33 @@ template <floating_samples_view Samples, cluster_labels_range Labels>
 auto silhouette(const Samples& samples, const Labels& cluster_labels) {
     using ElementType = feature_type_t<Samples>;
 
+    // A NaN or infinite coordinate poisons every cohesion and separation it takes part in, so the scores
+    // would be meaningless rather than merely wrong.
+    validate_finite_samples(samples);
+
     const auto n_samples_value   = n_samples(samples);
     const auto cohesion_values   = cohesion(samples, cluster_labels);
     const auto separation_values = separation(samples, cluster_labels);
 
     auto samples_silhouette_scores = std::vector<ElementType>(n_samples_value);
 
+    const auto cluster_sizes = get_cluster_sizes(cluster_labels);
+    // A single cluster has no separation to measure: every score is zero, not one.
+    const auto n_non_empty_clusters =
+        std::ranges::count_if(cluster_sizes, [](const auto& cluster_size) { return cluster_size != 0; });
+
+    if (n_non_empty_clusters <= 1) {
+        return samples_silhouette_scores;
+    }
+
     for (std::size_t sample_index = 0; sample_index < n_samples_value; ++sample_index) {
+        const auto cluster_index = static_cast<std::size_t>(cluster_labels[sample_index]);
+
+        // A singleton has no cohesion to compare against; its silhouette is defined as zero (Rousseeuw).
+        if (cluster_sizes[cluster_index] <= 1) {
+            samples_silhouette_scores[sample_index] = 0;
+            continue;
+        }
         const auto coh = cohesion_values[sample_index];
         const auto sep = separation_values[sample_index];
 
@@ -161,12 +182,15 @@ auto silhouette(const Samples& samples, const Labels& cluster_labels) {
 
 // The mean of the silhouette scores.
 template <std::ranges::forward_range Scores>
-    requires floating_feature_value<std::ranges::range_value_t<Scores>>
-auto get_average_silhouette(const Scores& silhouette_scores) -> std::ranges::range_value_t<Scores> {
+requires floating_feature_value<std::ranges::range_value_t<Scores>> auto get_average_silhouette(
+    const Scores& silhouette_scores) -> std::ranges::range_value_t<Scores> {
     using ElementType = std::ranges::range_value_t<Scores>;
 
     const auto n_elements = std::ranges::distance(silhouette_scores);
 
+    if (n_elements == 0) {
+        return ElementType{};
+    }
     return std::accumulate(std::ranges::begin(silhouette_scores), std::ranges::end(silhouette_scores), ElementType{}) /
            static_cast<ElementType>(n_elements);
 }

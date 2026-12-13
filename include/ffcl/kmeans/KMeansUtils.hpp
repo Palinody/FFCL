@@ -14,7 +14,7 @@
 #include <utility>
 #include <vector>
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #include <omp.h>
 #endif
 
@@ -57,8 +57,8 @@ auto loss_from_comparison(const ValueType& comparison_value) -> ValueType {
 // to the loss. `second_nearest_distance`, when given, receives the distance to the second nearest centroid (the
 // largest value when there is no second centroid).
 template <typename Sample, floating_samples_view Centroids>
-auto nearest_centroid(const Sample&                     sample,
-                      const Centroids&                  centroids,
+auto nearest_centroid(const Sample&              sample,
+                      const Centroids&           centroids,
                       feature_type_t<Centroids>* second_nearest_distance = nullptr)
     -> std::pair<std::size_t, feature_type_t<Centroids>> {
     using ValueType = feature_type_t<Centroids>;
@@ -199,7 +199,7 @@ class ChunkedClusterSums {
             for (std::size_t centroid_index = 0; centroid_index < n_centroids_; ++centroid_index) {
                 merged_sizes_[centroid_index] += sizes_[chunk * n_centroids_ + centroid_index];
 
-                const auto* chunk_sum = position_sums_.data() + (chunk * n_centroids_ + centroid_index) * n_features_;
+                const auto* chunk_sum  = position_sums_.data() + (chunk * n_centroids_ + centroid_index) * n_features_;
                 auto*       merged_sum = merged_position_sums_.data() + centroid_index * n_features_;
 
                 for (std::size_t feature_index = 0; feature_index < n_features_; ++feature_index) {
@@ -222,22 +222,20 @@ class ChunkedClusterSums {
     }
 
   private:
-    static auto choose_n_chunks(std::size_t n_samples, std::size_t n_centroids, std::size_t n_features)
-        -> std::size_t {
-        const auto entries_per_chunk =
-            std::max<std::size_t>(1, n_centroids * std::max<std::size_t>(1, n_features));
+    static auto choose_n_chunks(std::size_t n_samples, std::size_t n_centroids, std::size_t n_features) -> std::size_t {
+        const auto entries_per_chunk = std::max<std::size_t>(1, n_centroids * std::max<std::size_t>(1, n_features));
         const auto chunks_for_memory = std::max<std::size_t>(1, kMaxAccumulatorEntries / entries_per_chunk);
 
         return std::min({kMaxChunks, std::max<std::size_t>(1, n_samples), chunks_for_memory});
     }
 
-    std::size_t                n_samples_;
-    std::size_t                n_centroids_;
-    std::size_t                n_features_;
-    std::size_t                n_chunks_;
+    std::size_t                 n_samples_;
+    std::size_t                 n_centroids_;
+    std::size_t                 n_features_;
+    std::size_t                 n_chunks_;
     std::vector<std::ptrdiff_t> sizes_;
-    std::vector<DataType>      position_sums_;
-    std::vector<DataType>      losses_;
+    std::vector<DataType>       position_sums_;
+    std::vector<DataType>       losses_;
 
     std::vector<std::ptrdiff_t> merged_sizes_;
     std::vector<DataType>       merged_position_sums_;
@@ -252,12 +250,12 @@ class ChunkedClusterSums {
 // compares the sample with every centroid, so `second_nearest_centroid_distances`, when given, receives the second
 // smallest value found on the way instead of a second pass over all the pairs.
 template <floating_samples_view Samples>
-void assign_samples(const Samples&                                 samples,
-                    const std::vector<feature_type_t<Samples>>&    centroids,
-                    std::vector<std::size_t>&                      nearest_centroid_indices,
-                    std::vector<feature_type_t<Samples>>&          nearest_centroid_distances,
-                    ChunkedClusterSums<feature_type_t<Samples>>&   cluster_sums,
-                    std::vector<feature_type_t<Samples>>*          second_nearest_centroid_distances = nullptr) {
+void assign_samples(const Samples&                               samples,
+                    const std::vector<feature_type_t<Samples>>&  centroids,
+                    std::vector<std::size_t>&                    nearest_centroid_indices,
+                    std::vector<feature_type_t<Samples>>&        nearest_centroid_distances,
+                    ChunkedClusterSums<feature_type_t<Samples>>& cluster_sums,
+                    std::vector<feature_type_t<Samples>>*        second_nearest_centroid_distances = nullptr) {
     const std::size_t n_samples_value = n_samples(samples);
     const auto        centroids_rows  = centroids_view_for(samples, centroids);
 
@@ -269,7 +267,7 @@ void assign_samples(const Samples&                                 samples,
     }
     cluster_sums.reset();
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(static) if (n_samples_value >= kMinParallelSamples)
 #endif
     for (std::size_t chunk = 0; chunk < cluster_sums.n_chunks(); ++chunk) {
@@ -303,7 +301,7 @@ std::vector<std::size_t> samples_to_nearest_centroid_indices(const Samples&     
 
     auto nearest_centroid_indices = std::vector<std::size_t>(n_samples_value);
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(static) if (n_samples_value >= kMinParallelSamples)
 #endif
     for (std::size_t sample_index = 0; sample_index < n_samples_value; ++sample_index) {
@@ -321,7 +319,7 @@ std::vector<feature_type_t<Samples>> samples_to_nearest_centroid_distances(
 
     auto nearest_centroid_distances = std::vector<feature_type_t<Samples>>(n_samples_value);
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(static) if (n_samples_value >= kMinParallelSamples)
 #endif
     for (std::size_t sample_index = 0; sample_index < n_samples_value; ++sample_index) {
@@ -371,25 +369,27 @@ std::vector<feature_type_t<Samples>> samples_to_second_nearest_centroid_distance
 
 // The number of samples assigned to every centroid.
 template <std::ranges::forward_range Indices>
-    requires std::integral<std::ranges::range_value_t<Indices>>
-std::vector<std::size_t> compute_cluster_sizes(const Indices& samples_to_nearest_centroid_indices, std::size_t n_centroids) {
+requires std::integral<std::ranges::range_value_t<Indices>> std::vector<std::size_t> compute_cluster_sizes(
+    const Indices& samples_to_nearest_centroid_indices,
+    std::size_t    n_centroids) {
     return ffcl::common::math::statistics::label_histogram(samples_to_nearest_centroid_indices, n_centroids);
 }
 
 // The sum of the features of the samples assigned to every centroid, `n_features` values per centroid.
 template <floating_samples_view Samples, std::ranges::random_access_range Indices>
-    requires std::integral<std::ranges::range_value_t<Indices>>
-std::vector<feature_type_t<Samples>> compute_cluster_positions_sum(const Samples& samples,
-                                                                   const Indices& samples_to_nearest_centroid_indices,
-                                                                   std::size_t    n_centroids) {
+requires std::integral<std::ranges::range_value_t<Indices>> std::vector<feature_type_t<Samples>>
+compute_cluster_positions_sum(const Samples& samples,
+                              const Indices& samples_to_nearest_centroid_indices,
+                              std::size_t    n_centroids) {
     const auto n_features_value = n_features(samples);
 
     auto cluster_positions_sum = std::vector<feature_type_t<Samples>>(n_centroids * n_features_value);
 
     for (std::size_t sample_index = 0; sample_index < n_samples(samples); ++sample_index) {
-        const auto  assigned_centroid_index = static_cast<std::size_t>(samples_to_nearest_centroid_indices[sample_index]);
-        const auto  sample                  = row(samples, sample_index);
-        auto* const position_sum            = cluster_positions_sum.data() + assigned_centroid_index * n_features_value;
+        const auto assigned_centroid_index =
+            static_cast<std::size_t>(samples_to_nearest_centroid_indices[sample_index]);
+        const auto  sample       = row(samples, sample_index);
+        auto* const position_sum = cluster_positions_sum.data() + assigned_centroid_index * n_features_value;
 
         for (std::size_t feature_index = 0; feature_index < n_features_value; ++feature_index) {
             position_sum[feature_index] += sample[feature_index];
@@ -413,7 +413,8 @@ std::vector<feature_type_t<Samples>> nearest_neighbor_distances(const Samples& s
         for (std::size_t other_row_index = 0; other_row_index < n_rows; ++other_row_index) {
             if (row_index != other_row_index) {
                 const auto nearest_candidate =
-                    ffcl::common::math::heuristics::auto_distance(row(samples, row_index), row(samples, other_row_index));
+                    ffcl::common::math::heuristics::auto_distance(row(samples, row_index),
+                                                                  row(samples, other_row_index));
 
                 if (nearest_candidate < min_distance) {
                     min_distance = nearest_candidate;

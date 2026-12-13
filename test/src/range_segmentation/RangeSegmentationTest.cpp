@@ -492,8 +492,8 @@ TEST(RangeSegmentationTest, RejectsMismatchedSizesAndBadOptions) {
     EXPECT_THROW(segmentation.set_options(Options{}.stencil(PixelStencil::four_connected(4))), std::invalid_argument);
 
     // a label buffer of the wrong size: a short one would be overrun
-    const auto full  = std::vector<float>(16, 1.0f);
-    const auto image = ffcl::datastruct::make_range_image_view(full.begin(), full.end(), std::size_t{4});
+    const auto full         = std::vector<float>(16, 1.0f);
+    const auto image        = ffcl::datastruct::make_range_image_view(full.begin(), full.end(), std::size_t{4});
     auto       short_buffer = std::vector<std::uint32_t>(15);
     auto       long_buffer  = std::vector<std::uint32_t>(17);
     EXPECT_THROW(segmentation.predict(image, std::span<std::uint32_t>(short_buffer)), std::invalid_argument);
@@ -601,11 +601,11 @@ TEST(RangeSegmentationTest, MatchesTheReferenceOnAFullTurn) {
 auto pinhole_input(const std::vector<float>& values, const PinholeGeometry& geometry) -> ReferenceInput {
     const auto image = ffcl::datastruct::make_range_image_view(values.begin(), values.end(), geometry.n_columns());
     auto       input = ReferenceInput{std::vector<double>(values.size()),
-                                std::vector<char>(values.size()),
+                                      std::vector<char>(values.size()),
                                       {},
-                                geometry.n_rows(),
-                                geometry.n_columns(),
-                                false};
+                                      geometry.n_rows(),
+                                      geometry.n_columns(),
+                                      false};
     for (std::size_t pixel = 0; pixel < values.size(); ++pixel) {
         const auto row      = static_cast<std::ptrdiff_t>(pixel / geometry.n_columns());
         const auto column   = static_cast<std::ptrdiff_t>(pixel % geometry.n_columns());
@@ -725,8 +725,8 @@ TEST(RangeSegmentationTest, PinholeKeepsItsFactorsAcrossSetOptions) {
     const auto   depths   = random_ranges(geometry.n_rows(), geometry.n_columns(), rng);
     const auto   image    = ffcl::datastruct::make_range_image_view(depths.begin(), depths.end(), geometry.n_columns());
     const auto   options  = PinholeRangeSegmentation<float>::Options{}
-                             .angle_threshold(6.0 * kDegree)
-                             .stencil(PixelStencil::eight_connected());
+                                .angle_threshold(6.0 * kDegree)
+                                .stencil(PixelStencil::eight_connected());
 
     auto reused = PinholeRangeSegmentation<float>{geometry};
     reused.set_options(options);

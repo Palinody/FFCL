@@ -2,6 +2,8 @@
 
 #include "ffcl/common/math/random/VosesAliasMethod.hpp"
 
+#include <stdexcept>
+
 namespace {
 
 TEST(VosesAliasMethodTest, AlwaysReturnsAnAliasInRange) {
@@ -38,6 +40,18 @@ TEST(VosesAliasMethodTest, SamplingFollowsTheWeights) {
 
     EXPECT_GT(fraction_of_zero, 0.80);
     EXPECT_LT(fraction_of_zero, 0.98);
+}
+
+TEST(VosesAliasMethodTest, EmptyWeightsAreRejected) {
+    EXPECT_THROW(ffcl::common::math::random::VosesAliasMethod<float>({}), std::invalid_argument);
+}
+
+TEST(VosesAliasMethodTest, SingleWeightAlwaysReturnsIndexZero) {
+    auto sampler = ffcl::common::math::random::VosesAliasMethod<float>({2.0f});
+
+    for (std::size_t draw = 0; draw < 100; ++draw) {
+        EXPECT_EQ(sampler(), 0u);
+    }
 }
 
 }  // namespace

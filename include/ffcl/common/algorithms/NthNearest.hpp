@@ -104,16 +104,16 @@ template <typename DistanceOf>
 auto nth_nearest_reference(std::size_t nth, std::size_t n_references, const DistanceOf& distance_of)
     -> NearestReference<std::decay_t<decltype(distance_of(std::size_t{0}))>> {
     switch (nth) {
-        case 1:
-            return nth_nearest_reference<1>(n_references, distance_of);
-        case 2:
-            return nth_nearest_reference<2>(n_references, distance_of);
-        case 3:
-            return nth_nearest_reference<3>(n_references, distance_of);
-        default:
-            // The public entry points validate the rank before they get here; anything above three is
-            // computed with a run-time sized ranking instead of failing.
-            break;
+    case 1:
+        return nth_nearest_reference<1>(n_references, distance_of);
+    case 2:
+        return nth_nearest_reference<2>(n_references, distance_of);
+    case 3:
+        return nth_nearest_reference<3>(n_references, distance_of);
+    default:
+        // The public entry points validate the rank before they get here; anything above three is
+        // computed with a run-time sized ranking instead of failing.
+        break;
     }
     using Distance = std::decay_t<decltype(distance_of(std::size_t{0}))>;
 
@@ -122,7 +122,7 @@ auto nth_nearest_reference(std::size_t nth, std::size_t n_references, const Dist
         ranking.offer(position, distance_of(position));
     }
     // for ranks above three, fall back to a full sort of the distances
-    auto best = NearestReference<Distance>{};
+    auto best     = NearestReference<Distance>{};
     best.distance = std::numeric_limits<Distance>::max();
 
     auto order = std::vector<std::pair<Distance, std::size_t>>{};

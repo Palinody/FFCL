@@ -46,21 +46,56 @@ void clustering(const Samples& samples) {
     kmedoids.template fit<ffcl::FasterMSC>(samples);
     kmedoids.predict(samples);
 
-    auto dbscan = ffcl::DBSCAN<Indexer>();
-    dbscan.set_options(typename ffcl::DBSCAN<Indexer>::Options().radius(Value{1}).min_samples(2));
-    dbscan.predict(samples);
+    // the dispatcher picks the strategy from the dataset
+    auto dispatcher = ffcl::DBSCAN<>();
+    dispatcher.set_options(ffcl::DBSCAN<>::Options().radius(1.0).min_samples(2));
+    dispatcher.predict(samples);
+    dispatcher.predict(samples, typename Indexer::Options().bucket_size(8));
+
+    // the tree strategy, over an indexer the caller built and over one built here
+    auto tree_indices = make_indices(samples);
+    auto tree_dbscan  = ffcl::DBSCAN<Indexer>();
+    tree_dbscan.set_options(typename ffcl::DBSCAN<Indexer>::Options().radius(Value{1}).min_samples(2));
+    tree_dbscan.predict(Indexer(std::span{tree_indices}, samples));
+    tree_dbscan.predict(samples);
+
+    // the grid strategy, over a grid the caller built
+    if constexpr (ffcl::static_n_features_v<Samples> == ffcl::dynamic_extent ||
+                  ffcl::static_n_features_v<Samples> <= ffcl::datastruct::grid::kMaxGridFeatures) {
+        using Grid = ffcl::datastruct::grid::SparseGrid<Samples>;
+
+        auto grid = Grid();
+        if (grid.build(samples, typename Grid::Options().radius(Value{1}))) {
+            auto grid_dbscan = ffcl::DBSCAN<Grid>(typename ffcl::DBSCAN<Grid>::Options().min_samples(2));
+            grid_dbscan.predict(std::move(grid));
+
+            grid_dbscan.predict(samples, typename Grid::Options().radius(Value{1}));
+        }
+    }
 
     auto hdbscan_indices = make_indices(samples);
     auto hdbscan         = ffcl::HDBSCAN<Indexer>();
     hdbscan.set_options(typename ffcl::HDBSCAN<Indexer>::Options().min_cluster_size(4).k_nearest_neighbors(2));
     hdbscan.predict(Indexer(std::span{hdbscan_indices}, samples));
 
-    auto single_indices = make_indices(samples);
-    auto dual_indices   = make_indices(samples);
-    auto boruvka        = ffcl::BoruvkasAlgorithm<Indexer>();
-    boruvka.set_options(typename ffcl::BoruvkasAlgorithm<Indexer>::Options().k_nearest_neighbors(3));
+    auto single_indices   = make_indices(samples);
+    auto dual_indices     = make_indices(samples);
+    using DualTraverser   = ffcl::search::DualTreeTraverser<Indexer>;
+    using SingleTraverser = ffcl::search::SingleTreeTraverser<Indexer>;
+
+    // the strategy is one template argument
+    auto boruvka = ffcl::BoruvkasAlgorithm<DualTraverser>();
+    boruvka.set_options(typename ffcl::BoruvkasAlgorithm<DualTraverser>::Options().k_nearest_neighbors(3));
     boruvka.make_tree(Indexer(std::span{single_indices}, samples));
     boruvka.make_tree_2(Indexer(std::span{dual_indices}, samples));
+
+    auto single_boruvka = ffcl::BoruvkasAlgorithm<SingleTraverser>();
+    single_boruvka.set_options(typename ffcl::BoruvkasAlgorithm<SingleTraverser>::Options().k_nearest_neighbors(3));
+    single_boruvka.make_tree(Indexer(std::span{single_indices}, samples));
+
+    // the same pipeline through HDBSCAN, on both strategies
+    auto hdbscan_single = ffcl::HDBSCAN<Indexer, SingleTraverser>();
+    hdbscan_single.predict(Indexer(std::span{single_indices}, samples));
 
     auto search_indices = make_indices(samples);
     auto tree           = Indexer(std::span{search_indices}, samples);

@@ -60,7 +60,9 @@ class WithMemory : public StaticBuffer<WithMemory<Bound, VisitedIndices>> {
     }
 
     template <typename OptionalType>
-    void update_impl(const IndexType& index_candidate, const DistanceType& squared_distance_candidate, std::optional<OptionalType>&) {
+    void update_impl(const IndexType&    index_candidate,
+                     const DistanceType& squared_distance_candidate,
+                     std::optional<OptionalType>&) {
         update_impl(index_candidate, squared_distance_candidate);
     }
 
@@ -70,7 +72,9 @@ class WithMemory : public StaticBuffer<WithMemory<Bound, VisitedIndices>> {
     }
 
     template <indices_span Indices, samples_view Samples, typename OptionalType>
-    void partial_search_impl(const Indices& indices, const Samples& samples, std::optional<OptionalType>& shared_value) {
+    void partial_search_impl(const Indices&               indices,
+                             const Samples&               samples,
+                             std::optional<OptionalType>& shared_value) {
         this->scan_indices(indices, samples, shared_value);
     }
 
@@ -94,8 +98,8 @@ template <datastruct::bounds::query_bound Bound, std::integral Index>
 WithMemory(Bound, Index) -> WithMemory<Bound>;
 
 template <datastruct::bounds::query_bound Bound, typename VisitedIndices>
-    requires(!std::integral<std::remove_cvref_t<VisitedIndices>>)
-WithMemory(Bound, VisitedIndices&&) -> WithMemory<Bound, std::remove_cvref_t<VisitedIndices>>;
+requires(!std::integral<std::remove_cvref_t<VisitedIndices>>) WithMemory(Bound, VisitedIndices&&)
+    -> WithMemory<Bound, std::remove_cvref_t<VisitedIndices>>;
 
 template <datastruct::bounds::query_bound Bound, typename VisitedIndices, std::integral Index>
 WithMemory(Bound, VisitedIndices&&, Index) -> WithMemory<Bound, std::remove_cvref_t<VisitedIndices>>;

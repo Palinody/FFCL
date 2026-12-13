@@ -1,10 +1,12 @@
 #pragma once
 
+#include "ffcl/common/math/Finite.hpp"
 #include "ffcl/datastruct/UnionFind.hpp"
 #include "ffcl/search/TreeTraverser.hpp"
 #include "ffcl/search/buffer/StaticBuffer.hpp"
 
 #include <cstddef>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -14,7 +16,7 @@ namespace ffcl::search {
 //
 //     auto searcher = search::Searcher(tree);
 //     auto buffer   = searcher(search::buffer::Unsorted(searcher.features(query_index), k));
-template <typename ReferenceIndexer>
+template <tree_indexer ReferenceIndexer>
 class Searcher {
   public:
     using IndexerType     = ReferenceIndexer;
@@ -50,6 +52,10 @@ class Searcher {
         return tree_traverser_.indexer();
     }
 
+    auto samples_in_tree_order() const -> IndicesSpanType {
+        return tree_traverser_.indexer().samples_in_tree_order();
+    }
+
     // The features of sample `sample_index` of the reference samples, with their static extent.
     auto features(std::size_t sample_index) const {
         return tree_traverser_.features(sample_index);
@@ -57,11 +63,16 @@ class Searcher {
 
     template <search_buffer Buffer>
     auto operator()(Buffer&& buffer) const {
+        validate_finite_query(buffer);
+
         return tree_traverser_(std::forward<Buffer>(buffer));
     }
 
     template <search_buffer_batch Batch>
     auto operator()(Batch&& buffer_batch) const {
+        for (const auto& buffer : buffer_batch) {
+            validate_finite_query(buffer);
+        }
         return tree_traverser_(std::forward<Batch>(buffer_batch));
     }
 
@@ -78,10 +89,30 @@ class Searcher {
     }
 
   private:
+    // Throws `std::invalid_argument` when the query point has a NaN or infinite coordinate: it has no nearest
+    // neighbour, and a NaN never compares below a bound, so the search would return an arbitrary answer
+    // (O(d) per query).
+    template <typename Buffer>
+    static void validate_finite_query(const Buffer& buffer) {
+#if FFCL_VALIDATE_INPUT == 1
+        const auto query = buffer.centroid();
+
+        for (const auto& value : query) {
+            if (!common::is_finite_value(value)) {
+                throw std::invalid_argument(
+                    "FFCL: a query coordinate is NaN or infinite. Filter non-finite queries before searching; see "
+                    "the 'Non-finite input' section of the README.");
+            }
+        }
+#else
+        (void)buffer;
+#endif
+    }
+
     TreeTraverser<ReferenceIndexer> tree_traverser_;
 };
 
-template <typename ReferenceIndexer>
+template <tree_indexer ReferenceIndexer>
 Searcher(ReferenceIndexer) -> Searcher<ReferenceIndexer>;
 
 }  // namespace ffcl::search

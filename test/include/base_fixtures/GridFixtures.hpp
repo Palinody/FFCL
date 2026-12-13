@@ -18,9 +18,9 @@
 
 namespace ffcl::fixtures::grid {
 
-using GridType    = datastruct::grid::SparseGrid<SamplesView<float>>;
-using StencilType = datastruct::grid::CellStencil;
-using AdjacencyType = datastruct::grid::CellAdjacency<GridType>;
+using GridType      = datastruct::grid::SparseGrid<SamplesView<float>>;
+using StencilType   = datastruct::grid::CellStencil;
+using AdjacencyType = datastruct::grid::CellAdjacency;
 
 // The shared deterministic generator, re-exported so the grid tests read the same as the others.
 using ffcl::fixtures::reference_squared_euclidean_distance;
@@ -31,8 +31,8 @@ using ffcl::fixtures::uniform_samples;
 inline auto cell_coordinates(const GridType& grid, std::size_t cell) -> std::vector<std::ptrdiff_t> {
     const auto key = grid.cell_key()[cell];
 
-    auto coordinates = std::vector<std::ptrdiff_t>(grid.dim());
-    for (std::size_t axis = 0; axis < grid.dim(); ++axis) {
+    auto coordinates = std::vector<std::ptrdiff_t>(grid.n_features());
+    for (std::size_t axis = 0; axis < grid.n_features(); ++axis) {
         const auto axis_cells = grid.cells(axis) + 2 * grid.reach();
         coordinates[axis]     = static_cast<std::ptrdiff_t>((key / grid.stride(axis)) % axis_cells);
     }
@@ -46,7 +46,7 @@ inline auto cell_gap(const GridType& grid, std::size_t left, std::size_t right) 
     const auto right_coordinates = cell_coordinates(grid, right);
 
     int gap = 0;
-    for (std::size_t axis = 0; axis < grid.dim(); ++axis) {
+    for (std::size_t axis = 0; axis < grid.n_features(); ++axis) {
         const auto difference = left_coordinates[axis] - right_coordinates[axis];
         const auto distance   = difference < 0 ? -difference : difference;
         const auto outside    = distance > 1 ? distance - 1 : 0;

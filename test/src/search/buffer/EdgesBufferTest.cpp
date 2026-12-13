@@ -16,9 +16,9 @@ namespace Fixture = ffcl::fixtures;
 // EdgesBuffer works in squared mutual reachability distances, so with all-zero core distances the
 // buffered weight of an edge is the squared Euclidean distance.
 TEST(EdgesBufferTest, IsConstructibleOverAFixtureTree) {
-    auto& data             = Fixture::two_blobs();
-    const auto  n_features = std::size_t{2};
-    const auto  n_samples  = data.size() / n_features;
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
+    const auto n_samples  = data.size() / n_features;
 
     auto indices = Fixture::make_indices(n_samples);
     auto tree    = Fixture::make_kdtree(data, indices, n_features);
@@ -28,15 +28,14 @@ TEST(EdgesBufferTest, IsConstructibleOverAFixtureTree) {
 
     auto edge_buffer = ffcl::search::buffer::make_edge_buffer(tree, tree, union_find, core.data());
 
-    EXPECT_TRUE(edge_buffer.component_to_shortest_edge().empty())
-        << "a fresh buffer has not found any edge yet";
+    EXPECT_TRUE(edge_buffer.component_to_shortest_edge().empty()) << "a fresh buffer has not found any edge yet";
 }
 
 // The buffer must never report an edge between two samples of the same component.
 TEST(EdgesBufferTest, NeverBuffersAnEdgeInsideOneComponent) {
-    auto& data             = Fixture::two_blobs();
-    const auto  n_features = std::size_t{2};
-    const auto  n_samples  = data.size() / n_features;
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
+    const auto n_samples  = data.size() / n_features;
 
     auto indices = Fixture::make_indices(n_samples);
     auto tree    = Fixture::make_kdtree(data, indices, n_features);
@@ -60,9 +59,9 @@ TEST(EdgesBufferTest, NeverBuffersAnEdgeInsideOneComponent) {
 // With two disjoint components the buffer must find exactly one shortest edge, whose weight is the
 // squared distance between the two closest samples.
 TEST(EdgesBufferTest, FindsTheShortestCrossComponentEdge) {
-    auto& data             = Fixture::two_blobs();
-    const auto  n_features = std::size_t{2};
-    const auto  n_samples  = data.size() / n_features;
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
+    const auto n_samples  = data.size() / n_features;
 
     auto indices = Fixture::make_indices(n_samples);
     // a bucket size of n_samples keeps the whole fixture in the root leaf, which is what base_case

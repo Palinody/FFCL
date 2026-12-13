@@ -10,7 +10,10 @@
 
 #include <algorithm>
 #include <span>
+#include <type_traits>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -18,14 +21,13 @@ using dType = float;
 
 namespace Fixture = ffcl::fixtures;
 
-
 // The fixture is two squares: (0,0) (1,0) (0,1) (.5,.5) and the same shape at (9,9).
 //
 // The nearest neighbour of (0,0) is (1,0) or (0,1), both at distance 1; both are acceptable, so the
 // assertions below check the distance rather than the index.
 TEST(SearchTest, UniTreeKnnFindsTheNearestNeighbour) {
-    auto& data             = Fixture::two_blobs();
-    const auto  n_features = std::size_t{2};
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
 
     auto indices = Fixture::make_indices(data.size() / n_features);
     auto tree    = Fixture::make_kdtree(data, indices, n_features);
@@ -46,8 +48,8 @@ TEST(SearchTest, UniTreeKnnFindsTheNearestNeighbour) {
 
 // A ball bound of radius 1.5 around (0,0) only reaches the other points of the first square.
 TEST(SearchTest, RadiusSearchOnlyReturnsSamplesInsideTheBall) {
-    auto& data             = Fixture::two_blobs();
-    const auto  n_features = std::size_t{2};
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
 
     auto indices = Fixture::make_indices(data.size() / n_features);
     auto tree    = Fixture::make_kdtree(data, indices, n_features);
@@ -73,8 +75,8 @@ TEST(SearchTest, RadiusSearchOnlyReturnsSamplesInsideTheBall) {
 
 // WithMemory must skip the samples whose index is in the visited set.
 TEST(SearchTest, WithMemoryBufferSkipsVisitedSamples) {
-    auto& data             = Fixture::two_blobs();
-    const auto  n_features = std::size_t{2};
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
 
     auto indices = Fixture::make_indices(data.size() / n_features);
     auto tree    = Fixture::make_kdtree(data, indices, n_features);
@@ -86,8 +88,10 @@ TEST(SearchTest, WithMemoryBufferSkipsVisitedSamples) {
     // visit the query itself and its two nearest neighbours
     const auto visited = std::unordered_set<std::size_t>{0, 1, 2};
 
-    auto buffer = searcher(ffcl::search::buffer::WithMemory(
-        ffcl::datastruct::bounds::UnboundedBall(searcher.features(kQueryIndex)), visited, std::size_t{1}));
+    auto buffer = searcher(
+        ffcl::search::buffer::WithMemory(ffcl::datastruct::bounds::UnboundedBall(searcher.features(kQueryIndex)),
+                                         visited,
+                                         std::size_t{1}));
 
     ASSERT_EQ(buffer.size(), 1u);
     EXPECT_EQ(visited.count(buffer.closest_index()), 0u) << "a visited sample was returned";
@@ -96,8 +100,8 @@ TEST(SearchTest, WithMemoryBufferSkipsVisitedSamples) {
 
 // WithUnionFind must skip the samples that belong to the query's component.
 TEST(SearchTest, WithUnionFindBufferSkipsSameComponentSamples) {
-    auto& data             = Fixture::two_blobs();
-    const auto  n_features = std::size_t{2};
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
 
     const auto n_samples = data.size() / n_features;
 
@@ -115,11 +119,10 @@ TEST(SearchTest, WithUnionFindBufferSkipsSameComponentSamples) {
 
     constexpr std::size_t kQueryIndex = 0;
 
-    auto buffer = searcher(ffcl::search::buffer::WithUnionFind(
-        searcher.features(kQueryIndex),
-        union_find,
-        union_find.find(kQueryIndex),
-        std::size_t{1}));
+    auto buffer = searcher(ffcl::search::buffer::WithUnionFind(searcher.features(kQueryIndex),
+                                                               union_find,
+                                                               union_find.find(kQueryIndex),
+                                                               std::size_t{1}));
 
     ASSERT_EQ(buffer.size(), 1u);
     EXPECT_GE(buffer.closest_index(), 4u) << "a sample of the query's own component was returned";
@@ -129,18 +132,18 @@ TEST(SearchTest, WithUnionFindBufferSkipsSameComponentSamples) {
 // The dual-tree traversal is the accelerated path of the Boruvka step: on a fixture this small it
 // must agree with the brute-force answer.
 TEST(SearchTest, BruteForceShortestEdgeIsExact) {
-    auto&       data       = Fixture::two_blobs();
-    const auto  n_features = std::size_t{2};
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
 
     // disjoint sets: over a single set the traversal legitimately pairs a sample with itself
     auto query_indices     = Fixture::make_indices(4);
     auto reference_indices = std::vector<std::size_t>{4, 5, 6, 7};
 
-    const auto brute_force = ffcl::search::algorithms::simple_dual_set_shortest_edge(
-        std::span<const std::size_t>(query_indices),
-        ffcl::make_samples_view(data, n_features),
-        std::span<const std::size_t>(reference_indices),
-        ffcl::make_samples_view(data, n_features));
+    const auto brute_force =
+        ffcl::search::algorithms::simple_dual_set_shortest_edge(std::span<const std::size_t>(query_indices),
+                                                                ffcl::make_samples_view(data, n_features),
+                                                                std::span<const std::size_t>(reference_indices),
+                                                                ffcl::make_samples_view(data, n_features));
 
     // the closest cross-square pair is (.5,.5) -> (9,9) at sqrt(144.5)
     EXPECT_NEAR(std::get<2>(brute_force), 12.020815280171307, 1e-4);
@@ -149,7 +152,7 @@ TEST(SearchTest, BruteForceShortestEdgeIsExact) {
 // Integer features are ranked by the squared Manhattan distance, so the leaf scan's compile-time
 // dimension has to follow the feature type and not assume a Euclidean one.
 TEST(SearchTest, IntegerFeaturesAreRankedByTheSquaredManhattanDistance) {
-    using IntegerType      = std::int32_t;
+    using IntegerType = std::int32_t;
 
     // one feature, so the Manhattan and the Euclidean distance coincide and the expected index is
     // unambiguous
@@ -188,8 +191,10 @@ TEST(SearchTest, StaticFeatureExtentGivesTheSameNeighbours) {
     static_assert(std::same_as<decltype(static_searcher.features(0)), std::span<const float, 3>>);
 
     for (std::size_t query = 0; query < 500; query += 7) {
-        auto dynamic_buffer = dynamic_searcher(ffcl::search::buffer::Unsorted(dynamic_searcher.features(query), std::size_t{6}));
-        auto static_buffer  = static_searcher(ffcl::search::buffer::Unsorted(static_searcher.features(query), std::size_t{6}));
+        auto dynamic_buffer =
+            dynamic_searcher(ffcl::search::buffer::Unsorted(dynamic_searcher.features(query), std::size_t{6}));
+        auto static_buffer =
+            static_searcher(ffcl::search::buffer::Unsorted(static_searcher.features(query), std::size_t{6}));
 
         auto dynamic_distances = dynamic_buffer.distances();
         auto static_distances  = static_buffer.distances();
@@ -197,8 +202,8 @@ TEST(SearchTest, StaticFeatureExtentGivesTheSameNeighbours) {
         std::ranges::sort(static_distances);
         ASSERT_EQ(dynamic_distances, static_distances) << "query " << query;
 
-        const auto radius = 0.2F;
-        auto dynamic_ball = dynamic_searcher(
+        const auto radius       = 0.2F;
+        auto       dynamic_ball = dynamic_searcher(
             ffcl::search::buffer::Unsorted(ffcl::datastruct::bounds::Ball(dynamic_searcher.features(query), radius)));
         auto static_ball = static_searcher(
             ffcl::search::buffer::Unsorted(ffcl::datastruct::bounds::Ball(static_searcher.features(query), radius)));
@@ -208,6 +213,32 @@ TEST(SearchTest, StaticFeatureExtentGivesTheSameNeighbours) {
         std::ranges::sort(static_indices);
         ASSERT_EQ(dynamic_indices, static_indices) << "query " << query;
     }
+}
+
+// Searcher and TreeTraverser constrain their indexer parameter with the tree_indexer concept, like the rest of
+// the branch. A type without the indexer interface is rejected at the template boundary.
+TEST(SearchTest, IndexerParameterIsConstrained) {
+    using SamplesType = decltype(ffcl::make_samples_view(std::declval<std::vector<dType>&>(), 2));
+    using IndexerType = ffcl::datastruct::KDTree<std::span<std::size_t>, SamplesType>;
+
+    static_assert(ffcl::search::tree_indexer<IndexerType>);
+    static_assert(!ffcl::search::tree_indexer<int>);
+    SUCCEED();
+}
+
+// A k-NN query with k = 0 asks for nothing. Capacity zero used to mean "no limit", so it returned every sample.
+TEST(SearchTest, ZeroCapacityKnnReturnsNoNeighbour) {
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
+
+    auto indices  = Fixture::make_indices(data.size() / n_features);
+    auto tree     = Fixture::make_kdtree(data, indices, n_features);
+    auto searcher = ffcl::search::Searcher<decltype(tree)>(std::move(tree));
+
+    auto buffer = searcher(ffcl::search::buffer::Unsorted(searcher.features(0), std::size_t{0}));
+
+    EXPECT_TRUE(buffer.empty());
+    EXPECT_EQ(buffer.size(), 0u);
 }
 
 }  // namespace

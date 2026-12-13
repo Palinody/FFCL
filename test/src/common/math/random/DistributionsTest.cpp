@@ -1,186 +1,123 @@
-#include <gmock/gmock.h>
+// The random distributions: their range and their reproducibility. A statistical bias test would be flaky, so
+// the interface and the constraints are checked instead.
+
 #include <gtest/gtest.h>
 
 #include "ffcl/common/math/random/Distributions.hpp"
 
-#include <map>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <thread>
+#include <vector>
+
+namespace {
+
+using namespace ffcl::common::math::random;
 
 template <typename DataType>
-void print_sequence(std::size_t sequence_length) {
-    ffcl::common::math::random::normal_distribution<DataType> uniform_distribution_number_generator(5, 0.5);
+auto uniform_sequence(std::size_t seed, std::size_t length) -> std::vector<DataType> {
+    auto distribution = uniform_distribution<DataType>{DataType{0}, DataType{10}};
+    auto values       = std::vector<DataType>{};
+    values.reserve(length);
 
-    for (std::size_t i = 0; i < sequence_length; ++i) {
-        std::cout << uniform_distribution_number_generator() << " ";
+    for (std::size_t index = 0; index < length; ++index) {
+        values.push_back(distribution(seed));
     }
-    std::cout << "\n";
-}
-
-template <typename DataType>
-void print_sequence(std::size_t sequence_length, std::size_t seed) {
-    ffcl::common::math::random::normal_distribution<DataType> uniform_distribution_number_generator(5, 0.5);
-
-    for (std::size_t i = 0; i < sequence_length; ++i) {
-        std::cout << uniform_distribution_number_generator(seed) << " ";
-    }
-    std::cout << "\n";
-}
-
-template <typename DataType>
-void print_thread_sequence(std::size_t thread_id, std::size_t sequence_length) {
-    ffcl::common::math::random::normal_distribution<DataType> uniform_distribution_number_generator(5, 0.5);
-
-    // std::cout << thread_id << ": ";
-
-    for (std::size_t i = 0; i < sequence_length; ++i) {
-        std::cout << uniform_distribution_number_generator() << " ";
-    }
-    std::cout << "\n";
+    return values;
 }
 
 template <typename DataType>
-void print_thread_sequence(std::size_t thread_id, std::size_t sequence_length, std::size_t seed) {
-    ffcl::common::math::random::normal_distribution<DataType> uniform_distribution_number_generator(5, 0.5);
+auto normal_sequence(std::size_t seed, std::size_t length) -> std::vector<DataType> {
+    auto distribution = normal_distribution<DataType>{DataType{5}, DataType{2}};
+    auto values       = std::vector<DataType>{};
+    values.reserve(length);
 
-    // std::cout << thread_id << ": ";
-    static_cast<void>(thread_id);
-
-    for (std::size_t i = 0; i < sequence_length; ++i) {
-        std::cout << uniform_distribution_number_generator(seed) << " ";
+    for (std::size_t index = 0; index < length; ++index) {
+        values.push_back(distribution(seed));
     }
-    std::cout << "\n";
+    return values;
 }
 
-template <typename DataType>
-void map_hist() {
-    ffcl::common::math::random::normal_distribution<DataType> uniform_distribution_number_generator(10, 0.1);
-
-    std::map<DataType, DataType> hist;
-
-    std::size_t n_values = 1e4;
-
-    for (std::size_t n = 0; n != n_values; ++n)
-        ++hist[uniform_distribution_number_generator()];
-
-    for (auto const& [x, y] : hist)
-        std::cout << x << ' ' << std::string(y / 100, '*') << '\n';
+template <typename Function>
+auto in_a_fresh_thread(const Function& function) {
+    auto result = decltype(function()){};
+    auto thread = std::thread([&] { result = function(); });
+    thread.join();
+    return result;
 }
 
-template <typename DataType>
-void thread_func(std::size_t thread_id) {
-    ffcl::common::math::random::normal_distribution<DataType> uniform_distribution_number_generator(10, 0.1);
+TEST(DistributionsTest, UniformIntegralValuesStayInsideTheClosedRange) {
+    auto distribution = uniform_distribution<int>{-3, 4};
 
-    for (int i = 0; i < 10; ++i) {
-        std::cout << "Thread " << thread_id << ": " << uniform_distribution_number_generator() << "\n";
+    for (std::size_t draw = 0; draw < 1000; ++draw) {
+        const auto value = distribution();
+        EXPECT_GE(value, -3);
+        EXPECT_LE(value, 4);
     }
 }
 
-TEST(Test, STDThreadsTest) {
-    constexpr std::size_t sequence_length = 1;
-    constexpr std::size_t seed            = 0;
+TEST(DistributionsTest, UniformFloatingValuesStayInsideTheHalfOpenRange) {
+    auto distribution = uniform_distribution<float>{-1.0f, 1.0f};
 
-#if !defined(_OPENMP) && THREADS_ENABLED == true
-    const std::size_t num_threads = 4;
-
-    std::thread threads[num_threads];
-
-    for (std::size_t i = 0; i < num_threads; ++i) {
-        threads[i] =
-            std::thread(static_cast<void (*)(std::size_t, std::size_t, std::size_t)>(print_thread_sequence<float>),
-                        i,
-                        sequence_length,
-                        seed);
-
-        // threads[i] = std::thread(static_cast<void (*)(std::size_t, std::size_t)>(print_thread_sequence<float>), i,
-        // 1sequence_length);
+    for (std::size_t draw = 0; draw < 1000; ++draw) {
+        const auto value = distribution();
+        EXPECT_GE(value, -1.0f);
+        EXPECT_LT(value, 1.0f);
     }
-
-    for (std::size_t i = 0; i < num_threads; ++i) {
-        threads[i].join();
-    }
-#else
-    print_sequence<float>(sequence_length, seed);
-#endif
 }
 
-TEST(Test2, OpenMPThreadsTest) {
-    constexpr std::size_t sequence_length = 1;
-    constexpr std::size_t seed            = 0;
+TEST(DistributionsTest, UniformSinglePointRangeReturnsThatPoint) {
+    auto distribution = uniform_distribution<int>{7, 7};
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
-
-    const std::size_t num_threads = 4;
-
-#pragma omp parallel num_threads(num_threads)
-    {
-        std::size_t tid = omp_get_thread_num();
-        print_thread_sequence<float>(tid, sequence_length, seed);
+    for (std::size_t draw = 0; draw < 10; ++draw) {
+        EXPECT_EQ(distribution(), 7);
     }
-#else
-    print_sequence<float>(sequence_length, seed);
-#endif
 }
 
-/*
-#include "ffcl/common/math/random/Sampling.hpp"
+// A fixed seed gives the same sequence in a fresh thread, and a different seed gives a different one.
+TEST(DistributionsTest, UniformSequenceIsReproducibleFromASeed) {
+    const auto first  = in_a_fresh_thread([] { return uniform_sequence<int>(1234, 32); });
+    const auto second = in_a_fresh_thread([] { return uniform_sequence<int>(1234, 32); });
+    const auto other  = in_a_fresh_thread([] { return uniform_sequence<int>(4321, 32); });
 
-#include <chrono>
-#include <iostream>
-#include <utility>
-
-template <typename Func, typename... Args>
-auto measure_execution_time(Func&& func, Args&&... args) {
-    using namespace std::chrono;
-
-    auto start = high_resolution_clock::now();
-    std::forward<Func>(func)(std::forward<Args>(args)...);  // Forwarding the function and its arguments
-    auto end = high_resolution_clock::now();
-
-    return duration_cast<microseconds>(end - start).count();  // You can change the time unit here
+    EXPECT_EQ(first, second);
+    EXPECT_NE(first, other);
 }
 
-TEST(Test2, SelectFromRangeTest) {
-    for (std::size_t range_size = 9990; range_size < 10000; ++range_size) {
-        std::pair<std::size_t, std::size_t> indices_range = {0, range_size};
-        for (std::size_t n_choices = 9990; n_choices < range_size; ++n_choices) {
-            auto elapsed_time = measure_execution_time(
-                ffcl::common::math::random::select_from_range_deprecated, n_choices, indices_range);
+TEST(DistributionsTest, NormalSequenceIsReproducibleFromASeed) {
+    const auto first  = in_a_fresh_thread([] { return normal_sequence<float>(1234, 32); });
+    const auto second = in_a_fresh_thread([] { return normal_sequence<float>(1234, 32); });
+    const auto other  = in_a_fresh_thread([] { return normal_sequence<float>(4321, 32); });
 
-            std::cout << "range_size, n_choices: " << range_size << ", " << n_choices << " | " << elapsed_time
-                      << " microseconds\n";
-        }
+    EXPECT_EQ(first, second);
+    EXPECT_NE(first, other);
+
+    for (const auto value : first) {
+        EXPECT_TRUE(std::isfinite(value));
     }
-
-    const auto indices = ffcl::common::math::random::make_n_elements_from_interval<std::size_t>(15, {5, 20});
-
-    for (const auto& index : indices) {
-        std::cout << index << ", ";
-    }
-    std::cout << "\n";
 }
-*/
 
-/*
-#include "ffcl/common/math/random/VosesAliasMethod.hpp"
+// The integral normal distribution is a binomial one: `n_trials` draws with `success_rate`.
+TEST(DistributionsTest, IntegralNormalValuesStayInsideTheTrialCount) {
+    auto distribution = normal_distribution<int>{10, 0.25};
 
-TEST(Test2, SelectFromRangeTest) {
-    const auto probabilities = std::vector<int>{1, 2, 3, 4};
-    auto       histogram     = std::vector<std::size_t>(probabilities.size());
-
-    auto voses_alias_method = ffcl::common::math::random::VosesAliasMethod(probabilities);
-
-    static constexpr std::size_t n_tries = 1e8;
-
-    for (std::size_t try_index = 0; try_index < n_tries; ++try_index) {
-        ++histogram[voses_alias_method()];
+    for (std::size_t draw = 0; draw < 1000; ++draw) {
+        const auto value = distribution();
+        EXPECT_GE(value, 0);
+        EXPECT_LE(value, 10);
     }
-    const auto histogram_sum = std::accumulate(histogram.begin(), histogram.end(), 0.0f);
-
-    for (const auto& index : histogram) {
-        std::cout << index / histogram_sum << ", ";
-    }
-    std::cout << "\n";
 }
-*/
+
+TEST(DistributionsTest, NormalSequenceIsFinite) {
+    const auto values = in_a_fresh_thread([] { return normal_sequence<float>(99, 100); });
+
+    for (const auto value : values) {
+        EXPECT_TRUE(std::isfinite(value));
+    }
+}
+
+}  // namespace
 
 int main(int argc, char** argv) {
     testing::InitGoogleTest(&argc, argv);

@@ -51,6 +51,8 @@
 // The labels are one per pixel, row major, 0 for unlabelled pixels and 1, 2, ... for the clusters, in the
 // order their first pixel appears.
 
+#include "ffcl/common/Constraints.hpp"
+
 #include "ffcl/datastruct/range_image/PinholeGeometry.hpp"
 #include "ffcl/datastruct/range_image/PixelNeighbourhood.hpp"
 #include "ffcl/datastruct/range_image/PixelStencil.hpp"
@@ -61,6 +63,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -72,17 +75,17 @@
 
 namespace ffcl {
 
-template <typename Value,
-          typename Index                      = std::size_t,
-          typename Label                      = std::uint32_t,
+// `Value` is the pixel value: a range in metres, or a quantized unsigned integer with the image's scale.
+// `Index` is the pixel index and `Label` the cluster label; `0` is "no measurement" and "unlabelled". The
+// geometry is what the rays are computed from, and it decides whether the ratio table is per row or per
+// pixel.
+template <datastruct::range_value    Value,
+          sample_index               Index    = std::size_t,
+          cluster_label              Label    = std::uint32_t,
           datastruct::range_geometry Geometry = datastruct::SensorGeometry>
 class RangeSegmentation {
   public:
-    static_assert(datastruct::is_range_value_v<Value>,
-                  "RangeSegmentation: the value type must be float, double or an unsigned integer other than bool.");
-    static_assert(std::is_integral_v<Index> && std::is_unsigned_v<Index> && !std::is_same_v<Index, bool>,
-                  "RangeSegmentation: the index type must be an unsigned integer other than bool.");
-    static_assert(std::is_integral_v<Label> && std::is_unsigned_v<Label> && !std::is_same_v<Label, bool>,
+    static_assert(std::is_unsigned_v<Label>,
                   "RangeSegmentation: the label type must be an unsigned integer other than bool.");
 
     using ValueType    = Value;
@@ -97,7 +100,8 @@ class RangeSegmentation {
 
         // theta, in radians, in (0, pi / 2). The papers use 10 degrees for 64-ring laser scanners.
         Options& angle_threshold(double angle_threshold) {
-            angle_threshold_ = angle_threshold;
+            angle_threshold_     = angle_threshold;
+            sin_angle_threshold_ = std::sin(angle_threshold);
             return *this;
         }
 
@@ -138,31 +142,17 @@ class RangeSegmentation {
         double                   min_range_        = 0.0;
         double                   max_range_        = std::numeric_limits<double>::max();
         bool                     same_class_only_  = true;
+        // `sin(angle_threshold_)`, derived by `angle_threshold()`: the link table is the ratio
+        // sin(alpha + theta) / sin(theta), so the denominator is computed once per options instead of once per
+        // table build. Set the threshold through the setter; assigning `angle_threshold_` directly leaves this
+        // stale.
+        double sin_angle_threshold_ = std::sin(10.0 * datastruct::kPi / 180.0);
     };
 
     // Computes the link table of `geometry` and `options` (once per sensor and options).
-    explicit RangeSegmentation(Geometry geometry, const Options& options = Options())
-      : geometry_{std::move(geometry)}
-      , options_{options}
-      , neighbourhood_{index_of(geometry_.n_rows()),
-                       index_of(geometry_.n_columns()),
-                       geometry_.wraps_columns(),
-                       options_.stencil_} {
-        build_links();
-        build_radial_factors();
-    }
+    explicit RangeSegmentation(Geometry geometry, const Options& options = Options());
 
-    auto set_options(const Options& options) -> RangeSegmentation& {
-        check_options(options);
-        auto neighbourhood = datastruct::PixelNeighbourhood<Index>{index_of(geometry_.n_rows()),
-                                                                   index_of(geometry_.n_columns()),
-                                                                   geometry_.wraps_columns(),
-                                                                   options.stencil_};
-        options_           = options;
-        neighbourhood_     = std::move(neighbourhood);
-        build_links();
-        return *this;
-    }
+    auto set_options(const Options& options) -> RangeSegmentation&;
 
     auto geometry() const -> const Geometry& {
         return geometry_;
@@ -173,210 +163,25 @@ class RangeSegmentation {
     }
 
     // The clusters of every valid pixel, one label per pixel.
-    auto predict(const ImageType& image) const -> std::vector<Label> {
-        auto labels = std::vector<Label>(static_cast<std::size_t>(image.n_pixels()));
-        predict(image, std::span<Label>(labels));
-        return labels;
-    }
+    auto predict(const ImageType& image) const -> std::vector<Label>;
 
     // The clusters of the valid pixels whose class in `mask` is not 0.
-    template <typename Mask>
+    template <datastruct::mask_value Mask>
     auto predict(const ImageType& image, const datastruct::RangeMaskView<Mask, Index>& mask) const
-        -> std::vector<Label> {
-        auto labels = std::vector<Label>(static_cast<std::size_t>(image.n_pixels()));
-        predict(image, mask, std::span<Label>(labels));
-        return labels;
-    }
+        -> std::vector<Label>;
 
     // The same, written into the caller's buffer of exactly `n_pixels` labels (overwritten entirely). A buffer
     // reused from frame to frame avoids allocating, and touching, a full-image vector per call. Returns the
     // number of clusters. The buffer is a span, not a pointer, so its size is checked: a short buffer would
     // otherwise be overrun.
-    auto predict(const ImageType& image, std::span<Label> labels) const -> Label {
-        check_image(image);
-        check_labels(labels);
-        return connected_components(
-            image,
-            labels.data(),
-            [](Index) { return true; },
-            [](Index, Index) { return true; });
-    }
+    auto predict(const ImageType& image, std::span<Label> labels) const -> Label;
 
-    template <typename Mask>
+    template <datastruct::mask_value Mask>
     auto predict(const ImageType&                              image,
                  const datastruct::RangeMaskView<Mask, Index>& mask,
-                 std::span<Label>                              labels) const -> Label {
-        static_assert(datastruct::is_mask_value_v<Mask>,
-                      "RangeSegmentation: the mask's class id must be an unsigned integer other than bool.");
-        check_image(image);
-        check_labels(labels);
-        if (mask.n_rows() != image.n_rows() || mask.n_columns() != image.n_columns()) {
-            throw std::invalid_argument("RangeSegmentation: the mask's size differs from the range image's.");
-        }
-        if (options_.same_class_only_) {
-            return connected_components(
-                image,
-                labels.data(),
-                [&mask](Index pixel) { return mask.is_masked(pixel); },
-                [&mask](Index pixel, Index other) { return mask.class_of(pixel) == mask.class_of(other); });
-        }
-        return connected_components(
-            image,
-            labels.data(),
-            [&mask](Index pixel) { return mask.is_masked(pixel); },
-            [](Index, Index) { return true; });
-    }
+                 std::span<Label>                              labels) const -> Label;
 
   private:
-    // One link table entry per row on a column-invariant geometry, in double (the table is small); one per pixel
-    // otherwise, in float (the table is read once per pixel, see the notes at the top).
-    static constexpr bool kPerRowLinks = Geometry::kColumnInvariant;
-    using LinkType                     = std::conditional_t<kPerRowLinks, double, float>;
-
-    // The geometry is independent of the index type; a grid that does not fit it is rejected here.
-    static auto index_of(std::size_t value) -> Index {
-        if (value > static_cast<std::size_t>(std::numeric_limits<Index>::max())) {
-            throw std::invalid_argument("RangeSegmentation: the grid does not fit in the index type.");
-        }
-        return static_cast<Index>(value);
-    }
-
-    void check_labels(std::span<const Label> labels) const {
-        if (labels.size() != static_cast<std::size_t>(geometry_.n_pixels())) {
-            throw std::invalid_argument("RangeSegmentation: the label buffer must hold exactly one label per pixel.");
-        }
-    }
-
-    void check_image(const ImageType& image) const {
-        if (image.n_rows() != static_cast<Index>(geometry_.n_rows()) ||
-            image.n_columns() != static_cast<Index>(geometry_.n_columns())) {
-            throw std::invalid_argument("RangeSegmentation: the range image's size differs from the geometry's.");
-        }
-    }
-
-    // NaN is rejected on the bits first (`datastruct::is_finite_number`): under -Ofast the comparisons alone let a
-    // NaN threshold or range limit through, which silently left every pixel unlabelled or alone.
-    static void check_options(const Options& options) {
-        if (!datastruct::is_finite_number(options.angle_threshold_) || !(options.angle_threshold_ > 0.0) ||
-            !(options.angle_threshold_ < 0.5 * datastruct::kPi)) {
-            throw std::invalid_argument("RangeSegmentation: the angle threshold must be in (0, pi / 2) radians.");
-        }
-        if (options.min_cluster_size_ > options.max_cluster_size_) {
-            throw std::invalid_argument("RangeSegmentation: the minimum cluster size exceeds the maximum.");
-        }
-        if (!datastruct::is_finite_number(options.min_range_) || datastruct::is_nan_number(options.max_range_) ||
-            !(options.min_range_ >= 0.0) || !(options.max_range_ >= options.min_range_)) {
-            throw std::invalid_argument("RangeSegmentation: the range limits must be non-negative and ordered.");
-        }
-    }
-
-    // The angle between two unit rays. atan2 of the cross and dot products keeps the precision of the tiny
-    // angles between neighbouring rays.
-    static auto angle_between_rays(const std::array<double, 3>& left, const std::array<double, 3>& right) -> double {
-        const double dot     = left[0] * right[0] + left[1] * right[1] + left[2] * right[2];
-        const double cross_x = left[1] * right[2] - left[2] * right[1];
-        const double cross_y = left[2] * right[0] - left[0] * right[2];
-        const double cross_z = left[0] * right[1] - left[1] * right[0];
-        return std::atan2(std::sqrt(cross_x * cross_x + cross_y * cross_y + cross_z * cross_z), dot);
-    }
-
-    // The link table: sin(alpha + theta) / sin(theta) for every forward pair, 0 when the offset leaves the image,
-    // which never links. One entry per row and offset on a column-invariant geometry (the pairs of column 0
-    // stand for the whole row), one per pixel and offset otherwise:
-    //
-    //   links_[row * n_offsets + offset]      column-invariant
-    //   links_[pixel * n_offsets + offset]    otherwise
-    void build_links() {
-        check_options(options_);
-
-        const auto n_rows    = static_cast<std::size_t>(geometry_.n_rows());
-        const auto n_columns = static_cast<std::size_t>(geometry_.n_columns());
-        const auto n_pixels  = static_cast<std::size_t>(geometry_.n_pixels());
-        const auto n_offsets = options_.stencil_.n_forward_offsets();
-
-        if (n_pixels > PixelForest::kMaxPixels) {
-            throw std::invalid_argument("RangeSegmentation: the image has too many pixels for 31-bit pixel indices.");
-        }
-
-        const double theta     = options_.angle_threshold_;
-        const double sin_theta = std::sin(theta);
-
-        const auto ratio = [&](std::ptrdiff_t row, std::ptrdiff_t column, const datastruct::PixelOffset& offset) {
-            const auto alpha =
-                angle_between_rays(geometry_.ray(row, column), geometry_.ray(row + offset.row, column + offset.column));
-            return static_cast<LinkType>(std::sin(alpha + theta) / sin_theta);
-        };
-
-        if constexpr (kPerRowLinks) {
-            links_.assign(n_rows * n_offsets, LinkType{0});
-            for (std::size_t row = 0; row < n_rows; ++row) {
-                for (std::size_t index = 0; index < n_offsets; ++index) {
-                    const auto offset    = options_.stencil_.forward_offset(index);
-                    const auto other_row = static_cast<std::ptrdiff_t>(row) + offset.row;
-                    if (other_row < 0 || other_row >= static_cast<std::ptrdiff_t>(n_rows)) {
-                        continue;
-                    }
-                    links_[row * n_offsets + index] = ratio(static_cast<std::ptrdiff_t>(row), 0, offset);
-                }
-            }
-        } else {
-            links_.assign(n_pixels * n_offsets, LinkType{0});
-            for (std::size_t row = 0; row < n_rows; ++row) {
-                for (std::size_t column = 0; column < n_columns; ++column) {
-                    for (std::size_t index = 0; index < n_offsets; ++index) {
-                        const auto offset    = options_.stencil_.forward_offset(index);
-                        const auto other_row = static_cast<std::ptrdiff_t>(row) + offset.row;
-                        const auto other_col = static_cast<std::ptrdiff_t>(column) + offset.column;
-                        if (other_row < 0 || other_row >= static_cast<std::ptrdiff_t>(n_rows)) {
-                            continue;
-                        }
-                        // a wrapping geometry gives a column past the edge the ray of the wrapped column
-                        if (!geometry_.wraps_columns() &&
-                            (other_col < 0 || other_col >= static_cast<std::ptrdiff_t>(n_columns))) {
-                            continue;
-                        }
-                        links_[(row * n_columns + column) * n_offsets + index] =
-                            ratio(static_cast<std::ptrdiff_t>(row), static_cast<std::ptrdiff_t>(column), offset);
-                    }
-                }
-            }
-        }
-    }
-
-    // The per-pixel factors that turn an axial depth into a range along the ray; empty when the image already
-    // holds ranges. They depend on the geometry only, not on the options.
-    void build_radial_factors() {
-        radial_factors_.clear();
-        if (!geometry_.measures_axial_depth()) {
-            return;
-        }
-        const auto n_rows    = static_cast<std::size_t>(geometry_.n_rows());
-        const auto n_columns = static_cast<std::size_t>(geometry_.n_columns());
-        radial_factors_.resize(n_rows * n_columns);
-        for (std::size_t row = 0; row < n_rows; ++row) {
-            for (std::size_t column = 0; column < n_columns; ++column) {
-                radial_factors_[row * n_columns + column] = static_cast<float>(
-                    geometry_.radial_factor(static_cast<std::ptrdiff_t>(row), static_cast<std::ptrdiff_t>(column)));
-            }
-        }
-    }
-
-    // The two pixels belong to the same surface: beta > theta  <=>  min * sin(alpha + theta) / sin(theta) > max.
-    static auto links(double range, double other_range, double ratio) -> bool {
-        return std::min(range, other_range) * ratio > std::max(range, other_range);
-    }
-
-    // The range of a pixel along its ray, in the buffer's own unit (the link test is homogeneous in the
-    // ranges, so the unit cancels). An axial depth is multiplied by the pixel's factor first.
-    template <bool AxialDepth>
-    auto range_along_ray(const ImageType& image, Index pixel) const -> double {
-        if constexpr (AxialDepth) {
-            return static_cast<double>(image.raw(pixel)) * static_cast<double>(radial_factors_[pixel]);
-        } else {
-            return static_cast<double>(image.raw(pixel));
-        }
-    }
-
     // The disjoint sets of the usable pixels, over one 32-bit word per pixel. It is a pointer and is passed
     // by value: a pass that holds it by reference makes the compiler reload the pointer after every write.
     //
@@ -392,204 +197,99 @@ class RangeSegmentation {
         static constexpr std::uint32_t kResolved  = std::uint32_t{1} << 31;
         static constexpr std::size_t   kMaxPixels = kResolved - 1;
 
-        explicit PixelForest(std::uint32_t* words)
-          : words_{words} {}
+        explicit PixelForest(std::uint32_t* words_ptr);
 
-        void make_set(Index pixel, bool usable) {
-            words_[pixel] = usable ? static_cast<std::uint32_t>(pixel) + 1u : 0u;
-        }
+        void make_set(Index pixel_index, bool usable);
 
-        auto is_used(Index pixel) const -> bool {
-            return words_[pixel] != 0u;
-        }
+        auto is_used(Index pixel_index) const -> bool;
 
         // with path halving
-        auto find(std::uint32_t node) -> std::uint32_t {
-            while (words_[node] - 1u != node) {
-                const std::uint32_t parent = words_[node] - 1u;
-                words_[node]               = words_[parent];
-                node                       = parent;
-            }
-            return node;
-        }
+        auto find(std::uint32_t node_index) -> std::uint32_t;
 
         // the root of the merged set is the smaller one
-        void merge(Index pixel, Index other) {
-            const auto root       = find(static_cast<std::uint32_t>(pixel));
-            const auto other_root = find(static_cast<std::uint32_t>(other));
-            if (root < other_root) {
-                words_[other_root] = root + 1u;
-            } else if (other_root < root) {
-                words_[root] = other_root + 1u;
-            }
-        }
+        void merge(Index pixel_index, Index other_index);
 
-        // Resolves a used pixel, visited in row-major order, to its component. `sizes` holds one count per
-        // component numbered so far; a pixel whose path ends at itself unresolved is the root of a new
-        // component.
-        void resolve(Index pixel, std::vector<std::uint32_t>& sizes) {
-            auto node = static_cast<std::uint32_t>(pixel);
-            while (!(words_[node] & kResolved) && words_[node] - 1u != node) {
-                node = words_[node] - 1u;
-            }
-            std::uint32_t component;
-            if (words_[node] & kResolved) {
-                component = words_[node] & ~kResolved;
-                ++sizes[component];
-            } else {
-                component = static_cast<std::uint32_t>(sizes.size());
-                sizes.push_back(1u);
-            }
-            // a resolved pixel also short-cuts every later path that passes through it
-            words_[pixel] = component | kResolved;
-        }
+        // Resolves a used pixel, visited in row-major order, to its component. `component_sizes` holds one
+        // count per component numbered so far; a pixel whose path ends at itself unresolved is the root of a
+        // new component.
+        void resolve(Index pixel_index, std::vector<std::uint32_t>& component_sizes);
 
         // the component of a resolved, used pixel
-        auto component(Index pixel) const -> std::uint32_t {
-            return words_[pixel] & ~kResolved;
-        }
+        auto component(Index pixel_index) const -> std::uint32_t;
 
       private:
-        std::uint32_t* words_;
+        std::uint32_t* words_ptr_;
     };
+
+    // One link table entry per row on a column-invariant geometry, in double (the table is small); one per pixel
+    // otherwise, in float (the table is read once per pixel, see the notes at the top).
+    static constexpr bool kPerRowLinks = Geometry::kColumnInvariant;
+    using LinkType                     = std::conditional_t<kPerRowLinks, double, float>;
+
+    // The geometry is independent of the index type; a grid that does not fit it is rejected here.
+    static auto index_of(std::size_t extent) -> Index;
+
+    void check_labels(std::span<const Label> labels) const;
+
+    void check_image(const ImageType& image) const;
+
+    static void check_options(const Options& options);
+
+    // The angle between two unit rays. atan2 of the cross and dot products keeps the precision of the tiny
+    // angles between neighbouring rays.
+    static auto angle_between_rays(const std::array<double, 3>& left_ray, const std::array<double, 3>& right_ray)
+        -> double;
+
+    // The link table: sin(alpha + theta) / sin(theta) for every forward pair, 0 when the offset leaves the
+    // image, which never links. One entry per row and offset on a column-invariant geometry (the pairs of
+    // column 0 stand for the whole row), one per pixel and offset otherwise:
+    //
+    //   links_[row * n_offsets + offset]      column-invariant
+    //   links_[pixel * n_offsets + offset]    otherwise
+    void build_links();
+
+    // The per-pixel factors that turn an axial depth into a range along the ray; empty when the image already
+    // holds ranges. They depend on the geometry only, not on the options.
+    void build_radial_factors();
+
+    // The two pixels belong to the same surface: beta > theta  <=>  min * sin(alpha + theta) / sin(theta) > max.
+    static auto links(double range, double other_range, double ratio) -> bool;
+
+    // The range of a pixel along its ray, in the buffer's own unit (the link test is homogeneous in the
+    // ranges, so the unit cancels). An axial depth is multiplied by the pixel's factor first.
+    template <bool AxialDepth>
+    auto range_along_ray(const ImageType& image, Index pixel_index) const -> double;
 
     // The connected components of the link graph, in raster passes over the image. The forest lives in the
     // caller's label buffer when the labels are 32-bit unsigned, so no full-image scratch memory is
     // allocated per call; other label types get a scratch buffer.
-    template <typename UsableClass, typename SameClass>
+    template <std::predicate<Index> UsableClass, std::predicate<Index, Index> SameClass>
     auto connected_components(const ImageType&   image,
-                              Label*             labels,
+                              Label*             labels_ptr,
                               const UsableClass& usable_class,
-                              const SameClass&   same_class) const -> Label {
-        auto           scratch = std::vector<std::uint32_t>();
-        std::uint32_t* words   = nullptr;
-        if constexpr (std::is_same_v<Label, std::uint32_t>) {
-            words = reinterpret_cast<std::uint32_t*>(labels);
-        } else {
-            scratch.resize(static_cast<std::size_t>(image.n_pixels()));
-            words = scratch.data();
-        }
-        auto forest = PixelForest{words};
-
-        make_sets(image, usable_class, forest);
-        if (radial_factors_.empty()) {
-            merge_linked_pairs</*AxialDepth=*/false>(image, same_class, forest);
-        } else {
-            merge_linked_pairs</*AxialDepth=*/true>(image, same_class, forest);
-        }
-        const auto sizes = resolve_components(image.n_pixels(), forest);
-        return write_labels(sizes, forest, labels);
-    }
+                              const SameClass&   same_class) const -> Label;
 
     // Pass 0: every usable pixel becomes its own set. The mask is tested first: one byte per pixel, and
     // filtered by class it rejects most pixels.
-    template <typename UsableClass>
-    void make_sets(const ImageType& image, const UsableClass& usable_class, PixelForest forest) const {
-        // the range limits in the buffer's own unit, so the per-pixel test needs no multiplication
-        const double min_raw = options_.min_range_ / image.scale();
-        const double max_raw = options_.max_range_ / image.scale();
-
-        for (Index pixel = 0; pixel < image.n_pixels(); ++pixel) {
-            bool usable = usable_class(pixel) && image.is_valid(pixel);
-            if (usable) {
-                const auto raw = static_cast<double>(image.raw(pixel));
-                usable         = raw >= min_raw && raw <= max_raw;
-            }
-            forest.make_set(pixel, usable);
-        }
-    }
+    template <std::predicate<Index> UsableClass>
+    void make_sets(const ImageType& image, const UsableClass& usable_class, PixelForest forest) const;
 
     // Pass 1: every forward pair of the stencil whose two pixels are used, of the same class, and linked by
     // the angle test is merged.
-    //
-    // The neighbour is found from the row and column the loop already holds, with the offsets unpacked once:
-    // going through `PixelNeighbourhood::forward_neighbour(pixel, index)` recomputed the row and column of the
-    // pixel (a division and a modulo) and the offset (another one) for every pair. Forward offsets never point
-    // to an earlier row, and the reach is smaller than the column count, so one addition or subtraction wraps
-    // a column. The ratios of a pixel are those of its row on a column-invariant geometry, its own otherwise.
-    template <bool AxialDepth, typename SameClass>
-    void merge_linked_pairs(const ImageType& image, const SameClass& same_class, PixelForest forest) const {
-        const auto n_columns = static_cast<std::ptrdiff_t>(image.n_columns());
-        const auto n_rows    = static_cast<std::ptrdiff_t>(image.n_rows());
-        const auto n_offsets = options_.stencil_.n_forward_offsets();
-        const bool wraps     = geometry_.wraps_columns();
-
-        auto row_steps    = std::array<std::ptrdiff_t, datastruct::PixelStencil::kMaxForwardOffsets>{};
-        auto column_steps = std::array<std::ptrdiff_t, datastruct::PixelStencil::kMaxForwardOffsets>{};
-        for (std::size_t index = 0; index < n_offsets; ++index) {
-            const auto offset   = options_.stencil_.forward_offset(index);
-            row_steps[index]    = offset.row;
-            column_steps[index] = offset.column;
-        }
-        for (std::ptrdiff_t row = 0; row < n_rows; ++row) {
-            const LinkType* row_ratios = links_.data() + static_cast<std::size_t>(row) * n_offsets;
-            for (std::ptrdiff_t column = 0; column < n_columns; ++column) {
-                const auto pixel = static_cast<Index>(row * n_columns + column);
-                if (!forest.is_used(pixel)) {
-                    continue;
-                }
-                const LinkType* ratios =
-                    kPerRowLinks ? row_ratios : links_.data() + static_cast<std::size_t>(pixel) * n_offsets;
-                const double range = range_along_ray<AxialDepth>(image, pixel);
-
-                for (std::size_t index = 0; index < n_offsets; ++index) {
-                    const auto other_row = row + row_steps[index];
-                    auto       other_col = column + column_steps[index];
-                    if (other_row >= n_rows) {
-                        continue;
-                    }
-                    if (other_col < 0 || other_col >= n_columns) {
-                        if (!wraps) {
-                            continue;
-                        }
-                        other_col += other_col < 0 ? n_columns : -n_columns;
-                    }
-                    const auto other = static_cast<Index>(other_row * n_columns + other_col);
-                    if (forest.is_used(other) && same_class(pixel, other) &&
-                        links(range, range_along_ray<AxialDepth>(image, other), static_cast<double>(ratios[index]))) {
-                        forest.merge(pixel, other);
-                    }
-                }
-            }
-        }
-    }
+    template <bool AxialDepth, std::predicate<Index, Index> SameClass>
+    void merge_linked_pairs(const ImageType& image, const SameClass& same_class, PixelForest forest) const;
 
     // Pass 2: every used pixel, in row-major order, is resolved to a component; returns the component sizes.
-    static auto resolve_components(Index n_pixels, PixelForest forest) -> std::vector<std::uint32_t> {
-        auto sizes = std::vector<std::uint32_t>();
-        for (Index pixel = 0; pixel < n_pixels; ++pixel) {
-            if (forest.is_used(pixel)) {
-                forest.resolve(pixel, sizes);
-            }
-        }
-        return sizes;
-    }
+    static auto resolve_components(Index n_pixels, PixelForest forest) -> std::vector<std::uint32_t>;
 
     // Pass 3: the labels, numbered over the components within the size limits (0 for the others and for
     // unused pixels). Overwrites the forest when it lives in the label buffer, which is safe pixel by pixel:
     // each word is read once, just before its label replaces it. Returns the number of clusters.
-    auto write_labels(const std::vector<std::uint32_t>& sizes, PixelForest forest, Label* labels) const -> Label {
-        auto  cluster_of = std::vector<Label>(sizes.size(), Label{0});
-        Label n_clusters = 0;
-        for (std::size_t component = 0; component < sizes.size(); ++component) {
-            if (sizes[component] >= options_.min_cluster_size_ && sizes[component] <= options_.max_cluster_size_) {
-                if (n_clusters == std::numeric_limits<Label>::max()) {
-                    throw std::overflow_error("RangeSegmentation: more clusters than the label type can count.");
-                }
-                cluster_of[component] = ++n_clusters;
-            }
-        }
-        const auto n_pixels = static_cast<std::size_t>(geometry_.n_pixels());
-        for (std::size_t pixel = 0; pixel < n_pixels; ++pixel) {
-            labels[pixel] = forest.is_used(static_cast<Index>(pixel))
-                                ? cluster_of[forest.component(static_cast<Index>(pixel))]
-                                : Label{0};
-        }
-        return n_clusters;
-    }
+    auto write_labels(const std::vector<std::uint32_t>& component_sizes, PixelForest forest, Label* labels_ptr) const
+        -> Label;
 
-    Geometry                              geometry_;
-    Options                               options_;
+    Geometry geometry_;
+    Options  options_;
     // validates the grid against the stencil (a reach below the column count, which the merge pass relies on)
     datastruct::PixelNeighbourhood<Index> neighbourhood_;
     // interleaved per row (or per pixel), so the forward pairs of a pixel share a cache line
@@ -598,8 +298,426 @@ class RangeSegmentation {
     std::vector<float> radial_factors_;
 };
 
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+RangeSegmentation<Value, Index, Label, Geometry>::RangeSegmentation(Geometry geometry, const Options& options)
+  : geometry_{std::move(geometry)}
+  , options_{options}
+  , neighbourhood_{index_of(geometry_.n_rows()),
+                   index_of(geometry_.n_columns()),
+                   geometry_.wraps_columns(),
+                   options_.stencil_} {
+    build_links();
+    build_radial_factors();
+}
+
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+auto RangeSegmentation<Value, Index, Label, Geometry>::set_options(const Options& options) -> RangeSegmentation& {
+    check_options(options);
+    auto neighbourhood = datastruct::PixelNeighbourhood<Index>{index_of(geometry_.n_rows()),
+                                                               index_of(geometry_.n_columns()),
+                                                               geometry_.wraps_columns(),
+                                                               options.stencil_};
+    options_           = options;
+    neighbourhood_     = std::move(neighbourhood);
+    build_links();
+    return *this;
+}
+
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+auto RangeSegmentation<Value, Index, Label, Geometry>::predict(const ImageType& image) const -> std::vector<Label> {
+    auto labels = std::vector<Label>(static_cast<std::size_t>(image.n_pixels()));
+    predict(image, std::span<Label>(labels));
+    return labels;
+}
+
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+template <datastruct::mask_value Mask>
+auto RangeSegmentation<Value, Index, Label, Geometry>::predict(const ImageType&                              image,
+                                                               const datastruct::RangeMaskView<Mask, Index>& mask) const
+    -> std::vector<Label> {
+    auto labels = std::vector<Label>(static_cast<std::size_t>(image.n_pixels()));
+    predict(image, mask, std::span<Label>(labels));
+    return labels;
+}
+
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+auto RangeSegmentation<Value, Index, Label, Geometry>::predict(const ImageType& image, std::span<Label> labels) const
+    -> Label {
+    check_image(image);
+    check_labels(labels);
+    return connected_components(image, labels.data(), [](Index) { return true; }, [](Index, Index) { return true; });
+}
+
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+template <datastruct::mask_value Mask>
+auto RangeSegmentation<Value, Index, Label, Geometry>::predict(const ImageType&                              image,
+                                                               const datastruct::RangeMaskView<Mask, Index>& mask,
+                                                               std::span<Label> labels) const -> Label {
+    check_image(image);
+    check_labels(labels);
+    if (mask.n_rows() != image.n_rows() || mask.n_columns() != image.n_columns()) {
+        throw std::invalid_argument("RangeSegmentation: the mask's size differs from the range image's.");
+    }
+    if (options_.same_class_only_) {
+        return connected_components(
+            image,
+            labels.data(),
+            [&mask](Index pixel_index) { return mask.is_masked(pixel_index); },
+            [&mask](Index pixel_index, Index other_index) {
+                return mask.class_of(pixel_index) == mask.class_of(other_index);
+            });
+    }
+    return connected_components(
+        image,
+        labels.data(),
+        [&mask](Index pixel_index) { return mask.is_masked(pixel_index); },
+        [](Index, Index) { return true; });
+}
+
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+auto RangeSegmentation<Value, Index, Label, Geometry>::index_of(std::size_t extent) -> Index {
+    if (extent > static_cast<std::size_t>(std::numeric_limits<Index>::max())) {
+        throw std::invalid_argument("RangeSegmentation: the grid does not fit in the index type.");
+    }
+    return static_cast<Index>(extent);
+}
+
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+void RangeSegmentation<Value, Index, Label, Geometry>::check_labels(std::span<const Label> labels) const {
+    if (labels.size() != static_cast<std::size_t>(geometry_.n_pixels())) {
+        throw std::invalid_argument("RangeSegmentation: the label buffer must hold exactly one label per pixel.");
+    }
+}
+
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+void RangeSegmentation<Value, Index, Label, Geometry>::check_image(const ImageType& image) const {
+    if (image.n_rows() != static_cast<Index>(geometry_.n_rows()) ||
+        image.n_columns() != static_cast<Index>(geometry_.n_columns())) {
+        throw std::invalid_argument("RangeSegmentation: the range image's size differs from the geometry's.");
+    }
+}
+
+// NaN is rejected on the bits first (`datastruct::is_finite_number`): under -ffast-math the comparisons alone
+// let a NaN threshold or range limit through, which silently left every pixel unlabelled or alone.
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+void RangeSegmentation<Value, Index, Label, Geometry>::check_options(const Options& options) {
+    if (!datastruct::is_finite_number(options.angle_threshold_) || !(options.angle_threshold_ > 0.0) ||
+        !(options.angle_threshold_ < 0.5 * datastruct::kPi)) {
+        throw std::invalid_argument("RangeSegmentation: the angle threshold must be in (0, pi / 2) radians.");
+    }
+    if (options.min_cluster_size_ > options.max_cluster_size_) {
+        throw std::invalid_argument("RangeSegmentation: the minimum cluster size exceeds the maximum.");
+    }
+    if (!datastruct::is_finite_number(options.min_range_) || datastruct::is_nan_number(options.max_range_) ||
+        !(options.min_range_ >= 0.0) || !(options.max_range_ >= options.min_range_)) {
+        throw std::invalid_argument("RangeSegmentation: the range limits must be non-negative and ordered.");
+    }
+}
+
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+auto RangeSegmentation<Value, Index, Label, Geometry>::angle_between_rays(const std::array<double, 3>& left_ray,
+                                                                          const std::array<double, 3>& right_ray)
+    -> double {
+    const double dot     = left_ray[0] * right_ray[0] + left_ray[1] * right_ray[1] + left_ray[2] * right_ray[2];
+    const double cross_x = left_ray[1] * right_ray[2] - left_ray[2] * right_ray[1];
+    const double cross_y = left_ray[2] * right_ray[0] - left_ray[0] * right_ray[2];
+    const double cross_z = left_ray[0] * right_ray[1] - left_ray[1] * right_ray[0];
+    return std::atan2(std::sqrt(cross_x * cross_x + cross_y * cross_y + cross_z * cross_z), dot);
+}
+
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+void RangeSegmentation<Value, Index, Label, Geometry>::build_links() {
+    check_options(options_);
+
+    const auto n_rows    = static_cast<std::size_t>(geometry_.n_rows());
+    const auto n_columns = static_cast<std::size_t>(geometry_.n_columns());
+    const auto n_pixels  = static_cast<std::size_t>(geometry_.n_pixels());
+    const auto n_offsets = options_.stencil_.n_forward_offsets();
+
+    if (n_pixels > PixelForest::kMaxPixels) {
+        throw std::invalid_argument("RangeSegmentation: the image has too many pixels for 31-bit pixel indices.");
+    }
+
+    const double theta     = options_.angle_threshold_;
+    const double sin_theta = options_.sin_angle_threshold_;
+
+    const auto ratio = [&](std::ptrdiff_t row, std::ptrdiff_t column, const datastruct::PixelOffset& offset) {
+        const auto alpha =
+            angle_between_rays(geometry_.ray(row, column), geometry_.ray(row + offset.row, column + offset.column));
+        return static_cast<LinkType>(std::sin(alpha + theta) / sin_theta);
+    };
+
+    if constexpr (kPerRowLinks) {
+        links_.assign(n_rows * n_offsets, LinkType{0});
+        for (std::size_t row = 0; row < n_rows; ++row) {
+            for (std::size_t offset_index = 0; offset_index < n_offsets; ++offset_index) {
+                const auto offset    = options_.stencil_.forward_offset(offset_index);
+                const auto other_row = static_cast<std::ptrdiff_t>(row) + offset.row;
+                if (other_row < 0 || other_row >= static_cast<std::ptrdiff_t>(n_rows)) {
+                    continue;
+                }
+                links_[row * n_offsets + offset_index] = ratio(static_cast<std::ptrdiff_t>(row), 0, offset);
+            }
+        }
+    } else {
+        links_.assign(n_pixels * n_offsets, LinkType{0});
+        for (std::size_t row = 0; row < n_rows; ++row) {
+            for (std::size_t column = 0; column < n_columns; ++column) {
+                for (std::size_t offset_index = 0; offset_index < n_offsets; ++offset_index) {
+                    const auto offset       = options_.stencil_.forward_offset(offset_index);
+                    const auto other_row    = static_cast<std::ptrdiff_t>(row) + offset.row;
+                    const auto other_column = static_cast<std::ptrdiff_t>(column) + offset.column;
+                    if (other_row < 0 || other_row >= static_cast<std::ptrdiff_t>(n_rows)) {
+                        continue;
+                    }
+                    // a wrapping geometry gives a column past the edge the ray of the wrapped column
+                    if (!geometry_.wraps_columns() &&
+                        (other_column < 0 || other_column >= static_cast<std::ptrdiff_t>(n_columns))) {
+                        continue;
+                    }
+                    links_[(row * n_columns + column) * n_offsets + offset_index] =
+                        ratio(static_cast<std::ptrdiff_t>(row), static_cast<std::ptrdiff_t>(column), offset);
+                }
+            }
+        }
+    }
+}
+
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+void RangeSegmentation<Value, Index, Label, Geometry>::build_radial_factors() {
+    radial_factors_.clear();
+    if (!geometry_.measures_axial_depth()) {
+        return;
+    }
+    const auto n_rows    = static_cast<std::size_t>(geometry_.n_rows());
+    const auto n_columns = static_cast<std::size_t>(geometry_.n_columns());
+    radial_factors_.resize(n_rows * n_columns);
+    for (std::size_t row = 0; row < n_rows; ++row) {
+        for (std::size_t column = 0; column < n_columns; ++column) {
+            radial_factors_[row * n_columns + column] = static_cast<float>(
+                geometry_.radial_factor(static_cast<std::ptrdiff_t>(row), static_cast<std::ptrdiff_t>(column)));
+        }
+    }
+}
+
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+auto RangeSegmentation<Value, Index, Label, Geometry>::links(double range, double other_range, double ratio) -> bool {
+    return std::min(range, other_range) * ratio > std::max(range, other_range);
+}
+
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+template <bool AxialDepth>
+auto RangeSegmentation<Value, Index, Label, Geometry>::range_along_ray(const ImageType& image, Index pixel_index) const
+    -> double {
+    if constexpr (AxialDepth) {
+        return static_cast<double>(image.raw(pixel_index)) * static_cast<double>(radial_factors_[pixel_index]);
+    } else {
+        return static_cast<double>(image.raw(pixel_index));
+    }
+}
+
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+template <std::predicate<Index> UsableClass, std::predicate<Index, Index> SameClass>
+auto RangeSegmentation<Value, Index, Label, Geometry>::connected_components(const ImageType&   image,
+                                                                            Label*             labels_ptr,
+                                                                            const UsableClass& usable_class,
+                                                                            const SameClass&   same_class) const
+    -> Label {
+    auto           scratch   = std::vector<std::uint32_t>();
+    std::uint32_t* words_ptr = nullptr;
+    if constexpr (std::is_same_v<Label, std::uint32_t>) {
+        words_ptr = reinterpret_cast<std::uint32_t*>(labels_ptr);
+    } else {
+        scratch.resize(static_cast<std::size_t>(image.n_pixels()));
+        words_ptr = scratch.data();
+    }
+    auto forest = PixelForest{words_ptr};
+
+    make_sets(image, usable_class, forest);
+    if (radial_factors_.empty()) {
+        merge_linked_pairs</*AxialDepth=*/false>(image, same_class, forest);
+    } else {
+        merge_linked_pairs</*AxialDepth=*/true>(image, same_class, forest);
+    }
+    const auto component_sizes = resolve_components(image.n_pixels(), forest);
+    return write_labels(component_sizes, forest, labels_ptr);
+}
+
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+template <std::predicate<Index> UsableClass>
+void RangeSegmentation<Value, Index, Label, Geometry>::make_sets(const ImageType&   image,
+                                                                 const UsableClass& usable_class,
+                                                                 PixelForest        forest) const {
+    // the range limits in the buffer's own unit, so the per-pixel test needs no multiplication
+    const double min_raw_range = options_.min_range_ / image.scale();
+    const double max_raw_range = options_.max_range_ / image.scale();
+
+    for (Index pixel_index = 0; pixel_index < image.n_pixels(); ++pixel_index) {
+        bool usable = usable_class(pixel_index) && image.is_valid(pixel_index);
+        if (usable) {
+            const auto raw = static_cast<double>(image.raw(pixel_index));
+            usable         = raw >= min_raw_range && raw <= max_raw_range;
+        }
+        forest.make_set(pixel_index, usable);
+    }
+}
+
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+template <bool AxialDepth, std::predicate<Index, Index> SameClass>
+void RangeSegmentation<Value, Index, Label, Geometry>::merge_linked_pairs(const ImageType& image,
+                                                                          const SameClass& same_class,
+                                                                          PixelForest      forest) const {
+    const auto n_columns    = static_cast<std::ptrdiff_t>(image.n_columns());
+    const auto n_rows       = static_cast<std::ptrdiff_t>(image.n_rows());
+    const auto n_offsets    = options_.stencil_.n_forward_offsets();
+    const bool wraps        = geometry_.wraps_columns();
+    auto       row_steps    = std::array<std::ptrdiff_t, datastruct::PixelStencil::kMaxForwardOffsets>{};
+    auto       column_steps = std::array<std::ptrdiff_t, datastruct::PixelStencil::kMaxForwardOffsets>{};
+    for (std::size_t offset_index = 0; offset_index < n_offsets; ++offset_index) {
+        const auto offset          = options_.stencil_.forward_offset(offset_index);
+        row_steps[offset_index]    = offset.row;
+        column_steps[offset_index] = offset.column;
+    }
+
+    // The neighbour is found from the row and column the loop already holds, with the offsets unpacked once:
+    // going through `PixelNeighbourhood::forward_neighbour(pixel, index)` recomputed the row and column of the
+    // pixel (a division and a modulo) and the offset (another one) for every pair. Forward offsets never point
+    // to an earlier row, and the reach is smaller than the column count, so one addition or subtraction wraps
+    // a column. The ratios of a pixel are those of its row on a column-invariant geometry, its own otherwise.
+    for (std::ptrdiff_t row = 0; row < n_rows; ++row) {
+        const LinkType* row_ratios_ptr = links_.data() + static_cast<std::size_t>(row) * n_offsets;
+        for (std::ptrdiff_t column = 0; column < n_columns; ++column) {
+            const auto pixel_index = static_cast<Index>(row * n_columns + column);
+            if (!forest.is_used(pixel_index)) {
+                continue;
+            }
+            const LinkType* ratios_ptr =
+                kPerRowLinks ? row_ratios_ptr : links_.data() + static_cast<std::size_t>(pixel_index) * n_offsets;
+            const double range = range_along_ray<AxialDepth>(image, pixel_index);
+
+            for (std::size_t offset_index = 0; offset_index < n_offsets; ++offset_index) {
+                const auto other_row    = row + row_steps[offset_index];
+                auto       other_column = column + column_steps[offset_index];
+                if (other_row >= n_rows) {
+                    continue;
+                }
+                if (other_column < 0 || other_column >= n_columns) {
+                    if (!wraps) {
+                        continue;
+                    }
+                    other_column += other_column < 0 ? n_columns : -n_columns;
+                }
+                const auto other_index = static_cast<Index>(other_row * n_columns + other_column);
+                if (forest.is_used(other_index) && same_class(pixel_index, other_index) &&
+                    links(range,
+                          range_along_ray<AxialDepth>(image, other_index),
+                          static_cast<double>(ratios_ptr[offset_index]))) {
+                    forest.merge(pixel_index, other_index);
+                }
+            }
+        }
+    }
+}
+
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+auto RangeSegmentation<Value, Index, Label, Geometry>::resolve_components(Index n_pixels, PixelForest forest)
+    -> std::vector<std::uint32_t> {
+    auto component_sizes = std::vector<std::uint32_t>();
+    for (Index pixel_index = 0; pixel_index < n_pixels; ++pixel_index) {
+        if (forest.is_used(pixel_index)) {
+            forest.resolve(pixel_index, component_sizes);
+        }
+    }
+    return component_sizes;
+}
+
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+auto RangeSegmentation<Value, Index, Label, Geometry>::write_labels(const std::vector<std::uint32_t>& component_sizes,
+                                                                    PixelForest                       forest,
+                                                                    Label* labels_ptr) const -> Label {
+    auto  label_of_component = std::vector<Label>(component_sizes.size(), Label{0});
+    Label n_clusters         = 0;
+    for (std::size_t component_index = 0; component_index < component_sizes.size(); ++component_index) {
+        if (component_sizes[component_index] >= options_.min_cluster_size_ &&
+            component_sizes[component_index] <= options_.max_cluster_size_) {
+            if (n_clusters == std::numeric_limits<Label>::max()) {
+                throw std::overflow_error("RangeSegmentation: more clusters than the label type can count.");
+            }
+            label_of_component[component_index] = ++n_clusters;
+        }
+    }
+    const auto n_pixels = static_cast<std::size_t>(geometry_.n_pixels());
+    for (std::size_t pixel_index = 0; pixel_index < n_pixels; ++pixel_index) {
+        labels_ptr[pixel_index] = forest.is_used(static_cast<Index>(pixel_index))
+                                      ? label_of_component[forest.component(static_cast<Index>(pixel_index))]
+                                      : Label{0};
+    }
+    return n_clusters;
+}
+
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+RangeSegmentation<Value, Index, Label, Geometry>::PixelForest::PixelForest(std::uint32_t* words_ptr)
+  : words_ptr_{words_ptr} {}
+
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+void RangeSegmentation<Value, Index, Label, Geometry>::PixelForest::make_set(Index pixel_index, bool usable) {
+    words_ptr_[pixel_index] = usable ? static_cast<std::uint32_t>(pixel_index) + 1u : 0u;
+}
+
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+auto RangeSegmentation<Value, Index, Label, Geometry>::PixelForest::is_used(Index pixel_index) const -> bool {
+    return words_ptr_[pixel_index] != 0u;
+}
+
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+auto RangeSegmentation<Value, Index, Label, Geometry>::PixelForest::find(std::uint32_t node_index) -> std::uint32_t {
+    while (words_ptr_[node_index] - 1u != node_index) {
+        const std::uint32_t parent_index = words_ptr_[node_index] - 1u;
+        words_ptr_[node_index]           = words_ptr_[parent_index];
+        node_index                       = parent_index;
+    }
+    return node_index;
+}
+
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+void RangeSegmentation<Value, Index, Label, Geometry>::PixelForest::merge(Index pixel_index, Index other_index) {
+    const auto root_index       = find(static_cast<std::uint32_t>(pixel_index));
+    const auto other_root_index = find(static_cast<std::uint32_t>(other_index));
+    if (root_index < other_root_index) {
+        words_ptr_[other_root_index] = root_index + 1u;
+    } else if (other_root_index < root_index) {
+        words_ptr_[root_index] = other_root_index + 1u;
+    }
+}
+
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+void RangeSegmentation<Value, Index, Label, Geometry>::PixelForest::resolve(
+    Index                       pixel_index,
+    std::vector<std::uint32_t>& component_sizes) {
+    auto node_index = static_cast<std::uint32_t>(pixel_index);
+    while (!(words_ptr_[node_index] & kResolved) && words_ptr_[node_index] - 1u != node_index) {
+        node_index = words_ptr_[node_index] - 1u;
+    }
+    std::uint32_t component_index;
+    if (words_ptr_[node_index] & kResolved) {
+        component_index = words_ptr_[node_index] & ~kResolved;
+        ++component_sizes[component_index];
+    } else {
+        component_index = static_cast<std::uint32_t>(component_sizes.size());
+        component_sizes.push_back(1u);
+    }
+    // a resolved pixel also short-cuts every later path that passes through it
+    words_ptr_[pixel_index] = component_index | kResolved;
+}
+
+template <datastruct::range_value Value, sample_index Index, cluster_label Label, datastruct::range_geometry Geometry>
+auto RangeSegmentation<Value, Index, Label, Geometry>::PixelForest::component(Index pixel_index) const
+    -> std::uint32_t {
+    return words_ptr_[pixel_index] & ~kResolved;
+}
+
 // The segmentation of a depth camera's image.
-template <typename Value, typename Index = std::size_t, typename Label = std::uint32_t>
+template <datastruct::range_value Value, sample_index Index = std::size_t, cluster_label Label = std::uint32_t>
 using PinholeRangeSegmentation = RangeSegmentation<Value, Index, Label, datastruct::PinholeGeometry>;
 
 }  // namespace ffcl

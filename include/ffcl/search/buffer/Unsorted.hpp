@@ -35,7 +35,9 @@ class Unsorted : public StaticBuffer<Unsorted<Bound>> {
     }
 
     template <typename OptionalType>
-    void update_impl(const IndexType& index_candidate, const DistanceType& squared_distance_candidate, std::optional<OptionalType>&) {
+    void update_impl(const IndexType&    index_candidate,
+                     const DistanceType& squared_distance_candidate,
+                     std::optional<OptionalType>&) {
         update_impl(index_candidate, squared_distance_candidate);
     }
 
@@ -51,8 +53,7 @@ class Unsorted : public StaticBuffer<Unsorted<Bound>> {
 };
 
 template <typename Bound>
-struct static_base_traits<Unsorted<Bound>>
-  : static_base_traits_defaults<Bound, /*RanksBySquaredDistance=*/true> {};
+struct static_base_traits<Unsorted<Bound>> : static_base_traits_defaults<Bound, /*RanksBySquaredDistance=*/true> {};
 
 template <typename T, std::size_t N>
 Unsorted(std::span<T, N>) -> Unsorted<datastruct::bounds::UnboundedBall<std::remove_cv_t<T>, N>>;

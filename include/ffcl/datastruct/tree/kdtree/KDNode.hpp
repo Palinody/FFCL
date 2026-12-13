@@ -32,7 +32,10 @@ struct KDNode {
 
     static constexpr std::size_t kNFeatures = NFeatures;
 
-    KDNode(std::span<IndexType> indices, std::ptrdiff_t cut_axis_feature_index, const DataType& cut_value, BoundType bound)
+    KDNode(std::span<IndexType> indices,
+           std::ptrdiff_t       cut_axis_feature_index,
+           const DataType&      cut_value,
+           BoundType            bound)
       : indices_{indices}
       , diameter_{bounds::box_diameter(bound)}
       , cut_value_{cut_value}
@@ -173,9 +176,9 @@ auto KDNode<Index, Data, NFeatures>::select_sibling_node(const QueryBuffer& quer
         //
         // The values equal to the pivot are routed right, so a query on the left side exactly at the cut still
         // reaches the right sibling: its box starts at the cut, the gap is zero.
-        const auto axis_distance = common::abs(parent_node->cut_value_ -
-                                               std::ranges::data(query_buffer.centroid())[parent_node->cut_axis_feature_index_]);
-        const auto furthest      = query_buffer.furthest_distance();
+        const auto axis_distance = common::abs(
+            parent_node->cut_value_ - std::ranges::data(query_buffer.centroid())[parent_node->cut_axis_feature_index_]);
+        const auto furthest = query_buffer.furthest_distance();
 
         if (is_left_child_ret ? furthest < axis_distance : furthest <= axis_distance) {
             return nullptr;

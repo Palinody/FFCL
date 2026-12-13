@@ -1,6 +1,6 @@
+#include "ffcl/datastruct/tree/kdtree/KDTreeAlgorithms.hpp"
 #include "ffcl/common/Views.hpp"
 #include "ffcl/datastruct/bounds/Box.hpp"
-#include "ffcl/datastruct/tree/kdtree/KDTreeAlgorithms.hpp"
 
 #include "Range2DBaseFixture.hpp"
 
@@ -84,8 +84,9 @@ TYPED_TEST(KDTreeAlgorithmsTestFixture, QuickselectMedianSplitsAroundTheMedian) 
 
                     auto data_indices = this->generate_indices(samples);
 
-                    const auto split = ffcl::datastruct::kdtree::algorithms::quickselect_median(
-                        std::span(data_indices), view, feature_index);
+                    const auto split = ffcl::datastruct::kdtree::algorithms::quickselect_median(std::span(data_indices),
+                                                                                                view,
+                                                                                                feature_index);
 
                     // the values are distinct, so the pivot is the median position (left rounding)
                     const auto median_position = (samples - 1) / 2;
@@ -97,7 +98,8 @@ TYPED_TEST(KDTreeAlgorithmsTestFixture, QuickselectMedianSplitsAroundTheMedian) 
 
                     // the pivot sample is the median row of the ascending data
                     for (std::size_t f = 0; f < features; ++f) {
-                        ASSERT_EQ(ffcl::element(view, static_cast<std::size_t>(split.pivot[0]), f), ascending[median_position * features + f]);
+                        ASSERT_EQ(ffcl::element(view, static_cast<std::size_t>(split.pivot[0]), f),
+                                  ascending[median_position * features + f]);
                     }
                     ASSERT_FALSE(this->is_pivot_faulty(std::span<const std::size_t>(data_indices),
                                                        view,
@@ -116,8 +118,8 @@ TYPED_TEST(KDTreeAlgorithmsTestFixture, QuickselectMedianSplitsAroundTheMedian) 
 TYPED_TEST(KDTreeAlgorithmsTestFixture, MidpointSplitKeepsTheConvention) {
     for (std::size_t test_index = 0; test_index < this->n_random_tests_; ++test_index) {
         for (std::size_t samples = 3; samples <= this->max_n_samples_; ++samples) {
-            const auto data   = this->generate_random_uniform_vector(samples, 2, this->lower_bound_, this->upper_bound_);
-            const auto view   = ffcl::make_samples_view(data, 2);
+            const auto data = this->generate_random_uniform_vector(samples, 2, this->lower_bound_, this->upper_bound_);
+            const auto view = ffcl::make_samples_view(data, 2);
             auto       indices = this->generate_indices(samples);
 
             const auto split = ffcl::datastruct::kdtree::algorithms::midpoint_range(std::span(indices), view, 0);
@@ -149,22 +151,27 @@ TYPED_TEST(KDTreeAlgorithmsTestFixture, TwoSampleNodeSelectsItsOwnSpreadAxis) {
 
     const auto view = ffcl::make_samples_view(samples, 2);
 
-    EXPECT_EQ(ffcl::datastruct::kdtree::algorithms::select_largest_variance_axis(
-                  std::span<const std::size_t>(indices), view, /*n_samples_rate=*/0.1),
+    EXPECT_EQ(ffcl::datastruct::kdtree::algorithms::select_largest_variance_axis(std::span<const std::size_t>(indices),
+                                                                                 view,
+                                                                                 /*n_samples_rate=*/0.1),
               1u);
-    EXPECT_EQ(ffcl::datastruct::kdtree::algorithms::select_largest_variance_axis(
-                  std::span<const std::size_t>(indices), view, /*n_samples_rate=*/0.1, mask),
+    EXPECT_EQ(ffcl::datastruct::kdtree::algorithms::select_largest_variance_axis(std::span<const std::size_t>(indices),
+                                                                                 view,
+                                                                                 /*n_samples_rate=*/0.1,
+                                                                                 mask),
               1u);
 }
 
 // The longest axis of a box, with and without a mask, on an owning box and on its span view.
 TEST(KDTreeAlgorithmsTest, LongestAxisOfABox) {
-    using Segment  = ffcl::datastruct::bounds::Segment<float>;
-    const auto box = std::array<Segment, 3>{Segment{0, 1}, Segment{0, 5}, Segment{0, 3}};
+    using Segment   = ffcl::datastruct::bounds::Segment<float>;
+    const auto box  = std::array<Segment, 3>{Segment{0, 1}, Segment{0, 5}, Segment{0, 3}};
     const auto mask = std::vector<std::size_t>{0, 2};
 
     EXPECT_EQ(ffcl::datastruct::kdtree::algorithms::select_longest_axis(box), 1u);
-    EXPECT_EQ(ffcl::datastruct::kdtree::algorithms::select_longest_axis(ffcl::datastruct::bounds::BoxView<float, 3>(box)), 1u);
+    EXPECT_EQ(
+        ffcl::datastruct::kdtree::algorithms::select_longest_axis(ffcl::datastruct::bounds::BoxView<float, 3>(box)),
+        1u);
     EXPECT_EQ(ffcl::datastruct::kdtree::algorithms::select_longest_axis(box, mask), 2u);
 }
 

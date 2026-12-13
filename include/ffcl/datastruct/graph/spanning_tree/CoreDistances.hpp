@@ -1,14 +1,14 @@
 #pragma once
 
 #include "ffcl/common/Constraints.hpp"
-#include "ffcl/search/Search.hpp"
+#include "ffcl/search/Traverser.hpp"
 #include "ffcl/search/buffer/Unsorted.hpp"
 
 #include <algorithm>
 #include <cstddef>
 #include <vector>
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #include <omp.h>
 #endif
 
@@ -24,41 +24,42 @@ using CoreDistances = std::vector<Value>;
 //
 // The kNN queries are independent and are parallelised when the library is compiled with
 // `-DTHREADS_ENABLED=true` (same convention as `datastruct::PairwiseDistanceMatrix`).
-template <typename Indexer>
-auto make_static_core_distances(const search::Searcher<Indexer>&     searcher,
-                                const typename Indexer::IndexType&   k_nearest_neighbors,
-                                std::vector<typename Indexer::IndexType>* neighbours = nullptr)
-    -> CoreDistances<typename Indexer::DataType> {
-    using DataType = typename Indexer::DataType;
+template <search::traverser Traverser>
+auto make_static_core_distances(const Traverser&                            traverser,
+                                const typename Traverser::IndexType&        k_nearest_neighbors,
+                                std::vector<typename Traverser::IndexType>* neighbours = nullptr)
+    -> CoreDistances<typename Traverser::DataType> {
+    using DataType  = typename Traverser::DataType;
+    using IndexType = typename Traverser::IndexType;
 
     static_assert(floating_feature_value<DataType>, "core distances: the samples must be floating point.");
 
-    auto core_distances = CoreDistances<DataType>(searcher.n_samples());
+    auto core_distances = CoreDistances<DataType>(traverser.n_samples());
 
     // `neighbours`, when given, receives the k neighbours of every sample, k slots per sample (a slot the
     // query left empty holds the sample itself).
     if (neighbours) {
-        neighbours->assign(searcher.n_samples() * k_nearest_neighbors, 0);
+        neighbours->assign(traverser.n_samples() * k_nearest_neighbors, 0);
     }
 
     // Query the samples in tree order rather than in index order. The datasets are shuffled, so in index
     // order consecutive queries jump across the tree; the leaves are contiguous in the index array, so in
     // tree order consecutive queries walk the same nodes. The results are stored by sample index either
     // way, so nothing depends on the order.
-    const auto index_range = searcher.indexer().samples_in_tree_order();
+    const auto index_range = traverser.samples_in_tree_order();
 
     const auto n_queries = index_range.size();
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(dynamic, 64)
 #endif
     for (std::size_t query_index = 0; query_index < n_queries; ++query_index) {
         const auto sample_index = static_cast<std::size_t>(index_range[query_index]);
 
         auto nn_buffer_query =
-            search::buffer::Unsorted(searcher.features(sample_index), static_cast<std::size_t>(k_nearest_neighbors));
+            search::buffer::Unsorted(traverser.features(sample_index), static_cast<std::size_t>(k_nearest_neighbors));
 
-        const auto nn_buffer = searcher(std::move(nn_buffer_query));
+        const auto nn_buffer = traverser(std::move(nn_buffer_query));
 
         core_distances[sample_index] = nn_buffer.furthest_distance();
 
@@ -67,7 +68,7 @@ auto make_static_core_distances(const search::Searcher<Indexer>&     searcher,
 
             for (std::size_t slot = 0; slot < k_nearest_neighbors; ++slot) {
                 (*neighbours)[sample_index * k_nearest_neighbors + slot] =
-                    slot < indices.size() ? indices[slot] : static_cast<typename Indexer::IndexType>(sample_index);
+                    slot < indices.size() ? indices[slot] : static_cast<IndexType>(sample_index);
             }
         }
     }
@@ -75,12 +76,12 @@ auto make_static_core_distances(const search::Searcher<Indexer>&     searcher,
 }
 
 // Same as above but returns the squared core distances, which is what the squared-distance Boruvka pass needs.
-template <typename Indexer>
-auto make_squared_core_distances(const search::Searcher<Indexer>&     searcher,
-                                 const typename Indexer::IndexType&   k_nearest_neighbors,
-                                 std::vector<typename Indexer::IndexType>* neighbours = nullptr)
-    -> CoreDistances<typename Indexer::DataType> {
-    auto core_distances = make_static_core_distances(searcher, k_nearest_neighbors, neighbours);
+template <search::traverser Traverser>
+auto make_squared_core_distances(const Traverser&                            traverser,
+                                 const typename Traverser::IndexType&        k_nearest_neighbors,
+                                 std::vector<typename Traverser::IndexType>* neighbours = nullptr)
+    -> CoreDistances<typename Traverser::DataType> {
+    auto core_distances = make_static_core_distances(traverser, k_nearest_neighbors, neighbours);
 
     for (std::size_t sample_index = 0; sample_index < core_distances.size(); ++sample_index) {
         core_distances[sample_index] *= core_distances[sample_index];
@@ -108,35 +109,35 @@ struct SquaredCoreDistanceNeighborhood {
 };
 
 // The squared core distances, and the neighbours they were computed from.
-template <typename Indexer>
-auto make_squared_core_distance_neighborhood(const search::Searcher<Indexer>&   searcher,
-                                             const typename Indexer::IndexType& k_nearest_neighbors)
-    -> SquaredCoreDistanceNeighborhood<Indexer> {
-    using DataType  = typename Indexer::DataType;
-    using IndexType = typename Indexer::IndexType;
+template <search::traverser Traverser>
+auto make_squared_core_distance_neighborhood(const Traverser&                     traverser,
+                                             const typename Traverser::IndexType& k_nearest_neighbors)
+    -> SquaredCoreDistanceNeighborhood<typename Traverser::IndexerType> {
+    using Indexer   = typename Traverser::IndexerType;
+    using DataType  = typename Traverser::DataType;
+    using IndexType = typename Traverser::IndexType;
 
     // At least two neighbours, so that every sample has one other sample to offer an edge to even when
     // k = 1, whose core distance is zero.
     const std::size_t n_neighbors = std::max<std::size_t>(2, k_nearest_neighbors);
 
-    auto neighborhood = SquaredCoreDistanceNeighborhood<Indexer>(searcher.n_samples(), n_neighbors);
+    auto neighborhood = SquaredCoreDistanceNeighborhood<Indexer>(traverser.n_samples(), n_neighbors);
 
-    const auto index_range = searcher.indexer().samples_in_tree_order();
+    const auto index_range = traverser.samples_in_tree_order();
     const auto n_queries   = index_range.size();
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(dynamic, 64)
 #endif
     for (std::size_t query_position = 0; query_position < n_queries; ++query_position) {
         const auto sample_index = static_cast<std::size_t>(index_range[query_position]);
 
-        auto buffer = search::buffer::Unsorted(searcher.features(sample_index), n_neighbors);
-        auto result = searcher(std::move(buffer));
+        auto buffer = search::buffer::Unsorted(traverser.features(sample_index), n_neighbors);
+        auto result = traverser(std::move(buffer));
 
         // the buffer ranks by squared distance, so the furthest of the kept neighbours is the k-th one.
         // With k = 1 the only neighbour of the core-distance query is the sample itself, at distance zero.
-        const auto core_distance =
-            k_nearest_neighbors > 1 ? result.furthest_distance() : static_cast<DataType>(0);
+        const auto core_distance = k_nearest_neighbors > 1 ? result.furthest_distance() : static_cast<DataType>(0);
 
         neighborhood.squared_core_distances[sample_index] = static_cast<DataType>(core_distance * core_distance);
 

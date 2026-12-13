@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include "ffcl/common/Views.hpp"
+#include "ffcl/datastruct/matrix/PairwiseDistanceMatrix.hpp"
 #include "ffcl/dbscan/DBSCAN.hpp"
 #include "ffcl/hdbscan/HDBSCAN.hpp"
 #include "ffcl/kmeans/KMeans.hpp"
@@ -251,17 +252,18 @@ TEST(DegenerateInputTest, AllIdenticalSamplesStayInOneCluster) {
 //  non-finite coordinates
 // ------------------------------------------------------------------------------------------------
 
-auto samples_with_nan() -> std::vector<dType> {
+[[maybe_unused]] auto samples_with_nan() -> std::vector<dType> {
     const auto nan = std::numeric_limits<dType>::quiet_NaN();
     return {0.0f, 0.0f, 1.0f, 0.0f, nan, 0.0f, 0.0f, nan};
 }
 
-auto samples_with_infinity() -> std::vector<dType> {
+[[maybe_unused]] auto samples_with_infinity() -> std::vector<dType> {
     const auto inf = std::numeric_limits<dType>::infinity();
     return {0.0f, 0.0f, 1.0f, 0.0f, inf, 0.0f, 0.0f, -inf};
 }
 
 TEST(DegenerateInputTest, NaNCoordinatesAreRejectedByEveryEntryPoint) {
+#if FFCL_VALIDATE_INPUT == 1
     auto data    = samples_with_nan();
     auto indices = make_indices(data.size() / kFeatures);
     auto samples = ffcl::make_samples_view(data, kFeatures);
@@ -274,9 +276,14 @@ TEST(DegenerateInputTest, NaNCoordinatesAreRejectedByEveryEntryPoint) {
 
     auto kmedoids = ffcl::KMedoids<dType>(2);
     EXPECT_THROW(kmedoids.fit(samples), std::invalid_argument);
+#else
+    // With FFCL_VALIDATE_INPUT=0 non-finite samples are the caller's precondition, not an exception.
+    GTEST_SKIP() << "FFCL_VALIDATE_INPUT is off";
+#endif
 }
 
 TEST(DegenerateInputTest, InfiniteCoordinatesAreRejectedByEveryEntryPoint) {
+#if FFCL_VALIDATE_INPUT == 1
     auto data    = samples_with_infinity();
     auto indices = make_indices(data.size() / kFeatures);
     auto samples = ffcl::make_samples_view(data, kFeatures);
@@ -289,16 +296,68 @@ TEST(DegenerateInputTest, InfiniteCoordinatesAreRejectedByEveryEntryPoint) {
 
     auto kmedoids = ffcl::KMedoids<dType>(2);
     EXPECT_THROW(kmedoids.fit(samples), std::invalid_argument);
+#else
+    GTEST_SKIP() << "FFCL_VALIDATE_INPUT is off";
+#endif
 }
 
 // The grid path of DBSCAN (up to three features) never builds a tree, so it validates on its own.
 TEST(DegenerateInputTest, NaNCoordinatesAreRejectedByTheGridPath) {
+#if FFCL_VALIDATE_INPUT == 1
     auto data = samples_with_nan();
 
     auto dbscan = ffcl::DBSCAN<IndexerType>();
     dbscan.set_options(typename ffcl::DBSCAN<IndexerType>::Options().radius(0.5f).min_samples(2));
 
     EXPECT_THROW(dbscan.predict(ffcl::make_samples_view(data, kFeatures)), std::invalid_argument);
+#else
+    GTEST_SKIP() << "FFCL_VALIDATE_INPUT is off";
+#endif
+}
+
+// A non-finite coordinate would poison a whole row and column of a precomputed distance matrix, and a
+// query point with one has no nearest neighbour: both are refused rather than answered arbitrarily.
+TEST(DegenerateInputTest, NonFiniteMatricesAndQueriesAreRejected) {
+#if FFCL_VALIDATE_INPUT == 1
+    for (auto data : {samples_with_nan(), samples_with_infinity()}) {
+        const auto samples = ffcl::make_samples_view(data, kFeatures);
+        EXPECT_THROW(ffcl::datastruct::PairwiseDistanceMatrix<SamplesType>{samples}, std::invalid_argument);
+    }
+    auto data     = std::vector<dType>{0.0f, 0.0f, 1.0f, 0.0f, 5.0f, 5.0f};
+    auto indices  = make_indices(data.size() / kFeatures);
+    auto searcher = ffcl::search::Searcher(build_tree(data, indices));
+
+    for (const auto bad : {std::numeric_limits<dType>::quiet_NaN(), std::numeric_limits<dType>::infinity()}) {
+        const auto query = std::vector<dType>{0.0f, bad};
+        const auto point = std::span<const dType, std::dynamic_extent>(query);
+        EXPECT_THROW(searcher(ffcl::search::buffer::Unsorted(point, std::size_t{1})), std::invalid_argument);
+        EXPECT_THROW(searcher(ffcl::search::buffer::Unsorted(ffcl::datastruct::bounds::Ball(point, dType{1}))),
+                     std::invalid_argument);
+    }
+#else
+    GTEST_SKIP() << "FFCL_VALIDATE_INPUT is off";
+#endif
+}
+
+// An integer tree squares the Manhattan distance in the feature type. The constructor bounds the squared
+// Manhattan diameter of the box once, in unsigned arithmetic, and refuses a tree whose distances could
+// overflow. With the switch off this is the caller's precondition.
+TEST(DegenerateInputTest, IntegerTreeRejectsASquaredDistanceThatWouldOverflow) {
+#if FFCL_VALIDATE_INPUT == 1
+    using IntegerType = int;
+    auto data         = std::vector<IntegerType>{0, 0, 60000, 0};
+    auto indices      = make_indices(2);
+    auto samples      = ffcl::make_samples_view(data, kFeatures);
+
+    using IntegerIndexerType = ffcl::datastruct::KDTree<std::span<std::size_t>, decltype(samples)>;
+
+    EXPECT_THROW(IntegerIndexerType(std::span<std::size_t>(indices),
+                                    samples,
+                                    typename IntegerIndexerType::Options().bucket_size(8).max_depth(16)),
+                 std::invalid_argument);
+#else
+    GTEST_SKIP() << "FFCL_VALIDATE_INPUT is off: large integer coordinates need int64_t or floating point";
+#endif
 }
 
 // ------------------------------------------------------------------------------------------------

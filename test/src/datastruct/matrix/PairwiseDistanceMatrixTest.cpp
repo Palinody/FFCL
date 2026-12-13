@@ -12,9 +12,12 @@ using dType = float;
 
 // 3 samples, 2 features, in a right angle at sample 0.
 const std::vector<dType> kData = {
-    0.0f, 0.0f,  // sample 0
-    3.0f, 0.0f,  // sample 1  -> d(0,1) = 3
-    0.0f, 4.0f,  // sample 2  -> d(0,2) = 4, d(1,2) = 5
+    0.0f,
+    0.0f,  // sample 0
+    3.0f,
+    0.0f,  // sample 1  -> d(0,1) = 3
+    0.0f,
+    4.0f,  // sample 2  -> d(0,2) = 4, d(1,2) = 5
 };
 
 TEST(PairwiseDistanceMatrixTest, EntriesMatchTheEuclideanDistance) {

@@ -4,6 +4,7 @@
 #include "ffcl/common/Json.hpp"
 #include "ffcl/common/Views.hpp"
 #include "ffcl/common/math/Finite.hpp"
+#include "ffcl/common/math/heuristics/Distances.hpp"
 
 #include "ffcl/datastruct/bounds/Box.hpp"
 #include "ffcl/datastruct/tree/kdtree/KDNode.hpp"
@@ -12,11 +13,14 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <limits>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "rapidjson/stringbuffer.h"
@@ -62,8 +66,8 @@ class KDTree {
           // the largest depth is the "no limit" value here
           : bucket_size_{40}
           , max_depth_{std::numeric_limits<std::size_t>::max()}
-          , axis_selection_policy_ptr_{
-                std::make_shared<kdtree::policy::HighestVarianceBuild<IndicesSpanType, Samples, BoundType>>()}
+          , axis_selection_policy_ptr_{std::make_shared<
+                kdtree::policy::HighestVarianceBuild<IndicesSpanType, Samples, BoundType>>()}
           , splitting_rule_policy_ptr_{
                 std::make_shared<kdtree::policy::QuickselectMedianRange<IndicesSpanType, Samples>>()} {}
 
@@ -151,6 +155,18 @@ class KDTree {
     // contiguous block, which a caller has to treat as "no tree order available".
     auto samples_in_tree_order() const -> IndicesSpanType;
 
+    // The `radius_index` capability: calls `visitor(neighbour_index)` for every sample strictly within
+    // `squared_radius` of `sample_index`, the query sample included, and stops as soon as the visitor returns
+    // true. Returns whether it stopped. `squared_radius` is a `double` so that a `float` tree and a `double` tree
+    // classify a sample exactly on the radius the same way.
+    template <typename Visitor>
+    auto radius_search(std::size_t sample_index, double squared_radius, Visitor&& visitor) const -> bool;
+
+    // The `knn_index` capability: calls `visitor(neighbour_index, squared_distance)` for the `k` samples nearest
+    // to `sample_index`, the query sample included, closest first.
+    template <typename Visitor>
+    auto k_nearest_neighbors(std::size_t sample_index, std::size_t k, Visitor&& visitor) const -> void;
+
     void serialize(const NodePtr& kdnode, rapidjson::Writer<rapidjson::StringBuffer>& writer) const;
 
     void serialize(const fs::path& filepath) const;
@@ -172,10 +188,24 @@ class KDTree {
         return typename NodeType::BoundType(segments, n_features());
     }
 
+    // The radius walk: prune the subtree when its box is out of reach, scan the leaf otherwise. The child on the
+    // query's side of the cut is visited first, so a visitor that stops early finishes sooner.
+    template <typename Query, typename Visitor>
+    auto visit_within_radius(const NodePtr& node, const Query& query, double squared_radius, Visitor& visitor) const
+        -> bool;
+
+    // The k-nearest walk: the same pruning against the worst distance kept so far, with the `k` best candidates
+    // held in a max-heap so that the worst one is the one to replace.
+    template <typename Query>
+    void visit_k_nearest(const NodePtr&                               node,
+                         const Query&                                 query,
+                         std::size_t                                  k,
+                         std::vector<std::pair<double, std::size_t>>& nearest) const;
+
     NodePtr build(IndicesSpanType indices, std::size_t depth, BoundType& bound);
 
-    // Validate the samples and build the root box. Validation runs before the build so that non-finite input is
-    // rejected instead of being walked by the split policies.
+    // Build the root box. With `FFCL_VALIDATE_INPUT` on, the samples are checked first so that non-finite input
+    // is rejected instead of being walked by the split policies.
     static auto make_validated_bound(const IndicesSpanType& indices, const Samples& samples) -> BoundType;
 
     Options options_;
@@ -212,6 +242,10 @@ KDTree<Indices, Samples>::KDTree(Indices indices, Samples samples, const Options
   , node_segments_{std::make_shared<std::vector<SegmentType>>()}
   , bound_{make_validated_bound(indices_, samples_)}
   , root_{nullptr} {
+    // A bucket size of zero never reduces the index range, so the build would recurse until the stack overflows.
+    if (options_.bucket_size_ == 0) {
+        throw std::invalid_argument("FFCL: KDTree needs a bucket size greater than zero.");
+    }
     root_ = build(indices_, 0, bound_);
     // Replace every node's cell by the bounding box of its own samples. The cell is what the split produced and
     // it is loose: it spans the parent's extent on every axis but the cut one. The tight box is a valid (it
@@ -223,10 +257,45 @@ KDTree<Indices, Samples>::KDTree(Indices indices, Samples samples, const Options
 }
 
 template <mutable_indices_span Indices, tree_samples_view Samples>
-auto KDTree<Indices, Samples>::make_validated_bound(const IndicesSpanType& indices, const Samples& samples) -> BoundType {
+auto KDTree<Indices, Samples>::make_validated_bound(const IndicesSpanType& indices, const Samples& samples)
+    -> BoundType {
+#if FFCL_VALIDATE_INPUT == 1
     common::validate_finite_samples(samples);
+#endif
 
-    return bounds::make_tight_bound(indices, samples);
+    auto bound = bounds::make_tight_bound(indices, samples);
+
+#if FFCL_VALIDATE_INPUT == 1
+    // An integral tree squares the Manhattan distance in the feature type. The largest squared distance is the
+    // square of the box's Manhattan diameter, so one O(d) check here bounds every distance the tree computes.
+    if constexpr (std::is_integral_v<DataType>) {
+        if (indices.empty()) {
+            return bound;
+        }
+        auto diameter = std::uintmax_t{0};
+
+        for (const auto& segment : bound) {
+            const auto extent =
+                static_cast<std::uintmax_t>(segment.upper_bound()) - static_cast<std::uintmax_t>(segment.lower_bound());
+
+            if (diameter > std::numeric_limits<std::uintmax_t>::max() - extent) {
+                throw std::invalid_argument(
+                    "FFCL: the samples' Manhattan diameter is too large to square in the feature type. Use a wider "
+                    "feature type or floating point.");
+            }
+            diameter += extent;
+        }
+        const auto maximum = static_cast<std::uintmax_t>(std::numeric_limits<DataType>::max());
+
+        if (diameter != 0 && diameter > maximum / diameter) {
+            throw std::invalid_argument(
+                "FFCL: the samples' squared Manhattan distance overflows the feature type. Use a wider feature type "
+                "or floating point.");
+        }
+    }
+#endif
+
+    return bound;
 }
 
 template <mutable_indices_span Indices, tree_samples_view Samples>
@@ -281,6 +350,113 @@ auto KDTree<Indices, Samples>::samples_in_tree_order() const -> IndicesSpanType 
         return {};
     }
     return IndicesSpanType(leftmost->indices_.data(), indices_.size());
+}
+
+template <mutable_indices_span Indices, tree_samples_view Samples>
+template <typename Visitor>
+auto KDTree<Indices, Samples>::radius_search(const std::size_t sample_index,
+                                             const double      squared_radius,
+                                             Visitor&&         visitor) const -> bool {
+    if (!root_) {
+        return false;
+    }
+    auto visitor_ref = std::forward<Visitor>(visitor);
+
+    return visit_within_radius(root_, features(sample_index), squared_radius, visitor_ref);
+}
+
+template <mutable_indices_span Indices, tree_samples_view Samples>
+template <typename Query, typename Visitor>
+auto KDTree<Indices, Samples>::visit_within_radius(const NodePtr& node,
+                                                   const Query&   query,
+                                                   const double   squared_radius,
+                                                   Visitor&       visitor) const -> bool {
+    // every sample of the node is at least this far away: nothing of it is strictly within the radius
+    if (!(static_cast<double>(datastruct::bounds::squared_min_distance(query, node->bound_)) < squared_radius)) {
+        return false;
+    }
+    if (node->is_leaf()) {
+        // The query and the rows share the samples view's feature extent: with a static one every distance is the
+        // unrolled kernel of that count, with a run-time one the kernel is chosen per distance.
+        for (const auto index : node->indices_) {
+            const auto squared_distance =
+                common::math::heuristics::squared_auto_distance(query, features(static_cast<std::size_t>(index)));
+
+            if (static_cast<double>(squared_distance) < squared_radius && visitor(static_cast<std::size_t>(index))) {
+                return true;
+            }
+        }
+        return false;
+    }
+    const auto axis       = static_cast<std::size_t>(node->cut_axis_feature_index_);
+    const auto split      = node->cut_value_;
+    const bool go_left    = query[axis] < split;
+    const auto near_child = go_left ? node->left_ : node->right_;
+    const auto far_child  = go_left ? node->right_ : node->left_;
+
+    return visit_within_radius(near_child, query, squared_radius, visitor) ||
+           visit_within_radius(far_child, query, squared_radius, visitor);
+}
+
+template <mutable_indices_span Indices, tree_samples_view Samples>
+template <typename Visitor>
+auto KDTree<Indices, Samples>::k_nearest_neighbors(const std::size_t sample_index,
+                                                   const std::size_t k,
+                                                   Visitor&&         visitor) const -> void {
+    if (!root_ || k == 0) {
+        return;
+    }
+    // a max-heap of the k best candidates, the worst one at the front
+    auto nearest = std::vector<std::pair<double, std::size_t>>{};
+    nearest.reserve(k + 1);
+
+    visit_k_nearest(root_, features(sample_index), k, nearest);
+
+    std::sort(nearest.begin(), nearest.end());
+    for (const auto& [squared_distance, neighbour_index] : nearest) {
+        visitor(neighbour_index, squared_distance);
+    }
+}
+
+template <mutable_indices_span Indices, tree_samples_view Samples>
+template <typename Query>
+void KDTree<Indices, Samples>::visit_k_nearest(const NodePtr&                               node,
+                                               const Query&                                 query,
+                                               const std::size_t                            k,
+                                               std::vector<std::pair<double, std::size_t>>& nearest) const {
+    // once the heap holds k candidates, the furthest of them is the pruning radius
+    const auto worst_squared_distance =
+        nearest.size() < k ? std::numeric_limits<double>::infinity() : nearest.front().first;
+
+    if (!(static_cast<double>(datastruct::bounds::squared_min_distance(query, node->bound_)) <
+          worst_squared_distance)) {
+        return;
+    }
+    if (node->is_leaf()) {
+        for (const auto index : node->indices_) {
+            const auto neighbour_index = static_cast<std::size_t>(index);
+            const auto squared_distance =
+                static_cast<double>(common::math::heuristics::squared_auto_distance(query, features(neighbour_index)));
+
+            if (nearest.size() < k) {
+                nearest.emplace_back(squared_distance, neighbour_index);
+                std::push_heap(nearest.begin(), nearest.end());
+            } else if (squared_distance < nearest.front().first) {
+                std::pop_heap(nearest.begin(), nearest.end());
+                nearest.back() = {squared_distance, neighbour_index};
+                std::push_heap(nearest.begin(), nearest.end());
+            }
+        }
+        return;
+    }
+    const auto axis       = static_cast<std::size_t>(node->cut_axis_feature_index_);
+    const auto split      = node->cut_value_;
+    const bool go_left    = query[axis] < split;
+    const auto near_child = go_left ? node->left_ : node->right_;
+    const auto far_child  = go_left ? node->right_ : node->left_;
+
+    visit_k_nearest(near_child, query, k, nearest);
+    visit_k_nearest(far_child, query, k, nearest);
 }
 
 template <mutable_indices_span Indices, tree_samples_view Samples>

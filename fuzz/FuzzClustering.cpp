@@ -63,14 +63,14 @@ class Reader {
         const auto raw = byte();
 
         switch (raw) {
-            case 0xFF:
-                return std::numeric_limits<dType>::quiet_NaN();
-            case 0xFE:
-                return std::numeric_limits<dType>::infinity();
-            case 0xFD:
-                return -std::numeric_limits<dType>::infinity();
-            default:
-                break;
+        case 0xFF:
+            return std::numeric_limits<dType>::quiet_NaN();
+        case 0xFE:
+            return std::numeric_limits<dType>::infinity();
+        case 0xFD:
+            return -std::numeric_limits<dType>::infinity();
+        default:
+            break;
         }
         return static_cast<dType>(static_cast<int>(raw) - 128) / 16.0f;
     }
@@ -130,7 +130,7 @@ void check_labels(const Labels& labels, std::size_t n_samples) {
 }
 
 // DBSCAN: a core sample is never noise, and two core samples within eps share a label.
-void check_dbscan(const std::vector<dType>&        samples,
+void check_dbscan(const std::vector<dType>&       samples,
                   std::size_t                     n_samples,
                   std::size_t                     n_features,
                   dType                           radius,
@@ -183,10 +183,14 @@ extern "C" auto LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t siz
         value = reader.coordinate();
     }
 
-    // eps in [0.05, 4], min_samples in [0, 7], k in [1, 8]
+    // eps in [0.05, 4], min_samples in [0, 7], k in [0, 8]
     const auto radius      = static_cast<dType>(0.05 + static_cast<double>(reader.byte()) / 255.0 * 3.95);
     const auto min_samples = static_cast<std::size_t>(reader.byte() % 8);
-    const auto k           = 1 + static_cast<std::size_t>(reader.byte() % 8);
+    const auto k           = static_cast<std::size_t>(reader.byte() % 9);
+
+    const auto has_non_finite_coordinate = [&values]() {
+        return std::any_of(values.begin(), values.end(), [](const dType value) { return !std::isfinite(value); });
+    };
 
     const auto samples = ffcl::make_samples_view(values, n_features);
 
@@ -217,6 +221,9 @@ extern "C" auto LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t siz
             if (knn_buffer.size() > k || knn_buffer.size() > n_samples) {
                 __builtin_trap();
             }
+            if (k == 0 && !knn_buffer.empty()) {
+                __builtin_trap();
+            }
 
             auto radius_buffer = searcher(
                 ffcl::search::buffer::Unsorted(ffcl::datastruct::bounds::Ball(searcher.features(query_index), radius)));
@@ -233,9 +240,7 @@ extern "C" auto LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t siz
         // --- DBSCAN -----------------------------------------------------------------------------
         {
             auto dbscan = ffcl::DBSCAN<IndexerType>();
-            dbscan.set_options(typename ffcl::DBSCAN<IndexerType>::Options()
-                                   .radius(radius)
-                                   .min_samples(min_samples));
+            dbscan.set_options(typename ffcl::DBSCAN<IndexerType>::Options().radius(radius).min_samples(min_samples));
             const auto labels = dbscan.predict(samples);
             check_dbscan(values, n_samples, n_features, radius, min_samples, labels);
         }
@@ -244,7 +249,7 @@ extern "C" auto LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t siz
         {
             auto hdbscan = ffcl::HDBSCAN<IndexerType>();
             hdbscan.set_options(typename ffcl::HDBSCAN<IndexerType>::Options()
-                                    .k_nearest_neighbors(k)
+                                    .k_nearest_neighbors(std::max<std::size_t>(1, k))
                                     .min_cluster_size(1 + static_cast<std::size_t>(reader.byte()) % 8)
                                     .allow_single_cluster(true));
             const auto labels = hdbscan.predict(make_tree());
@@ -283,9 +288,14 @@ extern "C" auto LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t siz
             check_labels(kmedoids.predict(samples), n_samples);
         }
     } catch (const std::invalid_argument&) {
-        // non-finite coordinates: the documented contract, not a failure
+        // The only documented exception is the non-finite input rejection. On finite input the options are valid,
+        // so an invalid_argument there is a finding too.
+        if (!has_non_finite_coordinate()) {
+            __builtin_trap();
+        }
     } catch (const std::exception&) {
-        // any other exception is a finding the fuzzer should surface, but it is not a crash
+        // Every other exception (a length_error from a reserve, a runtime_error from Boruvka) is a finding.
+        __builtin_trap();
     }
     return 0;
 }

@@ -16,8 +16,9 @@ struct SingleLinkageClusterNode {
     using ValueType = Value;
 
     static_assert(sample_index<IndexType>, "SingleLinkageClusterNode: IndexType must be an unsigned integral type.");
-    static_assert(floating_feature_value<ValueType>,
-                  "SingleLinkageClusterNode: ValueType must be floating point (levels start at infinity, lambda = 1 / level).");
+    static_assert(
+        floating_feature_value<ValueType>,
+        "SingleLinkageClusterNode: ValueType must be floating point (levels start at infinity, lambda = 1 / level).");
 
     using NodeType = SingleLinkageClusterNode<IndexType, ValueType>;
     // The nodes are owned by their SingleLinkageClusterTree, in one contiguous array, and link to each other

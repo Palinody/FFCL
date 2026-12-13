@@ -46,11 +46,9 @@ if not commands:
 # the library itself rather than a generated one.
 command = next(c for c in commands if "ffcl.cpp" in c or "CompileCheck.cpp" in c)
 
-required = ["-std=c++", "-fopenmp"]
+required = ["-std=c++", "-fopenmp", "-Wall", "-Wextra", "-Werror", "-Wfatal-errors"]
 if build_type == "Debug":
     required += ["-O0", "-g", "-pg"]
-else:
-    required += ["-Wall", "-Wextra", "-Werror", "-Wfatal-errors"]
 
 level = {"Release": "-O3", "RelWithDebInfo": "-O2", "MinSizeRel": "-Os"}.get(build_type)
 if level:

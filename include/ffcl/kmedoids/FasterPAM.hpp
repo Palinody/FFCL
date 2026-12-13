@@ -30,14 +30,15 @@ namespace ffcl {
 template <typename Samples>
 class FasterPAM {
   public:
-    static_assert(floating_samples_view<Samples>,
-                  "FasterPAM: the samples must be a samples view (rank-2 row-major std::mdspan) of a floating point type.");
+    static_assert(
+        floating_samples_view<Samples>,
+        "FasterPAM: the samples must be a samples view (rank-2 row-major std::mdspan) of a floating point type.");
 
     using SamplesViewType = Samples;
     using DataType        = feature_type_t<Samples>;
 
-    using FirstVariantType   = datastruct::PairwiseDistanceMatrixDynamic<Samples>;
-    using SecondVariantType  = datastruct::PairwiseDistanceMatrix<Samples>;
+    using FirstVariantType  = datastruct::PairwiseDistanceMatrixDynamic<Samples>;
+    using SecondVariantType = datastruct::PairwiseDistanceMatrix<Samples>;
     // The precomputed matrix is the caller's, not a copy: at 10 000 samples it is 400 MB and copying it
     // per restart dominated the run.
     using SecondVariantReferenceType = std::reference_wrapper<const SecondVariantType>;
@@ -45,9 +46,7 @@ class FasterPAM {
 
     FasterPAM(const Samples& samples, const std::vector<std::size_t>& medoids);
 
-    FasterPAM(const Samples&                  samples,
-              const std::vector<std::size_t>& medoids,
-              const DataType&                 loss);
+    FasterPAM(const Samples& samples, const std::vector<std::size_t>& medoids, const DataType& loss);
 
     FasterPAM(const SecondVariantType& pairwise_distance_matrix, const std::vector<std::size_t>& medoids);
 
@@ -58,13 +57,15 @@ class FasterPAM {
     // A temporary matrix would be gone before the first swap pass, so it is refused at compile time.
     FasterPAM(SecondVariantType&& pairwise_distance_matrix, const std::vector<std::size_t>& medoids) = delete;
 
-    FasterPAM(SecondVariantType&&        pairwise_distance_matrix,
+    FasterPAM(SecondVariantType&&             pairwise_distance_matrix,
               const std::vector<std::size_t>& medoids,
               const DataType&                 loss) = delete;
 
     FasterPAM(const FasterPAM&) = delete;
 
     auto total_deviation() const;
+
+    auto medoids() const -> const std::vector<std::size_t>&;
 
     auto step();
 
@@ -85,9 +86,7 @@ class FasterPAM {
     struct Buffers {
         // `distance_of(sample, medoid_sample)` measures one pair.
         template <typename DistanceOf>
-        Buffers(std::size_t                     n_samples,
-                const std::vector<std::size_t>& medoids,
-                const DistanceOf&               distance_of);
+        Buffers(std::size_t n_samples, const std::vector<std::size_t>& medoids, const DistanceOf& distance_of);
 
         Buffers(const Buffers&) = delete;
 
@@ -125,8 +124,7 @@ auto FasterPAM<Samples>::candidate_distances(const std::size_t candidate_index) 
 }
 
 template <typename Samples>
-auto FasterPAM<Samples>::distance(const std::size_t left_index, const std::size_t right_index) const
-    -> DataType {
+auto FasterPAM<Samples>::distance(const std::size_t left_index, const std::size_t right_index) const -> DataType {
     if (std::holds_alternative<FirstVariantType>(storage_variant_)) {
         return std::get<FirstVariantType>(storage_variant_)(left_index, right_index);
     }
@@ -140,17 +138,14 @@ auto FasterPAM<Samples>::is_medoid(const std::size_t sample_index) const -> bool
 }
 
 template <typename Samples>
-FasterPAM<Samples>::FasterPAM(const Samples&                  samples,
-                                      const std::vector<std::size_t>& medoids)
+FasterPAM<Samples>::FasterPAM(const Samples& samples, const std::vector<std::size_t>& medoids)
   : FasterPAM<Samples>::FasterPAM(samples, medoids, common::infinity<DataType>()) {
     // compute initial loss
     loss_ = buffers_ptr_->initial_loss();
 }
 
 template <typename Samples>
-FasterPAM<Samples>::FasterPAM(const Samples&                  samples,
-                                      const std::vector<std::size_t>& medoids,
-                                      const DataType&                 loss)
+FasterPAM<Samples>::FasterPAM(const Samples& samples, const std::vector<std::size_t>& medoids, const DataType& loss)
   : storage_variant_{FirstVariantType(samples)}
   , n_samples_{std::get<FirstVariantType>(storage_variant_).n_rows()}
   , medoids_{medoids}
@@ -163,7 +158,7 @@ FasterPAM<Samples>::FasterPAM(const Samples&                  samples,
 
 template <typename Samples>
 FasterPAM<Samples>::FasterPAM(const SecondVariantType&        pairwise_distance_matrix,
-                                      const std::vector<std::size_t>& medoids)
+                              const std::vector<std::size_t>& medoids)
   : FasterPAM<Samples>::FasterPAM(pairwise_distance_matrix, medoids, common::infinity<DataType>()) {
     // compute initial loss
     loss_ = buffers_ptr_->initial_loss();
@@ -171,8 +166,8 @@ FasterPAM<Samples>::FasterPAM(const SecondVariantType&        pairwise_distance_
 
 template <typename Samples>
 FasterPAM<Samples>::FasterPAM(const SecondVariantType&        pairwise_distance_matrix,
-                                      const std::vector<std::size_t>& medoids,
-                                      const DataType&                 loss)
+                              const std::vector<std::size_t>& medoids,
+                              const DataType&                 loss)
   : storage_variant_{std::cref(pairwise_distance_matrix)}
   , n_samples_{pairwise_distance_matrix.n_rows()}
   , medoids_{medoids}
@@ -184,12 +179,45 @@ FasterPAM<Samples>::FasterPAM(const SecondVariantType&        pairwise_distance_
   , loss_{loss} {}
 
 template <typename Samples>
+auto FasterPAM<Samples>::medoids() const -> const std::vector<std::size_t>& {
+    return medoids_;
+}
+
+template <typename Samples>
 auto FasterPAM<Samples>::total_deviation() const {
     return loss_;
 }
 
 template <typename Samples>
 auto FasterPAM<Samples>::step() {
+    // With one medoid the second-nearest distance is the largest finite value, so the removal loss of the
+    // general swap formula overflows and no swap is ever accepted. The objective is then simply the sum of the
+    // distances to that one medoid, and the best sample is the one with the least total distance.
+    if (medoids_.size() == 1) {
+        auto best_medoid     = medoids_[0];
+        auto best_total_loss = std::numeric_limits<double>::infinity();
+
+        for (std::size_t candidate = 0; candidate < n_samples_; ++candidate) {
+            auto total_loss = 0.0;
+            for (std::size_t other_sample = 0; other_sample < n_samples_; ++other_sample) {
+                total_loss += static_cast<double>(distance(candidate, other_sample));
+            }
+            if (total_loss < best_total_loss) {
+                best_total_loss = total_loss;
+                best_medoid     = candidate;
+            }
+        }
+        if (best_medoid != medoids_[0]) {
+            medoids_[0]  = best_medoid;
+            buffers_ptr_ = std::make_unique<Buffers>(n_samples_,
+                                                     medoids_,
+                                                     [this](std::size_t sample_index, std::size_t medoid_sample_index) {
+                                                         return distance(medoid_sample_index, sample_index);
+                                                     });
+        }
+        loss_ = static_cast<DataType>(best_total_loss);
+        return medoids_;
+    }
     using SwapResultType = std::pair<DataType, std::size_t>;
 
     last_swap_position_ = kmedoids::eager_swap_loop<SwapResultType>(
@@ -231,8 +259,8 @@ auto FasterPAM<Samples>::find_best_swap(std::size_t medoid_candidate_index) cons
 
     for (std::size_t other_sample_index = 0; other_sample_index < n_samples_; ++other_sample_index) {
         // candidate_to_other_distance
-        const auto distance_oc = candidate_row ? candidate_row[other_sample_index]
-                                               : distance(medoid_candidate_index, other_sample_index);
+        const auto distance_oc =
+            candidate_row ? candidate_row[other_sample_index] : distance(medoid_candidate_index, other_sample_index);
 
         // other_sample_to_nearest_medoid_index
         const auto& index_1 = samples_to_nearest_medoid_indices[other_sample_index];
@@ -252,8 +280,7 @@ auto FasterPAM<Samples>::find_best_swap(std::size_t medoid_candidate_index) cons
         }
     }
     // i ← argmin(∆TD_i), with i: index of medoids elements
-    const auto [best_swap_index, best_swap_distance] =
-        common::math::statistics::get_min_index_value_pair(delta_td_mi);
+    const auto [best_swap_index, best_swap_distance] = common::math::statistics::get_min_index_value_pair(delta_td_mi);
 
     return std::make_pair(delta_td_xc + best_swap_distance, best_swap_index);
 }
@@ -271,9 +298,9 @@ auto FasterPAM<Samples>::swap_buffers(std::size_t medoid_candidate_index, std::s
 
     // The medoid at `best_swap_index` has just been replaced by `medoid_candidate_index`. Every sample
     // whose nearest or second nearest medoid was the replaced one has to be rescanned.
-    const auto rescan = [&](std::size_t other_sample_index,
-                            std::size_t excluded_index,
-                            std::size_t fallback_index,
+    const auto rescan = [&](std::size_t     other_sample_index,
+                            std::size_t     excluded_index,
+                            std::size_t     fallback_index,
                             const DataType& fallback_distance) {
         return ffcl::pam::utils::rescan_nearest_medoid<DataType>(
             medoids_.size(),
@@ -303,8 +330,8 @@ auto FasterPAM<Samples>::swap_buffers(std::size_t medoid_candidate_index, std::s
             continue;
         }
         // candidate_to_other_distance
-        const auto distance_oc = candidate_row ? candidate_row[other_sample_index]
-                                               : distance(medoid_candidate_index, other_sample_index);
+        const auto distance_oc =
+            candidate_row ? candidate_row[other_sample_index] : distance(medoid_candidate_index, other_sample_index);
 
         // nearest medoid is gone
         if (index_1 == best_swap_index) {
@@ -316,9 +343,10 @@ auto FasterPAM<Samples>::swap_buffers(std::size_t medoid_candidate_index, std::s
                 index_1    = index_2;
                 distance_1 = distance_2;
 
-                const auto [new_index, new_distance] = rescan(other_sample_index, index_1, best_swap_index, distance_oc);
-                index_2                              = new_index;
-                distance_2                           = new_distance;
+                const auto [new_index, new_distance] =
+                    rescan(other_sample_index, index_1, best_swap_index, distance_oc);
+                index_2    = new_index;
+                distance_2 = new_distance;
             }
         } else {
             // nearest not removed
@@ -334,9 +362,10 @@ auto FasterPAM<Samples>::swap_buffers(std::size_t medoid_candidate_index, std::s
 
             } else if (index_2 == best_swap_index) {
                 // second nearest was replaced
-                const auto [new_index, new_distance] = rescan(other_sample_index, index_1, best_swap_index, distance_oc);
-                index_2                              = new_index;
-                distance_2                           = new_distance;
+                const auto [new_index, new_distance] =
+                    rescan(other_sample_index, index_1, best_swap_index, distance_oc);
+                index_2    = new_index;
+                distance_2 = new_distance;
             }
         }
         loss += distance_1;
@@ -347,8 +376,8 @@ auto FasterPAM<Samples>::swap_buffers(std::size_t medoid_candidate_index, std::s
 template <typename Samples>
 template <typename DistanceOf>
 FasterPAM<Samples>::Buffers::Buffers(const std::size_t               n_samples,
-                                             const std::vector<std::size_t>& medoids,
-                                             const DistanceOf&               distance_of)
+                                     const std::vector<std::size_t>& medoids,
+                                     const DistanceOf&               distance_of)
   : samples_to_nearest_medoid_indices_(n_samples)
   , samples_to_second_nearest_medoid_indices_(n_samples)
   , samples_to_nearest_medoid_distances_(n_samples)
@@ -371,17 +400,18 @@ FasterPAM<Samples>::Buffers::Buffers(const std::size_t               n_samples,
 
 template <typename Samples>
 auto FasterPAM<Samples>::Buffers::initial_loss() const -> DataType {
-    return std::accumulate(
-        samples_to_nearest_medoid_distances_.begin(), samples_to_nearest_medoid_distances_.end(), DataType{});
+    return std::accumulate(samples_to_nearest_medoid_distances_.begin(),
+                           samples_to_nearest_medoid_distances_.end(),
+                           DataType{});
 }
 
 template <typename Samples>
 void FasterPAM<Samples>::Buffers::update_losses_with_closest_medoid_removal(std::size_t n_medoids) {
-    losses_with_closest_medoid_removal_ =
-        ffcl::pam::utils::compute_losses_with_closest_medoid_removal<DataType>(samples_to_nearest_medoid_indices_,
-                                                                         samples_to_nearest_medoid_distances_,
-                                                                         samples_to_second_nearest_medoid_distances_,
-                                                                         n_medoids);
+    losses_with_closest_medoid_removal_ = ffcl::pam::utils::compute_losses_with_closest_medoid_removal<DataType>(
+        samples_to_nearest_medoid_indices_,
+        samples_to_nearest_medoid_distances_,
+        samples_to_second_nearest_medoid_distances_,
+        n_medoids);
 }
 
 }  // namespace ffcl

@@ -49,7 +49,8 @@ TYPED_TEST(MathStatisticsTestFixture, ComputeMeanPerFeature) {
     const std::vector<DataType>  expected_mean = {4, 5, 6};
     static constexpr std::size_t n_features    = 3;
 
-    const auto result = ffcl::common::math::statistics::compute_mean_per_feature(ffcl::make_samples_view(data, n_features));
+    const auto result =
+        ffcl::common::math::statistics::compute_mean_per_feature(ffcl::make_samples_view(data, n_features));
 
     ASSERT_EQ(result.size(), n_features);
 
@@ -77,7 +78,8 @@ TYPED_TEST(MathStatisticsTestFixture, ComputeVariance) {
     const std::vector<DataType> data              = {1, 2, 3, 4, 5, 6, 7, 8, 9};
     const DataType              expected_variance = 7.5;
 
-    const auto result1 = ffcl::common::math::statistics::compute_variance_per_feature(ffcl::make_samples_view(data, 1))[0];
+    const auto result1 =
+        ffcl::common::math::statistics::compute_variance_per_feature(ffcl::make_samples_view(data, 1))[0];
     const auto result2 = ffcl::common::math::statistics::compute_variance(data);
 
     EXPECT_DOUBLE_EQ(result1, static_cast<DataType>(expected_variance));
@@ -91,12 +93,12 @@ TYPED_TEST(MathStatisticsTestFixture, ArgmaxVariancePerFeature) {
                                                                this->lower_bound_,
                                                                this->upper_bound_);
 
-        const auto var_per_feat =
-            ffcl::common::math::statistics::compute_variance_per_feature(ffcl::make_samples_view(data, this->n_features_));
+        const auto var_per_feat = ffcl::common::math::statistics::compute_variance_per_feature(
+            ffcl::make_samples_view(data, this->n_features_));
         const auto argmax1 = ffcl::common::math::statistics::argmax(var_per_feat);
 
-        const auto argmax2 =
-            ffcl::common::math::statistics::argmax_variance_per_feature(ffcl::make_samples_view(data, this->n_features_));
+        const auto argmax2 = ffcl::common::math::statistics::argmax_variance_per_feature(
+            ffcl::make_samples_view(data, this->n_features_));
 
         EXPECT_EQ(argmax1, argmax2);
     }
@@ -115,15 +117,19 @@ TYPED_TEST(MathStatisticsTestFixture, MaskedVarianceReadsEveryIndexedSample) {
     auto       indices = std::vector<std::size_t>{0, 1, 2};
     auto       mask    = std::vector<std::size_t>{0, 1};
 
-    const auto variance = ffcl::common::math::statistics::compute_variance_per_feature(
-        std::span<const std::size_t>(indices), ffcl::make_samples_view(data, 2), mask);
+    const auto variance =
+        ffcl::common::math::statistics::compute_variance_per_feature(std::span<const std::size_t>(indices),
+                                                                     ffcl::make_samples_view(data, 2),
+                                                                     mask);
 
     ASSERT_EQ(variance.size(), mask.size());
     EXPECT_NEAR(variance[0], 225.0, 1e-3) << "feature 0 spreads over the whole range";
     EXPECT_NEAR(variance[1], 16.0 / 3.0, 1e-3) << "feature 1 barely moves";
 
-    const auto argmax = ffcl::common::math::statistics::argmax_variance_per_feature(
-        std::span<const std::size_t>(indices), ffcl::make_samples_view(data, 2), mask);
+    const auto argmax =
+        ffcl::common::math::statistics::argmax_variance_per_feature(std::span<const std::size_t>(indices),
+                                                                    ffcl::make_samples_view(data, 2),
+                                                                    mask);
 
     EXPECT_EQ(argmax, 0u) << "the widest masked feature is the first one";
 }
@@ -137,35 +143,43 @@ TYPED_TEST(MathStatisticsTestFixture, TheThreeSelectionFormsAgree) {
     const auto indices = std::vector<std::size_t>{0, 1, 2, 3, 4, 5};
 
     // the first six samples of the array, i.e. the same selection the index range covers
-    const auto subset       = std::vector<DataType>(data.begin(), data.begin() + 12);
-    const auto full_mask    = std::vector<std::size_t>{0, 1};
-    const auto n_features   = std::size_t{2};
+    const auto subset     = std::vector<DataType>(data.begin(), data.begin() + 12);
+    const auto full_mask  = std::vector<std::size_t>{0, 1};
+    const auto n_features = std::size_t{2};
 
-    const auto mean_all     = ffcl::common::math::statistics::compute_mean_per_feature(ffcl::make_samples_view(subset, n_features));
-    const auto mean_indices = ffcl::common::math::statistics::compute_mean_per_feature(
-        std::span<const std::size_t>(indices), ffcl::make_samples_view(data, n_features));
-    const auto mean_masked = ffcl::common::math::statistics::compute_mean_per_feature(
-        std::span<const std::size_t>(indices), ffcl::make_samples_view(data, n_features), full_mask);
+    const auto mean_all =
+        ffcl::common::math::statistics::compute_mean_per_feature(ffcl::make_samples_view(subset, n_features));
+    const auto mean_indices =
+        ffcl::common::math::statistics::compute_mean_per_feature(std::span<const std::size_t>(indices),
+                                                                 ffcl::make_samples_view(data, n_features));
+    const auto mean_masked =
+        ffcl::common::math::statistics::compute_mean_per_feature(std::span<const std::size_t>(indices),
+                                                                 ffcl::make_samples_view(data, n_features),
+                                                                 full_mask);
 
     EXPECT_EQ(mean_all, mean_indices);
     EXPECT_EQ(mean_all, mean_masked);
 
     const auto variance_all =
         ffcl::common::math::statistics::compute_variance_per_feature(ffcl::make_samples_view(subset, n_features));
-    const auto variance_indices = ffcl::common::math::statistics::compute_variance_per_feature(
-        std::span<const std::size_t>(indices), ffcl::make_samples_view(data, n_features));
-    const auto variance_masked = ffcl::common::math::statistics::compute_variance_per_feature(
-        std::span<const std::size_t>(indices), ffcl::make_samples_view(data, n_features), full_mask);
+    const auto variance_indices =
+        ffcl::common::math::statistics::compute_variance_per_feature(std::span<const std::size_t>(indices),
+                                                                     ffcl::make_samples_view(data, n_features));
+    const auto variance_masked =
+        ffcl::common::math::statistics::compute_variance_per_feature(std::span<const std::size_t>(indices),
+                                                                     ffcl::make_samples_view(data, n_features),
+                                                                     full_mask);
 
     EXPECT_EQ(variance_all, variance_indices);
     EXPECT_EQ(variance_all, variance_masked);
 
     EXPECT_EQ(ffcl::common::math::statistics::argmax_variance_per_feature(ffcl::make_samples_view(subset, n_features)),
-              ffcl::common::math::statistics::argmax_variance_per_feature(
-                  std::span<const std::size_t>(indices), ffcl::make_samples_view(data, n_features)));
+              ffcl::common::math::statistics::argmax_variance_per_feature(std::span<const std::size_t>(indices),
+                                                                          ffcl::make_samples_view(data, n_features)));
     EXPECT_EQ(ffcl::common::math::statistics::argmax_variance_per_feature(ffcl::make_samples_view(subset, n_features)),
-              ffcl::common::math::statistics::argmax_variance_per_feature(
-                  std::span<const std::size_t>(indices), ffcl::make_samples_view(data, n_features), full_mask));
+              ffcl::common::math::statistics::argmax_variance_per_feature(std::span<const std::size_t>(indices),
+                                                                          ffcl::make_samples_view(data, n_features),
+                                                                          full_mask));
 }
 
 // Under a mask the largest-variance choice returns the feature the mask selects, not the position in the
@@ -179,8 +193,9 @@ TYPED_TEST(MathStatisticsTestFixture, MaskedArgmaxReturnsTheFeatureNotTheMaskPos
     // the mask lists feature 2 first and feature 1 second, so the widest is at mask position 0
     auto mask = std::vector<std::size_t>{2, 1};
 
-    EXPECT_EQ(ffcl::common::math::statistics::argmax_variance_per_feature(
-                  std::span<const std::size_t>(indices), ffcl::make_samples_view(data, 3), mask),
+    EXPECT_EQ(ffcl::common::math::statistics::argmax_variance_per_feature(std::span<const std::size_t>(indices),
+                                                                          ffcl::make_samples_view(data, 3),
+                                                                          mask),
               2u);
 }
 
@@ -189,8 +204,7 @@ TEST(MathStatisticsTest, LabelHistogram) {
     const auto labels = std::vector<std::size_t>{2, 2, 1, 0, 0, 1, 0, 2, 0, 5};
 
     // one bin past the largest label
-    EXPECT_EQ(ffcl::common::math::statistics::label_histogram(labels),
-              (std::vector<std::size_t>{4, 2, 3, 0, 0, 1}));
+    EXPECT_EQ(ffcl::common::math::statistics::label_histogram(labels), (std::vector<std::size_t>{4, 2, 3, 0, 0, 1}));
 
     // a fixed bin count keeps the empty bins at the end
     EXPECT_EQ(ffcl::common::math::statistics::label_histogram(labels, 8),

@@ -9,6 +9,7 @@
 #include <array>
 #include <cassert>
 #include <cstddef>
+#include <limits>
 #include <optional>
 #include <span>
 #include <type_traits>
@@ -17,8 +18,8 @@
 namespace ffcl::search::buffer {
 
 // A buffer's capacity when it has none: the k of the k-nearest-neighbours is "every candidate inside the
-// bound". The remaining capacity of such a buffer wraps around to the largest value, so it is never full.
-inline constexpr std::size_t kUnlimitedCapacity = 0;
+// bound". A capacity of zero is different: it keeps no candidate and prunes every subtree.
+inline constexpr std::size_t kUnlimitedCapacity = std::numeric_limits<std::size_t>::max();
 
 // What the base class needs to know about a derived buffer before the derived class is complete.
 template <typename DerivedBuffer>
@@ -119,6 +120,10 @@ class StaticBuffer {
         return max_capacity() - size();
     }
 
+    bool has_capacity() const {
+        return max_capacity_ != 0;
+    }
+
     bool empty() const {
         return indices_.empty();
     }
@@ -157,6 +162,9 @@ class StaticBuffer {
     // pressure alone.
     template <typename Box>
     [[gnu::noinline]] bool can_improve(const Box& box) const {
+        if (!has_capacity()) {
+            return false;
+        }
         const auto squared_lower_bound = datastruct::bounds::squared_min_distance(centroid(), box);
 
         if constexpr (kRanksBySquaredDistance) {
@@ -190,7 +198,9 @@ class StaticBuffer {
     // The same, reporting through `optional_parameter` the value every accepted candidate agreed on (the
     // union-find buffer reports the leaf's component), or `std::nullopt`.
     template <indices_span Indices, samples_view Samples, typename OptionalType>
-    void partial_search(const Indices& indices, const Samples& samples, std::optional<OptionalType>& optional_parameter) {
+    void partial_search(const Indices&               indices,
+                        const Samples&               samples,
+                        std::optional<OptionalType>& optional_parameter) {
         derived().partial_search_impl(indices, samples, optional_parameter);
     }
 
@@ -214,6 +224,9 @@ class StaticBuffer {
     // Admission and insertion of one candidate. The square root is only taken for a candidate that is actually
     // kept, so a rejected candidate costs no square root.
     void try_update_static_buffers(const IndexType& index_candidate, const DistanceType& ranking_candidate) {
+        if (!has_capacity()) {
+            return;
+        }
         // reject on the ranking value before the square root
         if (size() && !remaining_capacity() && !(ranking_candidate < furthest_ranking_)) {
             return;
@@ -247,13 +260,17 @@ class StaticBuffer {
     // One leaf scan with the feature count fixed to `NFeatures` (or the run-time count for `dynamic_extent`).
     template <std::size_t NFeatures, indices_span Indices, samples_view Samples>
     void scan_indices_n(const Indices& indices, const Samples& samples) {
+        if (!has_capacity()) {
+            return;
+        }
         using SampleValueType = feature_type_t<Samples>;
 
         const std::size_t n_features_value = NFeatures != dynamic_extent ? NFeatures : n_features(samples);
         const auto*       data             = samples.data_handle();
 
         const auto sample_of = [&](std::size_t sample_index) {
-            return std::span<const SampleValueType, NFeatures>(data + sample_index * n_features_value, n_features_value);
+            return std::span<const SampleValueType, NFeatures>(data + sample_index * n_features_value,
+                                                               n_features_value);
         };
         if constexpr (NFeatures != dynamic_extent && kRanksBySquaredDistance &&
                       std::is_same_v<SampleValueType, DistanceType>) {
@@ -273,7 +290,8 @@ class StaticBuffer {
             const auto squared_distance_of = [&](const std::size_t sample_index) {
                 if constexpr (std::is_floating_point_v<SampleValueType>) {
                     return common::math::heuristics::squared_euclidean_distance_n<NFeatures>(
-                        data + sample_index * n_features_value, query.data());
+                        data + sample_index * n_features_value,
+                        query.data());
                 } else {
                     return common::math::heuristics::squared_auto_distance(sample_of(sample_index), query);
                 }
@@ -342,6 +360,9 @@ class StaticBuffer {
     void insert_candidate(const IndexType&    index_candidate,
                           const DistanceType& ranking_candidate,
                           const DistanceType& distance_candidate) {
+        if (!has_capacity()) {
+            return;
+        }
         // the first candidate is always kept
         if (!size()) {
             closest_index_    = index_candidate;

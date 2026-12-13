@@ -3,11 +3,11 @@
 #include "ffcl/common/Views.hpp"
 
 #include <cstddef>
-#include "ffcl/common/Mdspan.hpp"
 #include <tuple>
 #include <vector>
+#include "ffcl/common/Mdspan.hpp"
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #include <omp.h>
 #endif
 
@@ -50,7 +50,7 @@ auto transpose_parallel_openmp(const Samples& samples) {
 
     static constexpr std::size_t kBlockSize = 64;
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for collapse(2)
 #endif
     for (std::size_t sample_index = 0; sample_index < n_rows; sample_index += kBlockSize) {
@@ -67,7 +67,7 @@ auto transpose_parallel_openmp(const Samples& samples) {
 
 template <samples_view Samples>
 auto transpose(const Samples& samples) {
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
     return transpose_parallel_openmp(samples);
 #else
     return transpose_sequential(samples);

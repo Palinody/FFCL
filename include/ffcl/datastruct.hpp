@@ -1,6 +1,7 @@
 #pragma once
 
-// The data structures: bounds, vectors, matrices, union-find, grids, trees, graphs and range images.
+// The data structures: bounds, matrices, union-find, grids, spanning trees and cluster trees. Range images and
+// their geometry live in <ffcl/range_image.hpp>.
 
 // Umbrella header: include this instead of the individual headers below.
 

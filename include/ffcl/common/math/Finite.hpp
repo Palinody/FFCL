@@ -4,9 +4,12 @@
 //
 // FFCL requires every sample coordinate to be finite. NaN and infinite coordinates are the caller's
 // responsibility to filter out before a call: a depth image or a stereo disparity map contains NaN at every
-// invalid pixel, and a clustering run over them has no meaningful answer. What the library does guarantee is
-// that such input never crashes, never hangs and never reaches undefined behaviour: the entry points check the
-// samples and throw `std::invalid_argument` instead.
+// invalid pixel, and a clustering run over them has no meaningful answer.
+//
+// With `FFCL_VALIDATE_INPUT` on (the default) the tree build and the fitting entry points check the samples and
+// throw `std::invalid_argument` instead of walking non-finite values through the tree, the grid or the MST. With
+// the option off the check compiles to nothing and non-finite input is the caller's precondition. Search query
+// points and an indexer the caller built are not checked.
 //
 // The check reads the exponent bits rather than calling `std::isfinite`. Under `-ffast-math` (which `-Ofast`
 // implies) the compiler may assume that no value is NaN or infinite and folds `std::isfinite()` and
@@ -20,6 +23,11 @@
 #include <cstring>
 #include <stdexcept>
 #include <type_traits>
+
+// Defined by CMake as 1 or 0. A translation unit that includes the headers without CMake keeps the check on.
+#if !defined(FFCL_VALIDATE_INPUT)
+#define FFCL_VALIDATE_INPUT 1
+#endif
 
 namespace ffcl::common {
 
@@ -48,9 +56,10 @@ auto is_finite_value(const T& value) noexcept -> bool {
 }
 
 // Throws `std::invalid_argument` on the first non-finite coordinate of a samples view. A no-op for integral
-// features, which cannot be non-finite.
+// features, which cannot be non-finite. Compiles to nothing when `FFCL_VALIDATE_INPUT` is 0.
 template <samples_view Samples>
 void validate_finite_samples(const Samples& samples) {
+#if FFCL_VALIDATE_INPUT == 1
     using DataType = feature_type_t<Samples>;
 
     if constexpr (std::is_floating_point_v<DataType>) {
@@ -67,6 +76,9 @@ void validate_finite_samples(const Samples& samples) {
     } else {
         (void)samples;
     }
+#else
+    (void)samples;
+#endif
 }
 
 }  // namespace ffcl::common

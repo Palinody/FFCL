@@ -47,10 +47,8 @@ TEST(DistancesTest, DistanceToSelfIsZero) {
 }
 
 TEST(DistancesTest, DistanceIsSymmetric) {
-    const auto forward =
-        heuristics::euclidean_distance(kLeft, kRight);
-    const auto backward =
-        heuristics::euclidean_distance(kRight, kLeft);
+    const auto forward  = heuristics::euclidean_distance(kLeft, kRight);
+    const auto backward = heuristics::euclidean_distance(kRight, kLeft);
 
     EXPECT_NEAR(forward, backward, 1e-6f);
 }
@@ -96,16 +94,31 @@ TEST(DistancesTest, StaticExtentKernelsMatchTheRunTimeOnes) {
             expected              = std::fma(difference, difference, expected);
         }
         if (n_features != 4 && n_features <= 3) {
-            EXPECT_DOUBLE_EQ(heuristics::squared_euclidean_distance(left, right), expected) << "n_features " << n_features;
+            EXPECT_DOUBLE_EQ(heuristics::squared_euclidean_distance(left, right), expected)
+                << "n_features " << n_features;
         }
         switch (n_features) {
-            case 1: expect_static_extent_matches<1>(left, right, expected); break;
-            case 2: expect_static_extent_matches<2>(left, right, expected); break;
-            case 3: expect_static_extent_matches<3>(left, right, expected); break;
-            case 4: expect_static_extent_matches<4>(left, right, expected); break;
-            case 5: expect_static_extent_matches<5>(left, right, expected); break;
-            case 6: expect_static_extent_matches<6>(left, right, expected); break;
-            default: expect_static_extent_matches<7>(left, right, expected); break;
+        case 1:
+            expect_static_extent_matches<1>(left, right, expected);
+            break;
+        case 2:
+            expect_static_extent_matches<2>(left, right, expected);
+            break;
+        case 3:
+            expect_static_extent_matches<3>(left, right, expected);
+            break;
+        case 4:
+            expect_static_extent_matches<4>(left, right, expected);
+            break;
+        case 5:
+            expect_static_extent_matches<5>(left, right, expected);
+            break;
+        case 6:
+            expect_static_extent_matches<6>(left, right, expected);
+            break;
+        default:
+            expect_static_extent_matches<7>(left, right, expected);
+            break;
         }
     }
 }
@@ -174,9 +187,8 @@ TEST(DistancesTest, NaNPropagatesThroughTheSquaredEuclideanDistance) {
 
     const auto squared_distance = heuristics::squared_euclidean_distance(with_nan, finite_sample);
 
-    EXPECT_TRUE(std::isnan(squared_distance))
-        << "the squared distance to a NaN sample is " << squared_distance
-        << "; if this fails the build is using -ffinite-math-only";
+    EXPECT_TRUE(std::isnan(squared_distance)) << "the squared distance to a NaN sample is " << squared_distance
+                                              << "; if this fails the build is using -ffinite-math-only";
 }
 
 // The library's own finiteness test reads the exponent bits, so it keeps working even when std::isnan() has

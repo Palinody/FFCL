@@ -26,7 +26,7 @@
 #include <utility>
 #include <vector>
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #include <omp.h>
 #endif
 
@@ -46,7 +46,7 @@ inline auto tries_from_environment() -> std::size_t {
 // The thread count a row really runs on, recorded in the measurement so that a merged matrix can tell a
 // one-thread row from a six-thread one.
 inline auto current_threads() -> std::size_t {
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
     return static_cast<std::size_t>(omp_get_max_threads());
 #else
     return 1;
@@ -117,9 +117,8 @@ inline auto time_workload(const std::function<void()>& workload, std::size_t tri
     std::sort(samples.begin(), samples.end());
 
     const auto mean   = std::accumulate(samples.begin(), samples.end(), 0.0) / static_cast<double>(samples.size());
-    const auto median = samples.size() % 2 == 1
-                            ? samples[samples.size() / 2]
-                            : 0.5 * (samples[samples.size() / 2 - 1] + samples[samples.size() / 2]);
+    const auto median = samples.size() % 2 == 1 ? samples[samples.size() / 2]
+                                                : 0.5 * (samples[samples.size() / 2 - 1] + samples[samples.size() / 2]);
 
     return {mean, median};
 }
@@ -128,14 +127,14 @@ inline auto json_escape(const std::string& value) -> std::string {
     auto escaped = std::string{};
     for (const auto character : value) {
         switch (character) {
-            case '"':
-                escaped += "\\\"";
-                break;
-            case '\\':
-                escaped += "\\\\";
-                break;
-            default:
-                escaped += character;
+        case '"':
+            escaped += "\\\"";
+            break;
+        case '\\':
+            escaped += "\\\\";
+            break;
+        default:
+            escaped += character;
         }
     }
     return escaped;
@@ -152,9 +151,9 @@ inline void emit_json_line(std::ostream& stream, const Measurement& measurement)
 }
 
 // Times `workload` and writes the resulting measurement to `stream`.
-inline void measure_and_emit(std::ostream&               stream,
-                            const Measurement&          template_measurement,
-                            const std::function<void()>& workload) {
+inline void measure_and_emit(std::ostream&                stream,
+                             const Measurement&           template_measurement,
+                             const std::function<void()>& workload) {
     auto measurement = template_measurement;
 
     const auto [mean, median] = time_workload(workload, measurement.tries);

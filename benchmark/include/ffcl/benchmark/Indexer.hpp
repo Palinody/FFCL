@@ -67,17 +67,17 @@ bool with_configured_view_type(std::size_t n_samples, std::size_t n_features, Fu
             }
         };
         switch (n_features) {
-            case 2:
-                call.template operator()<2>();
-                return true;
-            case 3:
-                call.template operator()<3>();
-                return true;
-            case 4:
-                call.template operator()<4>();
-                return true;
-            default:
-                return false;
+        case 2:
+            call.template operator()<2>();
+            return true;
+        case 3:
+            call.template operator()<3>();
+            return true;
+        case 4:
+            call.template operator()<4>();
+            return true;
+        default:
+            return false;
         }
     }
 }
@@ -143,8 +143,10 @@ auto make_indexer_options(std::size_t n_samples, std::size_t bucket_size) -> typ
 }
 
 template <samples_view Samples>
-auto make_indexer(std::vector<std::size_t>& indices, std::vector<float>& samples, std::size_t n_features, std::size_t bucket_size)
-    -> IndexerFor<Samples> {
+auto make_indexer(std::vector<std::size_t>& indices,
+                  std::vector<float>&       samples,
+                  std::size_t               n_features,
+                  std::size_t               bucket_size) -> IndexerFor<Samples> {
     return IndexerFor<Samples>(IndicesSpanFor<Samples>(indices.data(), indices.size()),
                                make_view<Samples>(samples, n_features),
                                make_indexer_options<Samples>(indices.size(), bucket_size));

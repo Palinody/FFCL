@@ -34,8 +34,8 @@ concept feature_value = std::is_arithmetic_v<std::remove_cv_t<T>> && !std::same_
 
 // Features a KD-tree can index: floating point or signed integral.
 template <typename T>
-concept tree_feature_value = feature_value<T> && (std::floating_point<std::remove_cv_t<T>> ||
-                                                  std::signed_integral<std::remove_cv_t<T>>);
+concept tree_feature_value =
+    feature_value<T> && (std::floating_point<std::remove_cv_t<T>> || std::signed_integral<std::remove_cv_t<T>>);
 
 // Features the clustering algorithms accept.
 template <typename T>

@@ -21,11 +21,21 @@ namespace {
 
 // 5 samples, 3 features.
 const std::vector<float> kData = {
-    0.0f, 0.0f, 0.0f,  //
-    1.0f, 0.0f, 0.0f,  //
-    0.0f, 1.0f, 0.0f,  //
-    0.0f, 0.0f, 1.0f,  //
-    2.0f, 2.0f, 2.0f,  //
+    0.0f,
+    0.0f,
+    0.0f,  //
+    1.0f,
+    0.0f,
+    0.0f,  //
+    0.0f,
+    1.0f,
+    0.0f,  //
+    0.0f,
+    0.0f,
+    1.0f,  //
+    2.0f,
+    2.0f,
+    2.0f,  //
 };
 
 constexpr std::size_t kNSamples  = 5;
@@ -51,9 +61,7 @@ static_assert(ffcl::common::math::heuristics::features_range<ffcl::row_span_t<Fe
 static_assert(ffcl::row_span_t<FeatureView>::extent == kNFeatures);
 
 // A column-major or rank-3 view is rejected at the interface, not at run time.
-static_assert(!ffcl::samples_view<std::mdspan<const float,
-                                               std::dextents<std::size_t, 2>,
-                                               std::layout_left>>);
+static_assert(!ffcl::samples_view<std::mdspan<const float, std::dextents<std::size_t, 2>, std::layout_left>>);
 static_assert(!ffcl::samples_view<std::mdspan<const float, std::dextents<std::size_t, 3>>>);
 
 // A tree over a column-major or rank-3 view does not compile.
@@ -73,7 +81,7 @@ auto knn_flat(const Samples& samples, std::size_t k) {
     for (std::size_t index = 0; index < indices.size(); ++index) {
         indices[index] = index;
     }
-    auto tree    = ffcl::datastruct::KDTree(std::span<std::size_t>(indices), samples);
+    auto tree     = ffcl::datastruct::KDTree(std::span<std::size_t>(indices), samples);
     auto searcher = ffcl::search::Searcher(tree);
 
     auto flat = std::vector<float>{};
@@ -156,14 +164,10 @@ TEST(ViewsTest, TreeLayoutAgreesAcrossExtents) {
     EXPECT_EQ(dynamic_tree.n_nodes(), fixed_tree.n_nodes());
 
     for (std::size_t feature_index = 0; feature_index < kNFeatures; ++feature_index) {
-        EXPECT_EQ(dynamic_tree.bound()[feature_index].lower_bound(),
-                  feature_tree.bound()[feature_index].lower_bound());
-        EXPECT_EQ(dynamic_tree.bound()[feature_index].lower_bound(),
-                  fixed_tree.bound()[feature_index].lower_bound());
-        EXPECT_EQ(dynamic_tree.bound()[feature_index].upper_bound(),
-                  feature_tree.bound()[feature_index].upper_bound());
-        EXPECT_EQ(dynamic_tree.bound()[feature_index].upper_bound(),
-                  fixed_tree.bound()[feature_index].upper_bound());
+        EXPECT_EQ(dynamic_tree.bound()[feature_index].lower_bound(), feature_tree.bound()[feature_index].lower_bound());
+        EXPECT_EQ(dynamic_tree.bound()[feature_index].lower_bound(), fixed_tree.bound()[feature_index].lower_bound());
+        EXPECT_EQ(dynamic_tree.bound()[feature_index].upper_bound(), feature_tree.bound()[feature_index].upper_bound());
+        EXPECT_EQ(dynamic_tree.bound()[feature_index].upper_bound(), fixed_tree.bound()[feature_index].upper_bound());
     }
 }
 
@@ -176,15 +180,15 @@ TEST(ViewsTest, DispatchChoosesTheSameKernel) {
     // A run-time count is dispatched through the comparison chain, and a count the chain covers is chosen.
     for (std::size_t n_features = 1; n_features <= 16; ++n_features) {
         auto dispatched = std::size_t{0};
-        ffcl::dispatch_n_features<ffcl::dynamic_extent>(
-            n_features, [&]<std::size_t NFeatures>() { dispatched = NFeatures; });
+        ffcl::dispatch_n_features<ffcl::dynamic_extent>(n_features,
+                                                        [&]<std::size_t NFeatures>() { dispatched = NFeatures; });
         EXPECT_EQ(dispatched, n_features);
     }
     // Above the chain the run-time kernel is the fallback.
     for (const auto n_features : {std::size_t{0}, std::size_t{17}, std::size_t{64}}) {
         auto generic = std::size_t{0};
-        ffcl::dispatch_n_features<ffcl::dynamic_extent>(
-            n_features, [&]<std::size_t NFeatures>() { generic = NFeatures; });
+        ffcl::dispatch_n_features<ffcl::dynamic_extent>(n_features,
+                                                        [&]<std::size_t NFeatures>() { generic = NFeatures; });
         EXPECT_EQ(generic, ffcl::dynamic_extent);
     }
 }

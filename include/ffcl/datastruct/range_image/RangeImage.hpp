@@ -43,8 +43,8 @@ inline constexpr bool is_floating_range_value_v =
 
 // Quantized ranges: unsigned integers, 0 is "no measurement", one unit is `scale` metres.
 template <typename T>
-inline constexpr bool                         is_quantized_range_value_v =
-    std::is_integral_v<std::remove_cv_t<T>>&& std::is_unsigned_v<std::remove_cv_t<T>> &&
+inline constexpr bool is_quantized_range_value_v =
+    std::is_integral_v<std::remove_cv_t<T>> && std::is_unsigned_v<std::remove_cv_t<T>> &&
     !std::is_same_v<std::remove_cv_t<T>, bool>;
 
 template <typename T>
@@ -52,21 +52,33 @@ inline constexpr bool is_range_value_v = is_floating_range_value_v<T> || is_quan
 
 // A per-pixel class id: an unsigned integer, 0 meaning "no class".
 template <typename T>
-inline constexpr bool                         is_mask_value_v =
-    std::is_integral_v<std::remove_cv_t<T>>&& std::is_unsigned_v<std::remove_cv_t<T>> &&
+inline constexpr bool is_mask_value_v =
+    std::is_integral_v<std::remove_cv_t<T>> && std::is_unsigned_v<std::remove_cv_t<T>> &&
     !std::is_same_v<std::remove_cv_t<T>, bool>;
 
-// Whether a double is a finite number, tested on its bits. FFCL is built with -Ofast, under which the compiler
+// The range value and mask value requirements above, as concepts, so a template parameter list can name them
+// and an unsatisfied argument names the concept in the error.
+template <typename T>
+concept range_value = is_range_value_v<T>;
+
+template <typename T>
+concept mask_value = is_mask_value_v<T>;
+
+// Whether a double is a finite number, tested on its bits. Under -ffast-math (which -Ofast implies) the compiler
 // assumes that NaN and infinity never occur: std::isfinite folds to true, and a comparison such as `!(x > 0)`
 // may be rewritten into one that a NaN passes. Every check of a caller-provided parameter goes through here.
-inline auto is_finite_number(double value) -> bool {
+//
+// The parameter is a reference, not a value. Under -ffast-math clang marks a `double` parameter `ninf nnan` and
+// then folds the bit test below to `true` for every argument, so the check would silently stop working. A
+// reference carries no such assumption.
+inline auto is_finite_number(const double& value) -> bool {
     auto bits = std::uint64_t{};
     std::memcpy(&bits, &value, sizeof(bits));
     return (bits & std::uint64_t{0x7ff0000000000000}) != std::uint64_t{0x7ff0000000000000};
 }
 
 // Whether a double is NaN, tested on its bits (see `is_finite_number`).
-inline auto is_nan_number(double value) -> bool {
+inline auto is_nan_number(const double& value) -> bool {
     auto bits = std::uint64_t{};
     std::memcpy(&bits, &value, sizeof(bits));
     return (bits & std::uint64_t{0x7fffffffffffffff}) > std::uint64_t{0x7ff0000000000000};
@@ -75,8 +87,7 @@ inline auto is_nan_number(double value) -> bool {
 // Whether a floating range value is a measurement: positive (sign bit clear), not zero, and finite (exponent not
 // all ones), tested on its bits for the reason given above.
 template <typename Float>
-    requires is_floating_range_value_v<Float>
-auto is_positive_finite(Float value) -> bool {
+requires is_floating_range_value_v<Float> auto is_positive_finite(const Float& value) -> bool {
     using Bits = std::conditional_t<sizeof(Float) == sizeof(std::uint32_t), std::uint32_t, std::uint64_t>;
 
     static_assert(sizeof(Bits) == sizeof(Float), "is_positive_finite: unsupported floating point width.");
@@ -110,12 +121,11 @@ class RangeImageView {
     // Floating point values are metres by default; quantized values have no meaningful default unit, so
     // their constructors require the scale.
     template <std::contiguous_iterator IteratorType>
-        requires is_floating_range_value_v<ValueType>
-    RangeImageView(IteratorType first, Index n_rows, Index n_columns)
+    requires is_floating_range_value_v<ValueType> RangeImageView(IteratorType first, Index n_rows, Index n_columns)
       : RangeImageView(first, n_rows, n_columns, 1.0) {}
 
     template <std::contiguous_iterator IteratorType>
-    RangeImageView(IteratorType first, Index n_rows, Index n_columns, double scale)
+    RangeImageView(IteratorType first, Index n_rows, Index n_columns, const double& scale)
       : data_{std::to_address(first)}
       , n_rows_{n_rows}
       , n_columns_{n_columns}
@@ -124,12 +134,11 @@ class RangeImageView {
     }
 
     template <std::contiguous_iterator IteratorType>
-        requires is_floating_range_value_v<ValueType>
-    RangeImageView(IteratorType first, IteratorType last, Index n_columns)
+    requires is_floating_range_value_v<ValueType> RangeImageView(IteratorType first, IteratorType last, Index n_columns)
       : RangeImageView(first, last, n_columns, 1.0) {}
 
     template <std::contiguous_iterator IteratorType>
-    RangeImageView(IteratorType first, IteratorType last, Index n_columns, double scale)
+    RangeImageView(IteratorType first, IteratorType last, Index n_columns, const double& scale)
       : data_{std::to_address(first)}
       , n_rows_{n_rows_of(first, last, n_columns)}
       , n_columns_{n_columns}
@@ -206,8 +215,8 @@ class RangeImageView {
         return static_cast<Index>(n_values / static_cast<std::size_t>(n_columns));
     }
 
-    static auto checked_scale(double scale) -> double {
-        // The finiteness is tested on the bits: under -Ofast the compiler assumes that NaN never occurs, so
+    static auto checked_scale(const double& scale) -> double {
+        // The finiteness is tested on the bits: under -ffast-math the compiler assumes that NaN never occurs, so
         // the comparisons alone let a NaN scale through.
         if (!is_finite_number(scale) || !(scale > 0.0)) {
             throw std::invalid_argument("RangeImageView: the scale must be a finite positive number of metres.");
@@ -329,7 +338,7 @@ auto make_range_image_view(IteratorType first, IteratorType last, std::type_iden
 
 // Quantized values need their scale, so it has no default here.
 template <typename Index = std::size_t, typename IteratorType>
-auto make_range_image_view(IteratorType first, IteratorType last, std::type_identity_t<Index> n_columns, double scale)
+auto make_range_image_view(IteratorType first, IteratorType last, std::type_identity_t<Index> n_columns, const double& scale)
     -> RangeImageView<typename std::iterator_traits<IteratorType>::value_type, Index> {
     return RangeImageView<typename std::iterator_traits<IteratorType>::value_type, Index>{first,
                                                                                           last,

@@ -53,9 +53,10 @@ TEST(BoruvkasAlgorithmTest, SpanningTreeOverTwoSquaresIsValid) {
     auto indices = Fixture::make_indices(data.size() / n_features);
     auto indexer = Fixture::make_kdtree(data, indices, n_features);
 
-    auto boruvkas_algorithm = ffcl::BoruvkasAlgorithm<decltype(indexer)>();
+    auto boruvkas_algorithm = ffcl::BoruvkasAlgorithm<ffcl::search::DualTreeTraverser<decltype(indexer)>>();
     boruvkas_algorithm.set_options(
-        typename ffcl::BoruvkasAlgorithm<decltype(indexer)>::Options().k_nearest_neighbors(2));
+        typename ffcl::BoruvkasAlgorithm<ffcl::search::DualTreeTraverser<decltype(indexer)>>::Options()
+            .k_nearest_neighbors(2));
 
     const auto mst = boruvkas_algorithm.make_tree_2(std::move(indexer));
 
@@ -74,9 +75,10 @@ TEST(BoruvkasAlgorithmTest, SingleTreeAndDualTreeAgreeOnTotalWeight) {
         auto  indices = Fixture::make_indices(n_samples);
         auto  indexer = Fixture::make_kdtree(data, indices, n_features);
 
-        auto boruvkas_algorithm = ffcl::BoruvkasAlgorithm<decltype(indexer)>();
+        auto boruvkas_algorithm = ffcl::BoruvkasAlgorithm<ffcl::search::DualTreeTraverser<decltype(indexer)>>();
         boruvkas_algorithm.set_options(
-            typename ffcl::BoruvkasAlgorithm<decltype(indexer)>::Options().k_nearest_neighbors(2));
+            typename ffcl::BoruvkasAlgorithm<ffcl::search::DualTreeTraverser<decltype(indexer)>>::Options()
+                .k_nearest_neighbors(2));
 
         const auto mst = use_dual_tree ? boruvkas_algorithm.make_tree_2(std::move(indexer))
                                        : boruvkas_algorithm.make_tree(std::move(indexer));
@@ -113,9 +115,10 @@ TEST(BoruvkasAlgorithmTest, SingleTreeIsExactAtLargeK) {
         auto indices = Fixture::make_indices(n_samples);
         auto indexer = Fixture::make_kdtree(data, indices, n_features);
 
-        auto boruvkas_algorithm = ffcl::BoruvkasAlgorithm<decltype(indexer)>();
+        auto boruvkas_algorithm = ffcl::BoruvkasAlgorithm<ffcl::search::DualTreeTraverser<decltype(indexer)>>();
         boruvkas_algorithm.set_options(
-            typename ffcl::BoruvkasAlgorithm<decltype(indexer)>::Options().k_nearest_neighbors(k));
+            typename ffcl::BoruvkasAlgorithm<ffcl::search::DualTreeTraverser<decltype(indexer)>>::Options()
+                .k_nearest_neighbors(k));
 
         const auto mst = use_dual_tree ? boruvkas_algorithm.make_tree_2(std::move(indexer))
                                        : boruvkas_algorithm.make_tree(std::move(indexer));
@@ -142,9 +145,10 @@ TEST(BoruvkasAlgorithmTest, KEqualsOneStillProducesAFiniteTree) {
     auto indices = Fixture::make_indices(data.size() / n_features);
     auto indexer = Fixture::make_kdtree(data, indices, n_features);
 
-    auto boruvkas_algorithm = ffcl::BoruvkasAlgorithm<decltype(indexer)>();
+    auto boruvkas_algorithm = ffcl::BoruvkasAlgorithm<ffcl::search::DualTreeTraverser<decltype(indexer)>>();
     boruvkas_algorithm.set_options(
-        typename ffcl::BoruvkasAlgorithm<decltype(indexer)>::Options().k_nearest_neighbors(1));
+        typename ffcl::BoruvkasAlgorithm<ffcl::search::DualTreeTraverser<decltype(indexer)>>::Options()
+            .k_nearest_neighbors(1));
 
     const auto mst = boruvkas_algorithm.make_tree_2(std::move(indexer));
 
@@ -166,12 +170,13 @@ auto make_deterministic_kdtree(std::vector<dType>& data, std::vector<std::size_t
     using SamplesType = std::remove_cvref_t<decltype(samples)>;
     using TreeType    = ffcl::datastruct::KDTree<IndicesType, SamplesType>;
 
-    return TreeType(IndicesType(indices),
-                    samples,
-                    typename TreeType::Options()
-                        .bucket_size(16)
-                        .axis_selection_policy(ffcl::datastruct::kdtree::policy::MaximumSpreadBuild<IndicesType, SamplesType>{})
-                        .splitting_rule_policy(ffcl::datastruct::kdtree::policy::MidpointRange<IndicesType, SamplesType>{}));
+    return TreeType(
+        IndicesType(indices),
+        samples,
+        typename TreeType::Options()
+            .bucket_size(16)
+            .axis_selection_policy(ffcl::datastruct::kdtree::policy::MaximumSpreadBuild<IndicesType, SamplesType>{})
+            .splitting_rule_policy(ffcl::datastruct::kdtree::policy::MidpointRange<IndicesType, SamplesType>{}));
 }
 
 template <std::size_t NFeatures>
@@ -179,8 +184,10 @@ auto sorted_mst(std::vector<dType> data, std::size_t n_features, std::size_t k, 
     auto indices = Fixture::make_indices(data.size() / n_features);
     auto indexer = make_deterministic_kdtree<NFeatures>(data, indices, n_features);
 
-    auto boruvkas_algorithm = ffcl::BoruvkasAlgorithm<decltype(indexer)>();
-    boruvkas_algorithm.set_options(typename ffcl::BoruvkasAlgorithm<decltype(indexer)>::Options().k_nearest_neighbors(k));
+    auto boruvkas_algorithm = ffcl::BoruvkasAlgorithm<ffcl::search::DualTreeTraverser<decltype(indexer)>>();
+    boruvkas_algorithm.set_options(
+        typename ffcl::BoruvkasAlgorithm<ffcl::search::DualTreeTraverser<decltype(indexer)>>::Options()
+            .k_nearest_neighbors(k));
 
     auto mst = use_dual_tree ? boruvkas_algorithm.make_tree_2(std::move(indexer))
                              : boruvkas_algorithm.make_tree(std::move(indexer));
@@ -233,6 +240,39 @@ TEST(MSTBuilderTest, MergingDisjointComponentsBuildsATree) {
 
     EXPECT_EQ(builder.n_components(), 1u);
     EXPECT_EQ(std::move(builder).minimum_spanning_tree().size(), 3u);
+}
+
+// Fewer than two samples have no edge. The builder used to reserve `n - 1`, which wraps at zero and throws
+// from vector::reserve.
+TEST(BoruvkasAlgorithmTest, EmptyAndSingleSampleInputsGiveAnEmptyTree) {
+    constexpr auto n_features = std::size_t{2};
+
+    for (const auto n_samples : {std::size_t{0}, std::size_t{1}}) {
+        auto data    = std::vector<dType>(n_samples * n_features, 0.0f);
+        auto indices = Fixture::make_indices(n_samples);
+        auto samples = ffcl::make_samples_view(data, n_features);
+
+        using IndexerType = ffcl::datastruct::KDTree<std::span<std::size_t>, decltype(samples)>;
+        using OptionsType = typename IndexerType::Options;
+
+        for (const bool use_dual_tree : {true, false}) {
+            auto indexer =
+                IndexerType(std::span<std::size_t>(indices), samples, OptionsType().bucket_size(8).max_depth(16));
+            auto boruvka = ffcl::BoruvkasAlgorithm<ffcl::search::DualTreeTraverser<IndexerType>>();
+
+            const auto mst =
+                use_dual_tree ? boruvka.make_tree_2(std::move(indexer)) : boruvka.make_tree(std::move(indexer));
+
+            EXPECT_TRUE(mst.empty()) << "n_samples " << n_samples << (use_dual_tree ? ", dual tree" : ", single tree");
+        }
+    }
+}
+
+TEST(MSTBuilderTest, ZeroSamplesConstructsWithoutReservingAWrappedCount) {
+    auto builder = ffcl::MSTBuilder<std::size_t, dType>(0);
+
+    EXPECT_EQ(builder.n_components(), 0u);
+    EXPECT_TRUE(std::move(builder).minimum_spanning_tree().empty());
 }
 
 }  // namespace

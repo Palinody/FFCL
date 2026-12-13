@@ -36,8 +36,8 @@ class WithUnionFind : public StaticBuffer<WithUnionFind<Bound>> {
     WithUnionFind(typename BoundType::CentroidType query,
                   const UnionFindType&             union_find,
                   const IndexType&                 query_representative,
-                  IndexType                        max_capacity = kUnlimitedCapacity)
-        requires std::constructible_from<BoundType, typename BoundType::CentroidType>
+                  IndexType                        max_capacity =
+                      kUnlimitedCapacity) requires std::constructible_from<BoundType, typename BoundType::CentroidType>
       : WithUnionFind(BoundType(query), union_find, query_representative, max_capacity) {}
 
     // Rank the candidates by their mutual reachability distance: the largest of their distance to the query and
@@ -72,8 +72,9 @@ class WithUnionFind : public StaticBuffer<WithUnionFind<Bound>> {
         if (!core_distances_ptr_) {
             return distance_candidate;
         }
-        return common::math::heuristics::mutual_reachability_distance(
-            distance_candidate, core_distances_ptr_[query_index_], core_distances_ptr_[index_candidate]);
+        return common::math::heuristics::mutual_reachability_distance(distance_candidate,
+                                                                      core_distances_ptr_[query_index_],
+                                                                      core_distances_ptr_[index_candidate]);
     }
 
     void update_impl(const IndexType& index_candidate, const DistanceType& squared_distance_candidate) {
@@ -83,7 +84,8 @@ class WithUnionFind : public StaticBuffer<WithUnionFind<Bound>> {
         }
         const auto candidate_distance = common::math::heuristics::distance_from_squared(squared_distance_candidate);
 
-        this->try_update_static_buffers(index_candidate, mutual_reachability_distance(index_candidate, candidate_distance));
+        this->try_update_static_buffers(index_candidate,
+                                        mutual_reachability_distance(index_candidate, candidate_distance));
     }
 
     template <indices_span Indices, samples_view Samples>

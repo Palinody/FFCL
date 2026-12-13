@@ -30,7 +30,11 @@ class MSTBuilder {
       : minimum_spanning_tree_{}
       , union_find_{UnionFindType(n_samples)}
       , n_components_{n_samples} {
-        minimum_spanning_tree_.reserve(n_samples - 1);
+        // A tree over n samples has n - 1 edges. The subtraction wraps for an empty input, so reserve only when
+        // there is an edge to reserve for.
+        if (n_samples > 1) {
+            minimum_spanning_tree_.reserve(n_samples - 1);
+        }
     }
 
     constexpr std::size_t n_components() const {

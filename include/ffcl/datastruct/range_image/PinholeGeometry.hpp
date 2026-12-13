@@ -11,7 +11,7 @@
 // Unlike a spherical grid, the angle between two neighbouring rays changes from pixel to pixel (it shrinks
 // away from the principal point), so `kColumnInvariant` is false. The columns never wrap.
 //
-// The intrinsics are checked on their bits (`is_finite_number`): FFCL is built with -Ofast, under which a
+// The intrinsics are checked on their bits (`is_finite_number`): under -ffast-math (which -Ofast implies) a
 // comparison alone lets a NaN focal length through.
 
 #include "ffcl/datastruct/range_image/RangeImage.hpp"

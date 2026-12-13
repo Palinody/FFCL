@@ -16,8 +16,8 @@
 #include <cstddef>
 #include <numeric>
 #include <span>
-#include <type_traits>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 namespace ffcl::fixtures {
@@ -127,9 +127,8 @@ inline auto uniform_samples(std::size_t n_samples,
 
 // The squared Euclidean distance between two samples of a flat array, written without the library on
 // purpose: it is the oracle the library's own distances are checked against.
-inline auto reference_squared_euclidean_distance(const float*    left,
-                                                 const float*    right,
-                                                 std::size_t     n_features) -> float {
+inline auto reference_squared_euclidean_distance(const float* left, const float* right, std::size_t n_features)
+    -> float {
     auto squared_distance = 0.0F;
 
     for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
@@ -143,20 +142,17 @@ inline auto reference_euclidean_distance(const float* left, const float* right, 
     return std::sqrt(reference_squared_euclidean_distance(left, right, n_features));
 }
 
-// Build the tree over `data`, set the options and predict, in one call. Seven DBSCAN tests used to spell
-// this out by hand.
+// Set the options and predict, in one call, through the dispatcher: the grid up to its feature limit, the
+// tree above it. Seven DBSCAN tests used to spell this out by hand.
 template <typename DataType = float>
-auto run_dbscan(std::vector<DataType>& data,
-                std::size_t            n_features,
-                DataType               radius,
-                std::size_t            min_samples) -> std::vector<std::size_t> {
-    auto indices = make_indices(data.size() / n_features);
-    auto indexer = make_kdtree(data, indices, n_features);
+auto run_dbscan(std::vector<DataType>& data, std::size_t n_features, DataType radius, std::size_t min_samples)
+    -> std::vector<std::size_t> {
+    const auto samples = make_samples_view(data, n_features);
 
-    auto dbscan = DBSCAN<decltype(indexer)>();
-    dbscan.set_options(typename DBSCAN<decltype(indexer)>::Options().radius(radius).min_samples(min_samples));
+    auto dbscan = DBSCAN<>();
+    dbscan.set_options(DBSCAN<>::Options().radius(static_cast<double>(radius)).min_samples(min_samples));
 
-    return dbscan.predict(std::move(indexer));
+    return dbscan.predict(samples);
 }
 
 // Number of distinct non-noise labels. `noise_label` is excluded from the count.
@@ -227,6 +223,27 @@ inline auto two_pairs_mst() -> MSTType {
 // One side of 3 samples merged at 1.5 and one side of 2 samples merged at 1.0, bridged at 8.0.
 inline auto lopsided_mst() -> MSTType {
     return make_mst({{1, 0, 1.0F}, {1, 2, 1.5F}, {3, 4, 1.0F}, {1, 3, 8.0F}});
+}
+
+// Two groups of four merged tightly at 2.5 to 2.7, each joined by a runt at 2.8, the two sides merged at
+// 2.9, and two more runts joining the result at 3.0 and 3.1. The merges sit close together, so both groups
+// die almost as soon as they are born and the root outlives them: it is the only stable cluster. The two
+// runts that join the root last fall out of it before it splits, so they are the samples `min_cluster_size`
+// prunes from it.
+//
+//   {0,1,2,3} 2.5-2.7 + 8 at 2.8 -> P      {4,5,6,7} 2.5-2.7 + 9 at 2.8 -> Q
+//   P + Q at 2.9 -> M (the root's last event)      M + 10 at 3.0, + 11 at 3.1 -> root
+inline auto root_with_pruned_runts_mst() -> MSTType {
+    return make_mst({
+        // clang-format off
+        {0, 1, 2.5F}, {1, 2, 2.6F}, {2, 3, 2.7F},
+        {4, 5, 2.5F}, {5, 6, 2.6F}, {6, 7, 2.7F},
+        {0, 8, 2.8F}, {4, 9, 2.8F},
+        {0, 4, 2.9F},
+        {0, 10, 3.0F},
+        {0, 11, 3.1F},
+        // clang-format on
+    });
 }
 
 }  // namespace ffcl::fixtures

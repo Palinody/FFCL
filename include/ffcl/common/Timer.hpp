@@ -4,7 +4,7 @@
 #include <chrono>
 #include <thread>
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #include <omp.h>
 #endif
 
@@ -22,7 +22,7 @@ class Timer {
   public:
     Timer();
 
-    inline auto get_now() const;
+    inline static auto get_now();
 
     inline void reset();
 
@@ -44,7 +44,7 @@ Timer<DurationType>::Timer()
   : timestamp_{get_now()} {}
 
 template <typename DurationType>
-auto Timer<DurationType>::get_now() const {
+auto Timer<DurationType>::get_now() {
     return std::chrono::duration_cast<DurationType>(ClockType::now().time_since_epoch()).count();
 }
 
