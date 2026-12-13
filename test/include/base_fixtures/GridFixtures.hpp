@@ -17,8 +17,8 @@
 
 namespace ffcl::fixtures::grid {
 
-using GridType    = datastruct::grid::SparseGrid<std::vector<float>::iterator, float>;
-using StencilType = datastruct::grid::CellStencil;
+using GridType      = datastruct::grid::SparseGrid<std::vector<float>::iterator>;
+using StencilType   = datastruct::grid::CellStencil;
 using AdjacencyType = datastruct::grid::CellAdjacency<GridType>;
 
 // The shared deterministic generator, re-exported so the grid tests read the same as the others.

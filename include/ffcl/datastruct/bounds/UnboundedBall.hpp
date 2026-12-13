@@ -84,7 +84,8 @@ template <typename OtherFeaturesIterator>
 constexpr auto UnboundedBall<Value, NFeatures>::distance_to_centroid_impl(
     const OtherFeaturesIterator& other_features_range_first,
     const OtherFeaturesIterator& other_features_range_last) const {
-    assert(centroid_.size() == std::distance(other_features_range_first, other_features_range_last));
+    assert(centroid_.size() ==
+           static_cast<std::size_t>(std::distance(other_features_range_first, other_features_range_last)));
     return common::math::heuristics::auto_distance(other_features_range_first,
                                                    other_features_range_last,
                                                    centroid_.begin(),
@@ -96,7 +97,8 @@ template <typename OtherFeaturesIterator>
 constexpr auto UnboundedBall<Value, NFeatures>::compute_distance_to_centroid_if_within_bounds_impl(
     const OtherFeaturesIterator& other_features_range_first,
     const OtherFeaturesIterator& other_features_range_last) const {
-    assert(centroid_.size() == std::distance(other_features_range_first, other_features_range_last));
+    assert(centroid_.size() ==
+           static_cast<std::size_t>(std::distance(other_features_range_first, other_features_range_last)));
     return std::optional<ValueType>(distance_to_centroid_impl(other_features_range_first, other_features_range_last));
 }
 
@@ -105,7 +107,8 @@ template <typename OtherFeaturesIterator>
 constexpr auto UnboundedBall<Value, NFeatures>::squared_distance_to_centroid_impl(
     const OtherFeaturesIterator& other_features_range_first,
     const OtherFeaturesIterator& other_features_range_last) const {
-    assert(centroid_.size() == std::distance(other_features_range_first, other_features_range_last));
+    assert(centroid_.size() ==
+           static_cast<std::size_t>(std::distance(other_features_range_first, other_features_range_last)));
     return common::math::heuristics::squared_auto_distance(other_features_range_first,
                                                            other_features_range_last,
                                                            centroid_.begin(),
@@ -214,7 +217,8 @@ template <typename OtherFeaturesIterator>
 constexpr auto UnboundedBallView<FeaturesIterator>::distance_to_centroid_impl(
     const OtherFeaturesIterator& other_features_range_first,
     const OtherFeaturesIterator& other_features_range_last) const {
-    assert(n_features_impl() == std::distance(other_features_range_first, other_features_range_last));
+    assert(n_features_impl() ==
+           static_cast<std::size_t>(std::distance(other_features_range_first, other_features_range_last)));
     return common::math::heuristics::auto_distance(other_features_range_first,
                                                    other_features_range_last,
                                                    centroid_features_range_first_,
@@ -226,7 +230,8 @@ template <typename OtherFeaturesIterator>
 constexpr auto UnboundedBallView<FeaturesIterator>::compute_distance_to_centroid_if_within_bounds_impl(
     const OtherFeaturesIterator& other_features_range_first,
     const OtherFeaturesIterator& other_features_range_last) const {
-    assert(n_features_impl() == std::distance(other_features_range_first, other_features_range_last));
+    assert(n_features_impl() ==
+           static_cast<std::size_t>(std::distance(other_features_range_first, other_features_range_last)));
     return std::optional<ValueType>(distance_to_centroid_impl(other_features_range_first, other_features_range_last));
 }
 
@@ -235,7 +240,8 @@ template <typename OtherFeaturesIterator>
 constexpr auto UnboundedBallView<FeaturesIterator>::squared_distance_to_centroid_impl(
     const OtherFeaturesIterator& other_features_range_first,
     const OtherFeaturesIterator& other_features_range_last) const {
-    assert(n_features_impl() == std::distance(other_features_range_first, other_features_range_last));
+    assert(n_features_impl() ==
+           static_cast<std::size_t>(std::distance(other_features_range_first, other_features_range_last)));
     return common::math::heuristics::squared_auto_distance(other_features_range_first,
                                                            other_features_range_last,
                                                            centroid_features_range_first_,

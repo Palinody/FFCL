@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ffcl/common/Utils.hpp"
+#include "ffcl/common/math/Finite.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 
 #include <algorithm>
@@ -12,7 +13,7 @@
 #include <iomanip>  // std::setw, std::fixed
 #include <iostream>
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #include <omp.h>
 #endif
 
@@ -101,6 +102,11 @@ template <typename SamplesIterator>
 auto PairwiseDistanceMatrix<SamplesIterator>::compute_pairwise_distances(const SamplesIterator& samples_range_first,
                                                                          const SamplesIterator& samples_range_last,
                                                                          std::size_t            n_features) {
+#if FFCL_VALIDATE_INPUT == 1
+    // a NaN or infinite coordinate would poison a whole row and column of the matrix
+    common::validate_finite_samples(samples_range_first, samples_range_last);
+#endif
+
     const std::size_t n_samples = common::get_n_samples(samples_range_first, samples_range_last, n_features);
 
     // The diagonal stays zero, which is what the value initialisation writes.
@@ -110,7 +116,7 @@ auto PairwiseDistanceMatrix<SamplesIterator>::compute_pairwise_distances(const S
 
     // Every entry is computed once and written to both halves. A block writes the tiles below and on the
     // diagonal only, so no two threads ever write the same entry.
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(dynamic, 1)
 #endif
     for (std::size_t row_block = 0; row_block < n_blocks; ++row_block) {

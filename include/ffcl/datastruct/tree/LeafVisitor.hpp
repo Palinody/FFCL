@@ -11,10 +11,7 @@ namespace ffcl::datastruct {
 // `label_of(node, label)` returns the label the node passes to its children, `on_leaf(leaf, label)` is
 // called for every leaf with the label the walk carried down to it.
 template <typename NodePtr, typename LabelType, typename LabelOf, typename OnLeaf>
-void visit_leaves_with_label(const NodePtr&  node,
-                             LabelType       label,
-                             const LabelOf&  label_of,
-                             const OnLeaf&   on_leaf) {
+void visit_leaves_with_label(const NodePtr& node, LabelType label, const LabelOf& label_of, const OnLeaf& on_leaf) {
     if (!node) {
         return;
     }

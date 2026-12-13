@@ -122,7 +122,7 @@ def governor():
 
 def fmt_ms(value):
     if value is None:
-        return "—"
+        return "-"
     if value >= 100:
         return f"{value:.0f}"
     if value >= 10:
@@ -139,7 +139,7 @@ def row_label(algorithm, k, row=None):
     label = f"{algorithm} k={k}" if k else algorithm
     if row is not None:
         references = row[1:-1]
-        if all(cell == "—" or cell.endswith("†") for cell in references):
+        if all(cell == "-" or cell.endswith("†") for cell in references):
             label += " ‡"
     return label
 
@@ -205,11 +205,11 @@ def row_cells(cells, algorithm, k, dim, n, threads):
     # FFCL's own column keeps the absolute time.
     contended = False
 
-    row = [f"1.00 ({fmt_ms(ffcl_ms)} ms)" if ffcl_ms is not None else "—"]
+    row = [f"1.00 ({fmt_ms(ffcl_ms)} ms)" if ffcl_ms is not None else "-"]
     for library in REFERENCE_ORDER:
         library_ms = value(cells, library, algorithm, k, dim, n, threads)
         if library_ms is None or ffcl_ms is None or (library, algorithm) in matrix.INCOMPLETE:
-            row.append("—")
+            row.append("-")
             continue
         ratio = library_ms / ffcl_ms
         text  = f"{ratio:.2f}"
@@ -223,7 +223,7 @@ def row_cells(cells, algorithm, k, dim, n, threads):
         row.append(text)
 
     if best is None or not contended:
-        row.append("—")
+        row.append("-")
     else:
         row.append(f"**{matrix.SHORT[best[0]]}** ({best[1]:.2f}×, {fmt_ms(best[2])} ms)")
     return row
@@ -326,7 +326,7 @@ def findings(cells):
         out.append("")
 
     # Head to head per row, the geometric mean of library/ffcl over every measured cell, in the same
-    # direction as the tables: below 1 means FFCL is faster.
+    # direction as the tables: below 1 means the library is faster.
     out.append("### By workload")
     out.append("")
     out.append("| workload | against | mean ratio (library ÷ FFCL) | cells |")
@@ -349,7 +349,7 @@ def findings(cells):
                 )
     out.append("")
     out.append(
-        "A ratio below 1 means FFCL is faster than that library on those rows, above 1 slower — the "
+        "A ratio below 1 means that library is faster than FFCL on those rows, above 1 slower; the "
         "same direction as the tables."
     )
     out.append("")
@@ -421,8 +421,8 @@ def main():
         "`kmedoids` and the single-tree MST are capped at 5 000 samples."
     )
     lines.append(
-        "- **Leaf size**: each library's own default. FFCL's is `max(16, sqrt(n)/3)` — 33 at 10 000 "
-        "samples — and the reference adapters use 40. mlpack's DBSCAN cannot be set and stays at its "
+        "- **Leaf size**: each library's own default. FFCL's is `max(16, sqrt(n)/3)` - 33 at 10 000 "
+        "samples; and the reference adapters use 40. mlpack's DBSCAN cannot be set and stays at its "
         "own 20; `clustering`'s DBSCAN honours 40 through its range-index template but its HDBSCAN MST "
         "backends hardcode 64 (Boruvka) and 16 (Prim); `eleobert` hardcodes 10."
     )
@@ -442,7 +442,7 @@ def main():
         "radius 0.5 with `min_pts` = 5 (FFCL at `min_samples` = 4); HDBSCAN `min_cluster_size` = 20; "
         "KMeans 8 centroids; KMedoids 8 medoids, FasterPAM. `k` is the mutual-reachability k of the "
         "MST, dendrogram, condensed and HDBSCAN rows only. The KMeans rows are **not** a "
-        "like-for-like workload — see the note under the tables."
+        "like-for-like workload; see the note under the tables."
     )
     lines.append(
         "- **† marks a partial row**: the library produces a result for the same stage but with a "
@@ -518,7 +518,7 @@ def main():
         "| sklearn | k-means++, `n_init` = 1 | `max_iter` = 100 | centroid shift ≤ `tol` = 1e-4 | double |"
     )
     lines.append(
-        "| mlpack | random sampled points (`SampleInitialization`, the `mlpack::KMeans<>` default — "
+        "| mlpack | random sampled points (`SampleInitialization`, the `mlpack::KMeans<>` default - "
         "**not** k-means++) | `max_iterations` = 1000 | centroid shift norm ≤ 1e-5 | double |"
     )
     lines.append(

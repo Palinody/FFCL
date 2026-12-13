@@ -41,7 +41,7 @@ namespace {
 // The DBSCAN row honours the suite's leaf 40 through the range-index template parameter; the
 // HDBSCAN MST backends hardcode their own leaf (64 for Boruvka, 16 for Prim), so those rows use the
 // library default.
-using Leaf40Tree = clustering::KDTree<float, clustering::KDTreeDistanceType::kEucledian, 40>;
+using Leaf40Tree   = clustering::KDTree<float, clustering::KDTreeDistanceType::kEucledian, 40>;
 using Leaf40DBSCAN = clustering::DBSCAN<float, Leaf40Tree>;
 
 auto to_ndarray(const Dataset& dataset) -> clustering::NDArray<float, 2> {
@@ -58,55 +58,87 @@ auto make_pool(std::size_t threads) -> clustering::math::Pool {
     return clustering::math::Pool{threads > 1 ? &clustering::math::sharedPool(threads) : nullptr};
 }
 
-void run_clustering(const Dataset& dataset, const char* workload, std::size_t threads, std::size_t k,
-                    std::size_t leaf) {
+void run_clustering(const Dataset& dataset,
+                    const char*    workload,
+                    std::size_t    threads,
+                    std::size_t    k,
+                    std::size_t    leaf) {
     const auto points = to_ndarray(dataset);
 
     if (std::strcmp(workload, "dbscan") == 0) {
-        measure("clustering", "dbscan", "full", dataset, leaf, threads, [&] {
-            // minPts counts the point itself, so 5 is the references' min_pts = 5 (FFCL's
-            // min_samples = 4 with its strictly-greater core test).
-            auto dbscan = Leaf40DBSCAN{kRadius, kMinSamples, threads};
-            dbscan.run(points);
-            if (dbscan.labels().dim(0) != dataset.n_samples) std::abort();
-        }, "radius=0.5 min_pts=5 (self included) leaf=" + std::to_string(leaf));
+        measure(
+            "clustering",
+            "dbscan",
+            "full",
+            dataset,
+            leaf,
+            threads,
+            [&] {
+                // minPts counts the point itself, so 5 is the references' min_pts = 5 (FFCL's
+                // min_samples = 4 with its strictly-greater core test).
+                auto dbscan = Leaf40DBSCAN{kRadius, kMinSamples, threads};
+                dbscan.run(points);
+                if (dbscan.labels().dim(0) != dataset.n_samples)
+                    std::abort();
+            },
+            "radius=0.5 min_pts=5 (self included) leaf=" + std::to_string(leaf));
         return;
     }
 
     if (std::strcmp(workload, "kmeans") == 0) {
-        measure("clustering", "kmeans", "full", dataset, 0, threads, [&] {
-            // Greedy k-means++ pinned so the seeder matches FFCL and sklearn; the library's
-            // AutoSeeder would switch to AFK-MC2 above its shape thresholds.
-            auto kmeans = clustering::KMeans<float, clustering::kmeans::LloydFusedGemm<float>,
-                                            clustering::kmeans::GreedyKmppSeeder<float>>(8, threads);
-            kmeans.run(points, /*maxIter=*/100, /*tol=*/1e-4f, /*seedFirst=*/42, /*nInit=*/1);
-            if (kmeans.labels().dim(0) != dataset.n_samples) std::abort();
-        }, "n_centroids=8 init=greedy-kmeans++ max_iter=100 tol=1e-4 seed=42 n_init=1");
+        measure(
+            "clustering",
+            "kmeans",
+            "full",
+            dataset,
+            0,
+            threads,
+            [&] {
+                // Greedy k-means++ pinned so the seeder matches FFCL and sklearn; the library's
+                // AutoSeeder would switch to AFK-MC2 above its shape thresholds.
+                auto kmeans = clustering::KMeans<float,
+                                                 clustering::kmeans::LloydFusedGemm<float>,
+                                                 clustering::kmeans::GreedyKmppSeeder<float>>(8, threads);
+                kmeans.run(points, /*maxIter=*/100, /*tol=*/1e-4f, /*seedFirst=*/42, /*nInit=*/1);
+                if (kmeans.labels().dim(0) != dataset.n_samples)
+                    std::abort();
+            },
+            "n_centroids=8 init=greedy-kmeans++ max_iter=100 tol=1e-4 seed=42 n_init=1");
         return;
     }
 
     if (std::strcmp(workload, "hdbscan") == 0) {
-        measure("clustering", "hdbscan", "full", dataset, 0, threads, [&] {
-            // minSamples follows the sklearn convention (self included), so k matches FFCL's
-            // k_nearest_neighbors. The library has no allow_single_cluster switch: its EOM pass never
-            // selects the root, so on uniform data it splits where FFCL collapses to one cluster.
-            auto hdbscan = clustering::HDBSCAN<float>(kMinClusterSize, k,
-                                                      clustering::hdbscan::ClusterSelectionMethod::kEom, threads);
-            hdbscan.run(points);
-            if (hdbscan.labels().dim(0) != dataset.n_samples) std::abort();
-        }, "mutual-reachability MST + single linkage + condensed + EOM + GLOSH; min_samples=" +
-               std::to_string(k) + " min_cluster_size=" + std::to_string(kMinClusterSize) +
-               " no allow_single_cluster");
+        measure(
+            "clustering",
+            "hdbscan",
+            "full",
+            dataset,
+            0,
+            threads,
+            [&] {
+                // minSamples follows the sklearn convention (self included), so k matches FFCL's
+                // k_nearest_neighbors. The library has no allow_single_cluster switch: its EOM pass never
+                // selects the root, so on uniform data it splits where FFCL collapses to one cluster.
+                auto hdbscan = clustering::HDBSCAN<float>(kMinClusterSize,
+                                                          k,
+                                                          clustering::hdbscan::ClusterSelectionMethod::kEom,
+                                                          threads);
+                hdbscan.run(points);
+                if (hdbscan.labels().dim(0) != dataset.n_samples)
+                    std::abort();
+            },
+            "mutual-reachability MST + single linkage + condensed + EOM + GLOSH; min_samples=" + std::to_string(k) +
+                " min_cluster_size=" + std::to_string(kMinClusterSize) + " no allow_single_cluster");
         return;
     }
 
     if (std::strcmp(workload, "mst") == 0 || std::strcmp(workload, "dendrogram") == 0 ||
         std::strcmp(workload, "condensed") == 0) {
-        const auto stage   = std::string{workload};
+        const auto stage    = std::string{workload};
         const auto from_mst = std::getenv("REFBENCH_FROM_MST") != nullptr;
 
-        auto backend = clustering::hdbscan::AutoMstBackend<float>{};
-        auto output  = clustering::hdbscan::MstOutput<float>{};
+        auto backend        = clustering::hdbscan::AutoMstBackend<float>{};
+        auto output         = clustering::hdbscan::MstOutput<float>{};
         auto single_linkage = clustering::hdbscan::detail::SingleLinkageTree<float>{};
 
         // REFBENCH_FROM_MST starts the dendrogram and condensed rows from a precomputed MST, the
@@ -114,17 +146,27 @@ void run_clustering(const Dataset& dataset, const char* workload, std::size_t th
         // the raw samples, which is what the per-cell runner measures.
         if (from_mst && stage == "condensed") {
             backend.run(points, k - 1, make_pool(threads), output);
-            if (output.edges.size() != dataset.n_samples - 1) std::abort();
+            if (output.edges.size() != dataset.n_samples - 1)
+                std::abort();
             clustering::hdbscan::detail::buildSingleLinkageTree(output, dataset.n_samples, single_linkage);
         }
 
         if (stage == "mst") {
-            measure("clustering", "mst", "full", dataset, 0, threads, [&] {
-                auto backend_local = clustering::hdbscan::AutoMstBackend<float>{};
-                auto output_local  = clustering::hdbscan::MstOutput<float>{};
-                backend_local.run(points, k - 1, make_pool(threads), output_local);
-                if (output_local.edges.size() != dataset.n_samples - 1) std::abort();
-            }, "mutual-reachability MST (min_samples=" + std::to_string(k - 1) + " non-self)");
+            measure(
+                "clustering",
+                "mst",
+                "full",
+                dataset,
+                0,
+                threads,
+                [&] {
+                    auto backend_local = clustering::hdbscan::AutoMstBackend<float>{};
+                    auto output_local  = clustering::hdbscan::MstOutput<float>{};
+                    backend_local.run(points, k - 1, make_pool(threads), output_local);
+                    if (output_local.edges.size() != dataset.n_samples - 1)
+                        std::abort();
+                },
+                "mutual-reachability MST (min_samples=" + std::to_string(k - 1) + " non-self)");
             return;
         }
 
@@ -132,20 +174,30 @@ void run_clustering(const Dataset& dataset, const char* workload, std::size_t th
             // Cumulative unless REFBENCH_FROM_MST is set: the MST is inside the timed region, so the
             // row is "raw samples to single-linkage hierarchy", the same shape as the FFCL and
             // ArborX rows.
-            measure("clustering", "dendrogram", "full", dataset, 0, threads, [&] {
-                auto tree = clustering::hdbscan::detail::SingleLinkageTree<float>{};
-                if (from_mst) {
-                    clustering::hdbscan::detail::buildSingleLinkageTree(output, dataset.n_samples, tree);
-                } else {
-                    auto backend_local = clustering::hdbscan::AutoMstBackend<float>{};
-                    auto output_local  = clustering::hdbscan::MstOutput<float>{};
-                    backend_local.run(points, k - 1, make_pool(threads), output_local);
-                    if (output_local.edges.size() != dataset.n_samples - 1) std::abort();
-                    clustering::hdbscan::detail::buildSingleLinkageTree(output_local, dataset.n_samples, tree);
-                }
-                if (tree.left.size() != dataset.n_samples - 1) std::abort();
-            }, std::string{"mutual-reachability MST "} + (from_mst ? "precomputed, " : "") +
-                   "+ single linkage (min_samples=" + std::to_string(k - 1) + " non-self)");
+            measure(
+                "clustering",
+                "dendrogram",
+                "full",
+                dataset,
+                0,
+                threads,
+                [&] {
+                    auto tree = clustering::hdbscan::detail::SingleLinkageTree<float>{};
+                    if (from_mst) {
+                        clustering::hdbscan::detail::buildSingleLinkageTree(output, dataset.n_samples, tree);
+                    } else {
+                        auto backend_local = clustering::hdbscan::AutoMstBackend<float>{};
+                        auto output_local  = clustering::hdbscan::MstOutput<float>{};
+                        backend_local.run(points, k - 1, make_pool(threads), output_local);
+                        if (output_local.edges.size() != dataset.n_samples - 1)
+                            std::abort();
+                        clustering::hdbscan::detail::buildSingleLinkageTree(output_local, dataset.n_samples, tree);
+                    }
+                    if (tree.left.size() != dataset.n_samples - 1)
+                        std::abort();
+                },
+                std::string{"mutual-reachability MST "} + (from_mst ? "precomputed, " : "") +
+                    "+ single linkage (min_samples=" + std::to_string(k - 1) + " non-self)");
             return;
         }
 
@@ -155,31 +207,53 @@ void run_clustering(const Dataset& dataset, const char* workload, std::size_t th
             // timed region so the row is the condensation alone.
             if (single_linkage.left.empty()) {
                 backend.run(points, k - 1, make_pool(threads), output);
-                if (output.edges.size() != dataset.n_samples - 1) std::abort();
+                if (output.edges.size() != dataset.n_samples - 1)
+                    std::abort();
                 clustering::hdbscan::detail::buildSingleLinkageTree(output, dataset.n_samples, single_linkage);
             }
-            measure("clustering", "condensed", "full", dataset, 0, threads, [&] {
-                auto condensed = clustering::hdbscan::detail::CondensedTree<float>{};
-                clustering::hdbscan::detail::condenseTree(single_linkage, dataset.n_samples, kMinClusterSize,
-                                                          condensed);
-                if (condensed.parent.empty()) std::abort();
-            }, "condensed tree from a precomputed single-linkage tree, min_cluster_size=" +
-                   std::to_string(kMinClusterSize));
+            measure(
+                "clustering",
+                "condensed",
+                "full",
+                dataset,
+                0,
+                threads,
+                [&] {
+                    auto condensed = clustering::hdbscan::detail::CondensedTree<float>{};
+                    clustering::hdbscan::detail::condenseTree(single_linkage,
+                                                              dataset.n_samples,
+                                                              kMinClusterSize,
+                                                              condensed);
+                    if (condensed.parent.empty())
+                        std::abort();
+                },
+                "condensed tree from a precomputed single-linkage tree, min_cluster_size=" +
+                    std::to_string(kMinClusterSize));
             return;
         }
 
-        measure("clustering", "condensed", "full", dataset, 0, threads, [&] {
-            auto backend_local = clustering::hdbscan::AutoMstBackend<float>{};
-            auto output_local  = clustering::hdbscan::MstOutput<float>{};
-            backend_local.run(points, k - 1, make_pool(threads), output_local);
-            if (output_local.edges.size() != dataset.n_samples - 1) std::abort();
-            auto tree = clustering::hdbscan::detail::SingleLinkageTree<float>{};
-            clustering::hdbscan::detail::buildSingleLinkageTree(output_local, dataset.n_samples, tree);
-            auto condensed = clustering::hdbscan::detail::CondensedTree<float>{};
-            clustering::hdbscan::detail::condenseTree(tree, dataset.n_samples, kMinClusterSize, condensed);
-            if (condensed.parent.empty()) std::abort();
-        }, "mutual-reachability MST + single linkage + condensed tree, min_cluster_size=" +
-               std::to_string(kMinClusterSize));
+        measure(
+            "clustering",
+            "condensed",
+            "full",
+            dataset,
+            0,
+            threads,
+            [&] {
+                auto backend_local = clustering::hdbscan::AutoMstBackend<float>{};
+                auto output_local  = clustering::hdbscan::MstOutput<float>{};
+                backend_local.run(points, k - 1, make_pool(threads), output_local);
+                if (output_local.edges.size() != dataset.n_samples - 1)
+                    std::abort();
+                auto tree = clustering::hdbscan::detail::SingleLinkageTree<float>{};
+                clustering::hdbscan::detail::buildSingleLinkageTree(output_local, dataset.n_samples, tree);
+                auto condensed = clustering::hdbscan::detail::CondensedTree<float>{};
+                clustering::hdbscan::detail::condenseTree(tree, dataset.n_samples, kMinClusterSize, condensed);
+                if (condensed.parent.empty())
+                    std::abort();
+            },
+            "mutual-reachability MST + single linkage + condensed tree, min_cluster_size=" +
+                std::to_string(kMinClusterSize));
         return;
     }
 
@@ -198,7 +272,8 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    if (!open_cell_output(options)) return 1;
+    if (!open_cell_output(options))
+        return 1;
     announce(options);
     const auto status = for_each_dataset(options, [&](const Dataset& dataset) {
         run_clustering(dataset, options.workload.c_str(), options.threads, options.k, options.leaf);

@@ -48,8 +48,8 @@ TEST(ComparisonTest, AreContainersEqualIteratorForm) {
 }
 
 TEST(ComparisonTest, AreContainersEqualRangeFormChecksTheSize) {
-    const auto left  = std::vector<int>{1, 2, 3};
-    const auto right = std::vector<int>{1, 2, 4};
+    const auto left        = std::vector<int>{1, 2, 3};
+    const auto right       = std::vector<int>{1, 2, 4};
     const auto short_range = std::vector<int>{1, 2};
 
     EXPECT_TRUE(ffcl::common::are_containers_equal(left, left));

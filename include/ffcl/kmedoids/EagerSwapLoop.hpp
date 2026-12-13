@@ -20,7 +20,7 @@
 #include <cstddef>
 #include <vector>
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #include <omp.h>
 #endif
 
@@ -31,7 +31,7 @@ namespace ffcl::kmedoids {
 inline constexpr std::size_t kCandidatesPerThread = 16;
 
 inline auto eager_swap_batch_size(std::size_t n_samples) -> std::size_t {
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
     const auto n_threads = common::thread_count();
 
     if (n_threads == 1) {
@@ -100,7 +100,7 @@ auto eager_swap_loop(std::size_t     n_samples,
             results[0] = evaluate(candidates[0]);
 
         } else {
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(static)
 #endif
             for (std::size_t batch_index = 0; batch_index < batch_count; ++batch_index) {

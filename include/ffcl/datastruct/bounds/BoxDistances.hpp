@@ -41,8 +41,8 @@ template <typename FeaturesIterator, typename Box>
 constexpr auto box_squared_min_distance(const FeaturesIterator& features_range_first,
                                         const FeaturesIterator& features_range_last,
                                         const Box&              box) {
-    using ValueType = std::common_type_t<typename std::iterator_traits<FeaturesIterator>::value_type,
-                                         typename Box::ValueType>;
+    using ValueType =
+        std::common_type_t<typename std::iterator_traits<FeaturesIterator>::value_type, typename Box::ValueType>;
 
     auto        squared_distance = ValueType{};
     std::size_t feature_index    = 0;
@@ -74,8 +74,8 @@ constexpr auto box_diameter(const Box& box) {
 
     for (std::size_t feature_index = 0; feature_index < box.n_features(); ++feature_index) {
         const auto& segment = box.segment_at(feature_index);
-        const auto  extent  = static_cast<ValueType>(segment.upper_bound()) -
-                             static_cast<ValueType>(segment.lower_bound());
+        const auto  extent =
+            static_cast<ValueType>(segment.upper_bound()) - static_cast<ValueType>(segment.lower_bound());
 
         squared_extent += extent * extent;
     }
@@ -109,8 +109,10 @@ constexpr auto ball_min_distance(const FirstFeaturesIterator&  first_centroid_fi
                                  const SecondFeaturesIterator& second_centroid_first,
                                  const SecondFeaturesIterator& second_centroid_last,
                                  const ValueType&              second_radius) -> ValueType {
-    const auto centroids_distance = common::math::heuristics::auto_distance(
-        first_centroid_first, first_centroid_last, second_centroid_first, second_centroid_last);
+    const auto centroids_distance = common::math::heuristics::auto_distance(first_centroid_first,
+                                                                            first_centroid_last,
+                                                                            second_centroid_first,
+                                                                            second_centroid_last);
 
     return std::max(ValueType{}, static_cast<ValueType>(centroids_distance) - (first_radius + second_radius));
 }

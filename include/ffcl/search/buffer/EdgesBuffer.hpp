@@ -240,16 +240,16 @@ void EdgesBuffer<QueryIndexer, ReferenceIndexer>::base_case(const QueryNodePtr& 
     // The feature count is fixed for the whole leaf pair, so the distance function is chosen once here
     // instead of once per pair of samples.
     switch (reference_indexer_const_ref_.n_features()) {
-        case 1:
-            return base_case_n<1>(query_node, reference_node);
-        case 2:
-            return base_case_n<2>(query_node, reference_node);
-        case 3:
-            return base_case_n<3>(query_node, reference_node);
-        case 4:
-            return base_case_n<4>(query_node, reference_node);
-        default:
-            break;
+    case 1:
+        return base_case_n<1>(query_node, reference_node);
+    case 2:
+        return base_case_n<2>(query_node, reference_node);
+    case 3:
+        return base_case_n<3>(query_node, reference_node);
+    case 4:
+        return base_case_n<4>(query_node, reference_node);
+    default:
+        break;
     }
     base_case_n<0>(query_node, reference_node);
 }
@@ -267,7 +267,8 @@ void EdgesBuffer<QueryIndexer, ReferenceIndexer>::base_case_n(const QueryNodePtr
     const auto reference_range_last  = reference_node->indices_range_.last();
 
     const auto n_features = reference_indexer_const_ref_.n_features();
-    for (auto query_it = query_node->indices_range_.first(); query_it != query_node->indices_range_.last(); ++query_it) {
+    for (auto query_it = query_node->indices_range_.first(); query_it != query_node->indices_range_.last();
+         ++query_it) {
         const auto query_index     = static_cast<IndexType>(*query_it);
         const auto query_component = representative_vec_[query_index];
 
@@ -285,8 +286,9 @@ void EdgesBuffer<QueryIndexer, ReferenceIndexer>::base_case_n(const QueryNodePtr
                 query_indexer_const_ref_.begin() + static_cast<std::ptrdiff_t>(query_index + 1) * n_features,
                 reference_node->bound_);
 
-            squared_lower_bound = common::math::heuristics::mutual_reachability_distance(
-                squared_lower_bound, query_squared_core, reference_min_squared_core);
+            squared_lower_bound = common::math::heuristics::mutual_reachability_distance(squared_lower_bound,
+                                                                                         query_squared_core,
+                                                                                         reference_min_squared_core);
 
             if (squared_lower_bound >= std::get<2>(component_best_edge_vec_[query_component])) {
                 continue;
@@ -318,19 +320,21 @@ void EdgesBuffer<QueryIndexer, ReferenceIndexer>::base_case_n(const QueryNodePtr
                 reference_first,
                 reference_first + static_cast<std::ptrdiff_t>(n_features));
 
-            const auto squared_mutual_reachability = common::math::heuristics::mutual_reachability_distance(
-                squared_distance, query_squared_core, reference_squared_core);
+            const auto squared_mutual_reachability =
+                common::math::heuristics::mutual_reachability_distance(squared_distance,
+                                                                       query_squared_core,
+                                                                       reference_squared_core);
 
-            offer_to_component(query_component,
-                               ffcl::datastruct::mst::make_edge(query_index, reference_index, squared_mutual_reachability));
+            offer_to_component(
+                query_component,
+                ffcl::datastruct::mst::make_edge(query_index, reference_index, squared_mutual_reachability));
         }
     }
     refresh_node_max_bound(query_node);
 }
 
 template <typename QueryIndexer, typename ReferenceIndexer>
-auto EdgesBuffer<QueryIndexer, ReferenceIndexer>::leaf_max_bound(const QueryNodePtr& leaf_node) const
-    -> DistanceType {
+auto EdgesBuffer<QueryIndexer, ReferenceIndexer>::leaf_max_bound(const QueryNodePtr& leaf_node) const -> DistanceType {
     auto max_bound = DistanceType{};
 
     for (auto index_it = leaf_node->indices_range_.first(); index_it != leaf_node->indices_range_.last(); ++index_it) {
@@ -463,8 +467,9 @@ auto EdgesBuffer<QueryIndexer, ReferenceIndexer>::cost(const QueryNodePtr&     q
     const auto min_squared_core =
         std::max(node_min_squared_core_distance(query_node), node_min_squared_core_distance(reference_node));
 
-    squared_min_distance = common::math::heuristics::mutual_reachability_distance(
-        squared_min_distance, min_squared_core, min_squared_core);
+    squared_min_distance = common::math::heuristics::mutual_reachability_distance(squared_min_distance,
+                                                                                  min_squared_core,
+                                                                                  min_squared_core);
 
     return node_max_bound_vec_[query_node->node_id()] <= squared_min_distance
                ? std::nullopt
@@ -497,10 +502,8 @@ void EdgesBuffer<QueryIndexer, ReferenceIndexer>::offer_edge(IndexType    sample
     const auto component_2 = representative_vec_[sample_index_2];
 
     // oriented so that each stored edge starts at a sample of the component it is stored for
-    offer_to_component(
-        component_1, ffcl::datastruct::mst::make_edge(sample_index_1, sample_index_2, squared_weight));
-    offer_to_component(
-        component_2, ffcl::datastruct::mst::make_edge(sample_index_2, sample_index_1, squared_weight));
+    offer_to_component(component_1, ffcl::datastruct::mst::make_edge(sample_index_1, sample_index_2, squared_weight));
+    offer_to_component(component_2, ffcl::datastruct::mst::make_edge(sample_index_2, sample_index_1, squared_weight));
 }
 
 template <typename QueryIndexer, typename ReferenceIndexer>

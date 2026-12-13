@@ -128,8 +128,10 @@ auto make_tight_bound(const SamplesIterator& samples_range_first,
                       std::size_t            n_features) {
     const std::size_t n_samples = common::get_n_samples(samples_range_first, samples_range_last, n_features);
 
-    return make_tight_bound_from<SamplesIterator, Bound>(
-        samples_range_first, n_samples, n_features, common::math::statistics::PositionIsIndex{});
+    return make_tight_bound_from<SamplesIterator, Bound>(samples_range_first,
+                                                         n_samples,
+                                                         n_features,
+                                                         common::math::statistics::PositionIsIndex{});
 }
 
 template <typename IndicesIterator,

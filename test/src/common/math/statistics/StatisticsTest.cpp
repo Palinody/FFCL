@@ -41,7 +41,7 @@ class MathStatisticsTestFixture : public Range2DBaseFixture<DataType> {
 };
 
 using DataTypes = ::testing::Types<float, double>;
-TYPED_TEST_SUITE(MathStatisticsTestFixture, DataTypes);
+TYPED_TEST_SUITE(MathStatisticsTestFixture, DataTypes, );
 
 TYPED_TEST(MathStatisticsTestFixture, ComputeMeanPerFeature) {
     using DataType = TypeParam;
@@ -147,35 +147,57 @@ TYPED_TEST(MathStatisticsTestFixture, TheThreeSelectionFormsAgree) {
     const auto indices = std::vector<std::size_t>{0, 1, 2, 3, 4, 5};
 
     // the first six samples of the array, i.e. the same selection the index range covers
-    const auto subset       = std::vector<DataType>(data.begin(), data.begin() + 12);
-    const auto full_mask    = std::vector<std::size_t>{0, 1};
-    const auto n_features   = std::size_t{2};
+    const auto subset     = std::vector<DataType>(data.begin(), data.begin() + 12);
+    const auto full_mask  = std::vector<std::size_t>{0, 1};
+    const auto n_features = std::size_t{2};
 
-    const auto mean_all     = ffcl::common::math::statistics::compute_mean_per_feature(subset.begin(), subset.end(), n_features);
-    const auto mean_indices = ffcl::common::math::statistics::compute_mean_per_feature(
-        indices.begin(), indices.end(), data.begin(), data.end(), n_features);
-    const auto mean_masked = ffcl::common::math::statistics::compute_mean_per_feature(
-        indices.begin(), indices.end(), data.begin(), data.end(), n_features, full_mask);
+    const auto mean_all =
+        ffcl::common::math::statistics::compute_mean_per_feature(subset.begin(), subset.end(), n_features);
+    const auto mean_indices = ffcl::common::math::statistics::compute_mean_per_feature(indices.begin(),
+                                                                                       indices.end(),
+                                                                                       data.begin(),
+                                                                                       data.end(),
+                                                                                       n_features);
+    const auto mean_masked  = ffcl::common::math::statistics::compute_mean_per_feature(indices.begin(),
+                                                                                       indices.end(),
+                                                                                       data.begin(),
+                                                                                       data.end(),
+                                                                                       n_features,
+                                                                                       full_mask);
 
     EXPECT_EQ(mean_all, mean_indices);
     EXPECT_EQ(mean_all, mean_masked);
 
     const auto variance_all =
         ffcl::common::math::statistics::compute_variance_per_feature(subset.begin(), subset.end(), n_features);
-    const auto variance_indices = ffcl::common::math::statistics::compute_variance_per_feature(
-        indices.begin(), indices.end(), data.begin(), data.end(), n_features);
-    const auto variance_masked = ffcl::common::math::statistics::compute_variance_per_feature(
-        indices.begin(), indices.end(), data.begin(), data.end(), n_features, full_mask);
+    const auto variance_indices = ffcl::common::math::statistics::compute_variance_per_feature(indices.begin(),
+                                                                                               indices.end(),
+                                                                                               data.begin(),
+                                                                                               data.end(),
+                                                                                               n_features);
+    const auto variance_masked  = ffcl::common::math::statistics::compute_variance_per_feature(indices.begin(),
+                                                                                               indices.end(),
+                                                                                               data.begin(),
+                                                                                               data.end(),
+                                                                                               n_features,
+                                                                                               full_mask);
 
     EXPECT_EQ(variance_all, variance_indices);
     EXPECT_EQ(variance_all, variance_masked);
 
     EXPECT_EQ(ffcl::common::math::statistics::argmax_variance_per_feature(subset.begin(), subset.end(), n_features),
-              ffcl::common::math::statistics::argmax_variance_per_feature(
-                  indices.begin(), indices.end(), data.begin(), data.end(), n_features));
+              ffcl::common::math::statistics::argmax_variance_per_feature(indices.begin(),
+                                                                          indices.end(),
+                                                                          data.begin(),
+                                                                          data.end(),
+                                                                          n_features));
     EXPECT_EQ(ffcl::common::math::statistics::argmax_variance_per_feature(subset.begin(), subset.end(), n_features),
-              ffcl::common::math::statistics::argmax_variance_per_feature(
-                  indices.begin(), indices.end(), data.begin(), data.end(), n_features, full_mask));
+              ffcl::common::math::statistics::argmax_variance_per_feature(indices.begin(),
+                                                                          indices.end(),
+                                                                          data.begin(),
+                                                                          data.end(),
+                                                                          n_features,
+                                                                          full_mask));
 }
 
 // Under a mask the largest-variance choice returns the feature the mask selects, not the position in the
@@ -189,8 +211,12 @@ TYPED_TEST(MathStatisticsTestFixture, MaskedArgmaxReturnsTheFeatureNotTheMaskPos
     // the mask lists feature 2 first and feature 1 second, so the widest is at mask position 0
     auto mask = std::vector<std::size_t>{2, 1};
 
-    EXPECT_EQ(ffcl::common::math::statistics::argmax_variance_per_feature(
-                  indices.begin(), indices.end(), data.begin(), data.end(), /*n_features=*/3, mask),
+    EXPECT_EQ(ffcl::common::math::statistics::argmax_variance_per_feature(indices.begin(),
+                                                                          indices.end(),
+                                                                          data.begin(),
+                                                                          data.end(),
+                                                                          /*n_features=*/3,
+                                                                          mask),
               2u);
 }
 
@@ -215,10 +241,10 @@ TEST(MathStatisticsTest, LabelHistogram) {
 TEST(MathStatisticsTest, ArgminArgmaxReturnAnIndex) {
     const auto values = std::vector<float>{3.0f, 1.0f, 4.0f, 1.5f};
 
-    static_assert(std::is_same_v<decltype(ffcl::common::math::statistics::argmin(values.begin(), values.end())),
-                                 std::size_t>);
-    static_assert(std::is_same_v<decltype(ffcl::common::math::statistics::argmax(values.begin(), values.end())),
-                                 std::size_t>);
+    static_assert(
+        std::is_same_v<decltype(ffcl::common::math::statistics::argmin(values.begin(), values.end())), std::size_t>);
+    static_assert(
+        std::is_same_v<decltype(ffcl::common::math::statistics::argmax(values.begin(), values.end())), std::size_t>);
 
     EXPECT_EQ(ffcl::common::math::statistics::argmin(values.begin(), values.end()), 1u);
     EXPECT_EQ(ffcl::common::math::statistics::argmax(values.begin(), values.end()), 2u);

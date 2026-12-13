@@ -27,6 +27,7 @@
 #include "ffcl/datastruct/graph/spanning_tree/MinimumSpanningTree.hpp"
 #include "ffcl/datastruct/grid/CellAdjacency.hpp"
 #include "ffcl/datastruct/grid/CellStencil.hpp"
+#include "ffcl/datastruct/grid/GridIndexer.hpp"
 #include "ffcl/datastruct/grid/SparseGrid.hpp"
 #include "ffcl/datastruct/matrix/PairwiseDistanceMatrix.hpp"
 #include "ffcl/datastruct/matrix/PairwiseDistanceMatrixDynamic.hpp"

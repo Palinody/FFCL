@@ -218,10 +218,15 @@ class SmallVector {
   private:
     // `inline_storage_` is declared before the members that describe it, so it is already in place
     // when their default member initialisers run.
-    alignas(ValueType) unsigned char inline_storage_[sizeof(ValueType) * N];
-    ValueType*  data_     = inline_data();
-    std::size_t size_     = 0;
-    std::size_t capacity_ = N;
+    //
+    // It is zero-initialised although only [0, size) is ever read: g++ 16 at -O3 cannot see that bound
+    // through an unrolled `std::transform_reduce` over a small feature vector and reports the slots past
+    // the size as -Wmaybe-uninitialized. Zeroing a few inline slots is cheaper than a diagnostic pragma
+    // around every caller.
+    alignas(ValueType) unsigned char inline_storage_[sizeof(ValueType) * N] = {};
+    ValueType*  data_                                                       = inline_data();
+    std::size_t size_                                                       = 0;
+    std::size_t capacity_                                                   = N;
 
     auto inline_data() -> ValueType* {
         return reinterpret_cast<ValueType*>(inline_storage_);

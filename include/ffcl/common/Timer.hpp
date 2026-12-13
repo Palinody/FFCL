@@ -4,7 +4,7 @@
 #include <chrono>
 #include <thread>
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #include <omp.h>
 #endif
 
@@ -36,16 +36,26 @@ class Timer {
   private:
     static constexpr std::uint8_t get_num_decimals();
 
+    // The current time, without an object: the constructor needs it before the object exists, and calling
+    // the member `get_now()` from the initializer made g++ 16 report the half-built `*this` as
+    // maybe-uninitialized.
+    static auto now();
+
     std::chrono::seconds::rep timestamp_;
 };
 
 template <typename DurationType>
 Timer<DurationType>::Timer()
-  : timestamp_{get_now()} {}
+  : timestamp_{now()} {}
+
+template <typename DurationType>
+auto Timer<DurationType>::now() {
+    return std::chrono::duration_cast<DurationType>(ClockType::now().time_since_epoch()).count();
+}
 
 template <typename DurationType>
 auto Timer<DurationType>::get_now() const {
-    return std::chrono::duration_cast<DurationType>(ClockType::now().time_since_epoch()).count();
+    return now();
 }
 
 template <typename DurationType>

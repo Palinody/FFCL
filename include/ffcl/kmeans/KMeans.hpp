@@ -18,6 +18,8 @@
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace ffcl {
@@ -50,15 +52,6 @@ class KMeans {
 
         Options& n_init(std::size_t n_init) {
             n_init_ = n_init;
-            return *this;
-        }
-
-        Options& operator=(const Options& options) {
-            max_iter_       = options.max_iter_;
-            early_stopping_ = options.early_stopping_;
-            patience_       = options.patience_;
-            tolerance_      = options.tolerance_;
-            n_init_         = options.n_init_;
             return *this;
         }
 
@@ -157,6 +150,14 @@ std::vector<Data> KMeans<Data>::fit(const SamplesIterator& samples_range_first,
                                     const SamplesIterator& samples_range_last,
                                     std::size_t            n_features,
                                     const Function&        centroids_initializer) {
+    // A fit with no centroid or no restart has nothing to return: both are contract violations, whatever
+    // the input.
+    if (n_centroids_ == 0) {
+        throw std::invalid_argument("FFCL: KMeans needs n_centroids >= 1.");
+    }
+    if (options_.n_init_ == 0) {
+        throw std::invalid_argument("FFCL: KMeans needs n_init >= 1.");
+    }
     const std::size_t n_samples = common::get_n_samples(samples_range_first, samples_range_last, n_features);
 
     // An empty input has no centroids to place. Returning an empty result keeps `fit` total; a caller
@@ -165,7 +166,27 @@ std::vector<Data> KMeans<Data>::fit(const SamplesIterator& samples_range_first,
         centroids_.clear();
         return centroids_;
     }
+#if FFCL_VALIDATE_INPUT == 1
     common::validate_finite_samples(samples_range_first, samples_range_last);
+#endif
+
+    // Centroids passed to the constructor (or left by a previous fit) are the start of the single
+    // restart: they have to be n_centroids rows of n_features values.
+    if (!centroids_.empty()) {
+        if (centroids_.size() != n_centroids_ * n_features) {
+            throw std::invalid_argument("FFCL: KMeans needs the initial centroids to hold n_centroids * n_features "
+                                        "values (" +
+                                        std::to_string(centroids_.size()) + " given, " +
+                                        std::to_string(n_centroids_ * n_features) + " expected).");
+        }
+#if FFCL_VALIDATE_INPUT == 1
+        if (!std::all_of(centroids_.begin(), centroids_.end(), [](const Data& value) {
+                return common::is_finite_value(value);
+            })) {
+            throw std::invalid_argument("FFCL: an initial KMeans centroid coordinate is NaN or infinite.");
+        }
+#endif
+    }
 
     // contains the centroids for each tries which number is defined by options_.n_init_ if centroids_ werent already
     // assigned
@@ -184,15 +205,15 @@ std::vector<Data> KMeans<Data>::fit(const SamplesIterator& samples_range_first,
 
     using AlgorithmType = KMeansAlgorithm<SamplesIterator>;
 
-    const auto restart_options = common::algorithms::RestartOptions{
-        options_.max_iter_, options_.early_stopping_, options_.patience_};
+    const auto restart_options =
+        common::algorithms::RestartOptions{options_.max_iter_, options_.early_stopping_, options_.patience_};
 
-    const auto [best_index, states] = common::algorithms::run_restarts<AlgorithmType, std::vector<Data>>(
-        centroids_candidates.size(),
+    const auto [best_index, states] = common::algorithms::run_restarts<AlgorithmType>(
+        centroids_candidates,
         restart_options,
         [&](const std::size_t index) {
-            return std::make_unique<AlgorithmType>(
-                std::make_tuple(samples_range_first, samples_range_last, n_features), centroids_candidates[index]);
+            return std::make_unique<AlgorithmType>(std::make_tuple(samples_range_first, samples_range_last, n_features),
+                                                   centroids_candidates[index]);
         },
         [](AlgorithmType& algorithm) { return algorithm.step(); },
         [](AlgorithmType& algorithm) { return algorithm.total_deviation(); },
@@ -250,7 +271,9 @@ std::vector<Data> KMeans<Data>::forward(const SamplesIterator& samples_range_fir
     if (centroids_.empty() || samples_range_first == samples_range_last) {
         return {};
     }
+#if FFCL_VALIDATE_INPUT == 1
     common::validate_finite_samples(samples_range_first, samples_range_last);
+#endif
 
     return kmeans::utils::samples_to_nearest_centroid_distances(samples_range_first,
                                                                 samples_range_last,
@@ -267,7 +290,9 @@ std::vector<std::size_t> KMeans<Data>::predict(const SamplesIterator& samples_ra
     if (centroids_.empty() || samples_range_first == samples_range_last) {
         return {};
     }
+#if FFCL_VALIDATE_INPUT == 1
     common::validate_finite_samples(samples_range_first, samples_range_last);
+#endif
 
     return kmeans::utils::samples_to_nearest_centroid_indices(samples_range_first,
                                                               samples_range_last,

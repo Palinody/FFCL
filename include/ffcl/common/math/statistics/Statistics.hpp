@@ -97,24 +97,24 @@ auto get_second_max_index_value_pair(const Iterator& first, const Iterator& last
 
     // Get the index of the maximum element
     auto           max_it    = std::max_element(first, last);
-    std::size_t    max_idx   = std::distance(first, max_it);
+    std::size_t    max_index   = std::distance(first, max_it);
     const DataType max_value = *max_it;
 
     if (std::distance(first, last) < 2) {
-        return {max_idx, max_value};
+        return {max_index, max_value};
     }
     // Replace the maximum element with the lowest possible value
     *max_it = std::numeric_limits<DataType>::lowest();
 
     // Get the index of the second maximum element
     const auto     second_max_it    = std::max_element(first, last);
-    std::size_t    second_max_idx   = std::distance(first, second_max_it);
+    std::size_t    second_max_index   = std::distance(first, second_max_it);
     const DataType second_max_value = *second_max_it;
 
     // Restore the original maximum value
     *max_it = max_value;
 
-    return {second_max_idx, second_max_value};
+    return {second_max_index, second_max_value};
 }
 
 template <typename Iterator>
@@ -219,9 +219,9 @@ struct MaskedFeatures {
 
 // The per-feature sum over `n_positions` samples.
 template <typename SamplesIterator, typename PositionToSample, typename FeatureSelection>
-auto sum_per_feature(const SamplesIterator& samples_range_first,
-                     std::size_t            n_positions,
-                     std::size_t            n_features,
+auto sum_per_feature(const SamplesIterator&  samples_range_first,
+                     std::size_t             n_positions,
+                     std::size_t             n_features,
                      const PositionToSample& sample_of,
                      const FeatureSelection& features) {
     using DataType = typename std::iterator_traits<SamplesIterator>::value_type;
@@ -229,8 +229,7 @@ auto sum_per_feature(const SamplesIterator& samples_range_first,
     auto sums = std::vector<DataType>(features.size());
 
     for (std::size_t position = 0; position < n_positions; ++position) {
-        const auto sample_first =
-            samples_range_first + static_cast<std::ptrdiff_t>(sample_of(position) * n_features);
+        const auto sample_first = samples_range_first + static_cast<std::ptrdiff_t>(sample_of(position) * n_features);
 
         for (std::size_t index = 0; index < features.size(); ++index) {
             sums[index] += sample_first[features(index)];
@@ -273,8 +272,7 @@ auto squared_deviation_sums_per_feature(const SamplesIterator&  samples_range_fi
     auto sums = std::vector<DataType>(features.size());
 
     for (std::size_t position = 0; position < n_positions; ++position) {
-        const auto sample_first =
-            samples_range_first + static_cast<std::ptrdiff_t>(sample_of(position) * n_features);
+        const auto sample_first = samples_range_first + static_cast<std::ptrdiff_t>(sample_of(position) * n_features);
 
         for (std::size_t index = 0; index < features.size(); ++index) {
             const auto deviation = sample_first[features(index)] - means[index];
@@ -325,11 +323,7 @@ auto compute_mean_per_feature(const SamplesIterator& samples_range_first,
                               std::size_t            n_features) {
     const auto n_samples = get_n_samples(samples_range_first, samples_range_last, n_features);
 
-    return mean_per_feature(samples_range_first,
-                            n_samples,
-                            n_features,
-                            PositionIsIndex{},
-                            AllFeatures{n_features});
+    return mean_per_feature(samples_range_first, n_samples, n_features, PositionIsIndex{}, AllFeatures{n_features});
 }
 
 template <typename IndicesIterator, typename SamplesIterator>
@@ -373,11 +367,7 @@ auto compute_variance_per_feature(const SamplesIterator& samples_range_first,
                                   std::size_t            n_features) {
     const auto n_samples = get_n_samples(samples_range_first, samples_range_last, n_features);
 
-    return variance_per_feature(samples_range_first,
-                                n_samples,
-                                n_features,
-                                PositionIsIndex{},
-                                AllFeatures{n_features});
+    return variance_per_feature(samples_range_first, n_samples, n_features, PositionIsIndex{}, AllFeatures{n_features});
 }
 
 template <typename IndicesIterator, typename SamplesIterator>

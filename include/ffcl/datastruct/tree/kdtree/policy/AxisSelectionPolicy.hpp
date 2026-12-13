@@ -67,9 +67,8 @@ template <typename IndicesIterator,
           typename SamplesIterator,
           typename Bound = bounds::AABBWithCentroid<
               bounds::segment::LowerBoundAndUpperBound<typename std::iterator_traits<SamplesIterator>::value_type>>>
-class CycleThroughAxesBuild
-  : public AxisSelectionPolicy<IndicesIterator, SamplesIterator, Bound>
-  , public FeatureMaskPolicy<CycleThroughAxesBuild<IndicesIterator, SamplesIterator, Bound>> {
+class CycleThroughAxesBuild : public AxisSelectionPolicy<IndicesIterator, SamplesIterator, Bound>,
+                              public FeatureMaskPolicy<CycleThroughAxesBuild<IndicesIterator, SamplesIterator, Bound>> {
   public:
     CycleThroughAxesBuild() = default;
 
@@ -86,9 +85,8 @@ template <typename IndicesIterator,
           typename SamplesIterator,
           typename Bound = bounds::AABBWithCentroid<
               bounds::segment::LowerBoundAndUpperBound<typename std::iterator_traits<SamplesIterator>::value_type>>>
-class HighestVarianceBuild
-  : public AxisSelectionPolicy<IndicesIterator, SamplesIterator, Bound>
-  , public FeatureMaskPolicy<HighestVarianceBuild<IndicesIterator, SamplesIterator, Bound>> {
+class HighestVarianceBuild : public AxisSelectionPolicy<IndicesIterator, SamplesIterator, Bound>,
+                             public FeatureMaskPolicy<HighestVarianceBuild<IndicesIterator, SamplesIterator, Bound>> {
   public:
     HighestVarianceBuild() = default;
 
@@ -114,9 +112,8 @@ template <typename IndicesIterator,
           typename SamplesIterator,
           typename Bound = bounds::AABBWithCentroid<
               bounds::segment::LowerBoundAndUpperBound<typename std::iterator_traits<SamplesIterator>::value_type>>>
-class MaximumSpreadBuild
-  : public AxisSelectionPolicy<IndicesIterator, SamplesIterator, Bound>
-  , public FeatureMaskPolicy<MaximumSpreadBuild<IndicesIterator, SamplesIterator, Bound>> {
+class MaximumSpreadBuild : public AxisSelectionPolicy<IndicesIterator, SamplesIterator, Bound>,
+                           public FeatureMaskPolicy<MaximumSpreadBuild<IndicesIterator, SamplesIterator, Bound>> {
   public:
     MaximumSpreadBuild() = default;
 

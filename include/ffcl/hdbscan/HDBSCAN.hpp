@@ -4,6 +4,8 @@
 #include "ffcl/datastruct/tree/condensed_cluster_tree/CondensedClusterTree.hpp"
 #include "ffcl/datastruct/tree/single_linkage_cluster_tree/SingleLinkageClusterTree.hpp"
 
+#include "ffcl/search/Traverser.hpp"
+
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -16,19 +18,37 @@
 
 namespace ffcl {
 
-template <typename Indexer>
+// `Indexer` is the structure the samples are indexed by (a `KDTree`). HDBSCAN needs the k-nearest search, so
+// it models `knn_index`: a grid, which has no k-nearest search, fails here at compile time instead of falling
+// back to something slow.
+//
+// `Traverser` is the traversal strategy over that indexer. It defaults to the dual-tree one, so the common
+// case stays short, `HDBSCAN<TreeIndex>`, and the single-tree path is one template argument away:
+// `HDBSCAN<TreeIndex, search::SingleTreeTraverser<TreeIndex>>`. The traverser is what needs tree structure,
+// which is why it, and not `Indexer`, carries the `is_tree_index_v` requirement.
+template <typename Indexer, typename Traverser = search::DualTreeTraverser<Indexer>>
 class HDBSCAN {
   public:
-    using IndexType = typename Indexer::IndexType;
-    using ValueType = typename Indexer::DataType;
+    using IndexerType   = Indexer;
+    using TraverserType = Traverser;
+    using IndexType     = typename Indexer::IndexType;
+    using ValueType     = typename Indexer::DataType;
 
+    static_assert(common::is_knn_index_v<Indexer>,
+                  "Indexer must provide k_nearest_neighbors(query_first, query_last, k, output): HDBSCAN needs "
+                  "k-nearest queries, which a grid index does not answer");
+    // The tree requirement belongs to the traverser: `is_traverser_v` holds it for the indexer the traverser
+    // carries, so a traverser over a non-tree index is rejected here instead of on `Indexer`.
+    static_assert(search::is_traverser_v<Traverser>,
+                  "Traverser must be a traversal strategy over a tree index: search::SingleTreeTraverser<Indexer> "
+                  "or search::DualTreeTraverser<Indexer>");
+    static_assert(search::traverser_of_t<Traverser, Indexer>::value,
+                  "Traverser must traverse the same Indexer HDBSCAN is instantiated with");
     static_assert(std::is_trivial_v<IndexType>, "IndexType must be trivial.");
     static_assert(std::is_trivial_v<ValueType>, "ValueType must be trivial.");
 
     struct Options {
         Options() = default;
-
-        Options(const Options&) = default;
 
         Options& k_nearest_neighbors(std::size_t k_nearest_neighbors) {
             k_nearest_neighbors_ = k_nearest_neighbors;
@@ -50,14 +70,6 @@ class HDBSCAN {
             return *this;
         }
 
-        Options& operator=(const Options& options) {
-            k_nearest_neighbors_  = options.k_nearest_neighbors_;
-            min_cluster_size_     = options.min_cluster_size_;
-            return_leaf_nodes_    = options.return_leaf_nodes_;
-            allow_single_cluster_ = options.allow_single_cluster_;
-            return *this;
-        }
-
         std::size_t k_nearest_neighbors_  = 1;
         std::size_t min_cluster_size_     = 5;
         bool        return_leaf_nodes_    = false;
@@ -71,7 +83,7 @@ class HDBSCAN {
 
     HDBSCAN(const HDBSCAN&) = delete;
 
-    HDBSCAN<Indexer>& set_options(const Options& options);
+    HDBSCAN<Indexer, Traverser>& set_options(const Options& options);
 
     template <typename ForwardedIndexer>
     auto predict(ForwardedIndexer&& indexer) const;
@@ -90,19 +102,19 @@ class HDBSCAN {
     Options options_;
 };
 
-template <typename Indexer>
-HDBSCAN<Indexer>::HDBSCAN(const Options& options)
+template <typename Indexer, typename Traverser>
+HDBSCAN<Indexer, Traverser>::HDBSCAN(const Options& options)
   : options_{options} {}
 
-template <typename Indexer>
-HDBSCAN<Indexer>& HDBSCAN<Indexer>::set_options(const Options& options) {
+template <typename Indexer, typename Traverser>
+HDBSCAN<Indexer, Traverser>& HDBSCAN<Indexer, Traverser>::set_options(const Options& options) {
     options_ = options;
     return *this;
 }
 
-template <typename Indexer>
+template <typename Indexer, typename Traverser>
 template <typename ForwardedIndexer>
-auto HDBSCAN<Indexer>::predict(ForwardedIndexer&& indexer) const {
+auto HDBSCAN<Indexer, Traverser>::predict(ForwardedIndexer&& indexer) const {
 #if defined(VERBOSE) && VERBOSE == true
     return predict_verbose(std::forward<ForwardedIndexer>(indexer));
 #else
@@ -110,10 +122,11 @@ auto HDBSCAN<Indexer>::predict(ForwardedIndexer&& indexer) const {
 #endif
 }
 
-template <typename Indexer>
+template <typename Indexer, typename Traverser>
 template <typename ForwardedIndexer>
-auto HDBSCAN<Indexer>::predict_impl(ForwardedIndexer&& indexer) const {
-    using BoruvkasAlgorithmOptionsType    = typename BoruvkasAlgorithm<Indexer>::Options;
+auto HDBSCAN<Indexer, Traverser>::predict_impl(ForwardedIndexer&& indexer) const {
+    using BoruvkasAlgorithmType           = BoruvkasAlgorithm<Traverser>;
+    using BoruvkasAlgorithmOptionsType    = typename BoruvkasAlgorithmType::Options;
     using CondensedClusterTreeType        = datastruct::CondensedClusterTree<IndexType, ValueType>;
     using CondensedClusterTreeOptionsType = typename CondensedClusterTreeType::Options;
 
@@ -124,9 +137,17 @@ auto HDBSCAN<Indexer>::predict_impl(ForwardedIndexer&& indexer) const {
     }
 
     const auto boruvkas_algorithm =
-        BoruvkasAlgorithm<Indexer>(BoruvkasAlgorithmOptionsType().k_nearest_neighbors(options_.k_nearest_neighbors_));
+        BoruvkasAlgorithmType(BoruvkasAlgorithmOptionsType().k_nearest_neighbors(options_.k_nearest_neighbors_));
 
-    const auto minimum_spanning_tree = boruvkas_algorithm.make_tree_2(std::forward<ForwardedIndexer>(indexer));
+    // the strategy is the traverser: the dual-tree one takes the dual-tree step, the single-tree one the
+    // sequential step. Only the selected branch is instantiated.
+    const auto minimum_spanning_tree = [&] {
+        if constexpr (search::is_dual_traverser_v<Traverser>) {
+            return boruvkas_algorithm.make_tree_2(std::forward<ForwardedIndexer>(indexer));
+        } else {
+            return boruvkas_algorithm.make_tree(std::forward<ForwardedIndexer>(indexer));
+        }
+    }();
 
     const auto single_linkage_cluster_tree = datastruct::SingleLinkageClusterTree(std::move(minimum_spanning_tree));
 
@@ -142,22 +163,35 @@ auto HDBSCAN<Indexer>::predict_impl(ForwardedIndexer&& indexer) const {
 
 #if defined(VERBOSE) && VERBOSE == true
 
-template <typename Indexer>
+template <typename Indexer, typename Traverser>
 template <typename ForwardedIndexer>
-auto HDBSCAN<Indexer>::predict_verbose(ForwardedIndexer&& indexer) const {
-    using BoruvkasAlgorithmOptionsType    = typename BoruvkasAlgorithm<Indexer>::Options;
+auto HDBSCAN<Indexer, Traverser>::predict_verbose(ForwardedIndexer&& indexer) const {
+    using BoruvkasAlgorithmType           = BoruvkasAlgorithm<Traverser>;
+    using BoruvkasAlgorithmOptionsType    = typename BoruvkasAlgorithmType::Options;
     using CondensedClusterTreeType        = datastruct::CondensedClusterTree<IndexType, ValueType>;
     using CondensedClusterTreeOptionsType = typename CondensedClusterTreeType::Options;
 
+    // the same empty-input guard as `predict_impl`
+    if (indexer.n_samples() == 0) {
+        return std::vector<IndexType>{};
+    }
+
     const auto boruvkas_algorithm =
-        BoruvkasAlgorithm<Indexer>(BoruvkasAlgorithmOptionsType().k_nearest_neighbors(options_.k_nearest_neighbors_));
+        BoruvkasAlgorithmType(BoruvkasAlgorithmOptionsType().k_nearest_neighbors(options_.k_nearest_neighbors_));
 
     ffcl::common::Timer<ffcl::common::Nanoseconds> timer;
 
     // --- minimum spanning tree -------------------------------------------------
     timer.reset();
 
-    const auto minimum_spanning_tree = boruvkas_algorithm.make_tree_2(std::forward<ForwardedIndexer>(indexer));
+    // the same strategy dispatch as `predict_impl`
+    const auto minimum_spanning_tree = [&] {
+        if constexpr (search::is_dual_traverser_v<Traverser>) {
+            return boruvkas_algorithm.make_tree_2(std::forward<ForwardedIndexer>(indexer));
+        } else {
+            return boruvkas_algorithm.make_tree(std::forward<ForwardedIndexer>(indexer));
+        }
+    }();
 
     const auto mst_seconds = static_cast<double>(timer.elapsed()) / 1e9;
 

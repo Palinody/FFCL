@@ -20,18 +20,19 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>  // std::size_t
+#include <cstdint>
+#include <limits>
 #include <memory>
+#include <queue>
+#include <stdexcept>
 #include <tuple>
+#include <type_traits>
 
-#include "rapidjson/document.h"
-#include "rapidjson/istreamwrapper.h"
-#include "rapidjson/ostreamwrapper.h"
-#include "rapidjson/stream.h"
-#include "rapidjson/stringbuffer.h"
-#include "rapidjson/writer.h"
+#include "ffcl/common/RapidJson.hpp"
 
 #include <filesystem>
 #include <fstream>
+#include <utility>
 #include <vector>
 
 namespace ffcl::datastruct {
@@ -74,10 +75,6 @@ class KDTree {
                 kdtree::policy::HighestVarianceBuild<IndicesIteratorType, SamplesIteratorType, BoundType>>()}
           , splitting_rule_policy_ptr_{
                 std::make_shared<kdtree::policy::QuickselectMedianRange<IndicesIteratorType, SamplesIteratorType>>()} {}
-
-        Options(const Options&) = default;
-
-        Options& operator=(const Options&) = default;
 
         Options& bucket_size(std::size_t bucket_size) {
             bucket_size_ = bucket_size;
@@ -171,6 +168,25 @@ class KDTree {
     // the samples in one contiguous block, which a caller has to treat as "no tree order available".
     auto samples_in_tree_order() const -> common::IteratorRange<IndicesIteratorType>;
 
+    // The radius capability DBSCAN is written against: calls `output(sample_index)` for every sample
+    // strictly within `radius` of the query, and stops as soon as `output` returns true. Returns whether
+    // it stopped early. The comparison is the squared distance widened to double against the squared
+    // radius in double, so a sample exactly `radius` away is not a neighbour.
+    template <typename Output>
+    auto range_search(SamplesIteratorType query_first,
+                      SamplesIteratorType query_last,
+                      DataType            radius,
+                      Output&&            output) const -> bool;
+
+    // The k-nearest capability HDBSCAN is written against: calls `output(sample_index,
+    // squared_distance)` for the `k` closest samples, closest first, and stops as soon as `output`
+    // returns true. The query itself is a candidate when it is one of the samples.
+    template <typename Output>
+    void k_nearest_neighbors(SamplesIteratorType query_first,
+                             SamplesIteratorType query_last,
+                             std::size_t         k,
+                             Output&&            output) const;
+
     constexpr auto operator[](std::size_t sample_index) const;
 
     constexpr auto features_range_first(std::size_t sample_index) const;
@@ -184,13 +200,15 @@ class KDTree {
     void serialize(const fs::path& filepath) const;
 
   private:
-    // Validate the samples and build the root box. Validation runs before the build so that non-finite
-    // input is rejected instead of being walked by the split policies.
+    // Check the options and, when input validation is enabled, the samples, then build the root box. The
+    // check runs before the build so that a bad option, non-finite input or an integral sample set whose
+    // squared distances would overflow is rejected instead of being walked by the split policies.
     static auto make_validated_bound(const IndicesIterator& indices_range_first,
                                      const IndicesIterator& indices_range_last,
                                      const SamplesIterator& samples_range_first,
                                      const SamplesIterator& samples_range_last,
-                                     std::size_t            n_features) -> BoundType;
+                                     std::size_t            n_features,
+                                     const Options&         options) -> BoundType;
 
     // Recompute every node's bound from its subtree's samples, children before parents.
     void tighten_bounds(NodePtr kdnode);
@@ -203,6 +221,27 @@ class KDTree {
     // Where a node's box lives in the flat segment array. Node ids are pre-order and the segments are
     // appended in the same order, so the id is also the block index.
     auto node_segments_of(const NodePtr& kdnode) -> SegmentType*;
+
+    // The recursive walks behind `range_search` and `k_nearest_neighbors`. Both prune on the squared
+    // gap from the query to the node's box and scan a leaf's samples with the library's distance.
+    //
+    // The leaf scan is instantiated once per feature count up to the largest unrolled kernel, so the
+    // distance is the same unrolled one the search buffers use instead of a run-time loop. `NFeatures`
+    // is zero for a wider sample, which falls back to the run-time loop.
+    template <std::size_t NFeatures, typename Output>
+    auto range_search_node(const NodePtr&             node,
+                           const SamplesIteratorType& query_first,
+                           const SamplesIteratorType& query_last,
+                           double                     squared_radius,
+                           Output&                    output) const -> bool;
+
+    template <typename Output>
+    void knn_search_node(const NodePtr&                                     node,
+                         const SamplesIteratorType&                         query_first,
+                         const SamplesIteratorType&                         query_last,
+                         std::size_t                                        k,
+                         std::priority_queue<std::pair<double, IndexType>>& candidates,
+                         Output&                                            output) const;
 
     NodePtr build(const IndicesIterator& indices_range_first,
                   const IndicesIterator& indices_range_last,
@@ -261,10 +300,11 @@ KDTree<IndicesIterator, SamplesIterator>::KDTree(IndicesIterator indices_range_f
   , nodes_{std::make_shared<std::vector<NodeType>>()}
   , node_segments_{std::make_shared<std::vector<SegmentType>>()}
   , bound_{make_validated_bound(indices_range_first,
-                               indices_range_last,
-                               samples_range_first_,
-                               samples_range_last_,
-                               n_features_)}
+                                indices_range_last,
+                                samples_range_first_,
+                                samples_range_last_,
+                                n_features_,
+                                options_)}
   , root_{build(indices_range_first,
                 indices_range_last,
                 (*options_.axis_selection_policy_ptr_)(indices_range_first,
@@ -314,14 +354,68 @@ KDTree<IndicesIterator, SamplesIterator>::KDTree(KDTree&& other) noexcept
 
 template <typename IndicesIterator, typename SamplesIterator>
 auto KDTree<IndicesIterator, SamplesIterator>::make_validated_bound(const IndicesIterator& indices_range_first,
-                                                                   const IndicesIterator& indices_range_last,
-                                                                   const SamplesIterator& samples_range_first,
-                                                                   const SamplesIterator& samples_range_last,
-                                                                   std::size_t n_features) -> BoundType {
+                                                                    const IndicesIterator& indices_range_last,
+                                                                    const SamplesIterator& samples_range_first,
+                                                                    const SamplesIterator& samples_range_last,
+                                                                    std::size_t            n_features,
+                                                                    const Options&         options) -> BoundType {
+    // A bucket size of zero never reaches the leaf condition, so the build recurses until the stack
+    // overflows.
+    if (options.bucket_size_ == 0) {
+        throw std::invalid_argument("FFCL: KDTree needs bucket_size >= 1.");
+    }
+#if FFCL_VALIDATE_INPUT == 1
     common::validate_finite_samples(samples_range_first, samples_range_last);
+#endif
 
-    return make_tight_bound<IndicesIteratorType, SamplesIteratorType, BoundType>(
-        indices_range_first, indices_range_last, samples_range_first, samples_range_last, n_features);
+    auto bound = make_tight_bound<IndicesIteratorType, SamplesIteratorType, BoundType>(indices_range_first,
+                                                                                       indices_range_last,
+                                                                                       samples_range_first,
+                                                                                       samples_range_last,
+                                                                                       n_features);
+
+#if FFCL_VALIDATE_INPUT == 1
+    if constexpr (std::is_integral_v<DataType>) {
+        // The integral metric is the squared Manhattan distance, computed in the feature type (the tree's
+        // distance type). Every distance the tree computes between two of its samples, and every box gap, is
+        // at most the Manhattan diameter of this box, so the squared diameter fitting in the feature type
+        // rules out an overflow anywhere in the searches. The extents are measured in unsigned arithmetic,
+        // which cannot overflow, and the sum stops as soon as it is too large. This runs once per build, not
+        // per distance.
+        using UnsignedType = std::make_unsigned_t<DataType>;
+
+        // the largest d with d * d <= max(DataType)
+        constexpr auto kMaxDiameter = [] {
+            const auto    max_value = static_cast<std::uint64_t>(std::numeric_limits<DataType>::max());
+            std::uint64_t root      = 0;
+            for (std::uint64_t step = std::uint64_t{1} << 31; step != 0; step >>= 1) {
+                if ((root + step) * (root + step) <= max_value) {
+                    root += step;
+                }
+            }
+            return root;
+        }();
+
+        std::uint64_t diameter = 0;
+        for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
+            const auto& segment = bound.segment_at(feature_index);
+
+            if (segment.upper_bound() < segment.lower_bound()) {
+                // no sample: an empty box
+                break;
+            }
+            const auto extent = static_cast<std::uint64_t>(static_cast<UnsignedType>(segment.upper_bound()) -
+                                                           static_cast<UnsignedType>(segment.lower_bound()));
+            if (extent > kMaxDiameter - diameter) {
+                throw std::invalid_argument(
+                    "FFCL: the integral samples are too far apart: the squared Manhattan distance between two "
+                    "of them would overflow the feature type. See 'Requirements and caveats' in the README.");
+            }
+            diameter += extent;
+        }
+    }
+#endif
+    return bound;
 }
 
 template <typename IndicesIterator, typename SamplesIterator>
@@ -334,13 +428,13 @@ void KDTree<IndicesIterator, SamplesIterator>::tighten_bounds(NodePtr kdnode) {
     if (kdnode->is_leaf()) {
         // The node's own segments are rewritten in place, so the box needs no storage of its own.
         for (std::size_t feature_index = 0; feature_index < n_features_; ++feature_index) {
-            segments[feature_index] =
-                make_tight_segment<IndicesIteratorType, SamplesIteratorType, SegmentType>(kdnode->indices_range_.first(),
-                                                                                          kdnode->indices_range_.last(),
-                                                                                          samples_range_first_,
-                                                                                          samples_range_last_,
-                                                                                          n_features_,
-                                                                                          feature_index);
+            segments[feature_index] = make_tight_segment<IndicesIteratorType, SamplesIteratorType, SegmentType>(
+                kdnode->indices_range_.first(),
+                kdnode->indices_range_.last(),
+                samples_range_first_,
+                samples_range_last_,
+                n_features_,
+                feature_index);
         }
     } else {
         tighten_bounds(kdnode->left_);
@@ -418,6 +512,196 @@ auto KDTree<IndicesIterator, SamplesIterator>::samples_in_tree_order() const
         return {};
     }
     return {first, last};
+}
+
+template <typename IndicesIterator, typename SamplesIterator>
+template <typename Output>
+auto KDTree<IndicesIterator, SamplesIterator>::range_search(const SamplesIteratorType query_first,
+                                                            const SamplesIteratorType query_last,
+                                                            const DataType            radius,
+                                                            Output&&                  output) const -> bool {
+    static_assert(std::is_invocable_r_v<bool, Output&, IndexType>,
+                  "Output must be callable as output(sample_index) and return whether to stop");
+    if (!root_) {
+        return false;
+    }
+    const auto squared_radius = static_cast<double>(radius) * static_cast<double>(radius);
+
+    // The walk below assumes the node it is given is reachable and checks only the far child, so the
+    // root is tested here.
+    if (!(static_cast<double>(datastruct::bounds::box_squared_min_distance(query_first, query_last, root_->bound_)) <
+          squared_radius)) {
+        return false;
+    }
+    // The feature count is fixed for the whole run, so the distance kernel is chosen once here.
+    switch (n_features_) {
+    case 1:
+        return range_search_node<1>(root_, query_first, query_last, squared_radius, output);
+    case 2:
+        return range_search_node<2>(root_, query_first, query_last, squared_radius, output);
+    case 3:
+        return range_search_node<3>(root_, query_first, query_last, squared_radius, output);
+    case 4:
+        return range_search_node<4>(root_, query_first, query_last, squared_radius, output);
+    case 5:
+        return range_search_node<5>(root_, query_first, query_last, squared_radius, output);
+    case 6:
+        return range_search_node<6>(root_, query_first, query_last, squared_radius, output);
+    case 7:
+        return range_search_node<7>(root_, query_first, query_last, squared_radius, output);
+    case 8:
+        return range_search_node<8>(root_, query_first, query_last, squared_radius, output);
+    case 9:
+        return range_search_node<9>(root_, query_first, query_last, squared_radius, output);
+    case 10:
+        return range_search_node<10>(root_, query_first, query_last, squared_radius, output);
+    case 11:
+        return range_search_node<11>(root_, query_first, query_last, squared_radius, output);
+    case 12:
+        return range_search_node<12>(root_, query_first, query_last, squared_radius, output);
+    case 13:
+        return range_search_node<13>(root_, query_first, query_last, squared_radius, output);
+    case 14:
+        return range_search_node<14>(root_, query_first, query_last, squared_radius, output);
+    case 15:
+        return range_search_node<15>(root_, query_first, query_last, squared_radius, output);
+    case 16:
+        return range_search_node<16>(root_, query_first, query_last, squared_radius, output);
+    default:
+        break;
+    }
+    return range_search_node<0>(root_, query_first, query_last, squared_radius, output);
+}
+
+template <typename IndicesIterator, typename SamplesIterator>
+template <std::size_t NFeatures, typename Output>
+auto KDTree<IndicesIterator, SamplesIterator>::range_search_node(const NodePtr&             node,
+                                                                 const SamplesIteratorType& query_first,
+                                                                 const SamplesIteratorType& query_last,
+                                                                 const double               squared_radius,
+                                                                 Output&                    output) const -> bool {
+    if (node->is_leaf()) {
+        for (auto index_it = node->indices_range_.first(); index_it != node->indices_range_.last(); ++index_it) {
+            const auto sample_first = samples_range_first_ + static_cast<std::ptrdiff_t>(*index_it * n_features_);
+
+            const auto squared_distance = [&] {
+                if constexpr (NFeatures == 0) {
+                    return common::math::heuristics::squared_auto_distance(query_first,
+                                                                           query_last,
+                                                                           sample_first,
+                                                                           sample_first + n_features_);
+                } else {
+                    return common::math::heuristics::squared_auto_distance_n<NFeatures, DataType>(query_first,
+                                                                                                  sample_first);
+                }
+            }();
+
+            if (static_cast<double>(squared_distance) < squared_radius && output(static_cast<IndexType>(*index_it))) {
+                return true;
+            }
+        }
+        return false;
+    }
+    // the child on the query's side of the cut first, so the visitors that stop early finish sooner
+    const auto axis       = static_cast<std::size_t>(node->cut_axis_feature_index_);
+    const auto split      = node->cut_value_;
+    const bool go_left    = query_first[axis] < split;
+    const auto near_child = go_left ? node->left_ : node->right_;
+    const auto far_child  = go_left ? node->right_ : node->left_;
+
+    if (range_search_node<NFeatures>(near_child, query_first, query_last, squared_radius, output)) {
+        return true;
+    }
+    // every sample of the far child is at least this far away: nothing of it is strictly within the
+    // radius
+    if (!(static_cast<double>(
+              datastruct::bounds::box_squared_min_distance(query_first, query_last, far_child->bound_)) <
+          squared_radius)) {
+        return false;
+    }
+    return range_search_node<NFeatures>(far_child, query_first, query_last, squared_radius, output);
+}
+
+template <typename IndicesIterator, typename SamplesIterator>
+template <typename Output>
+void KDTree<IndicesIterator, SamplesIterator>::k_nearest_neighbors(const SamplesIteratorType query_first,
+                                                                   const SamplesIteratorType query_last,
+                                                                   const std::size_t         k,
+                                                                   Output&&                  output) const {
+    static_assert(std::is_invocable_r_v<bool, Output&, IndexType, double>,
+                  "Output must be callable as output(sample_index, squared_distance) and return whether to stop");
+    if (!root_ || k == 0) {
+        return;
+    }
+    auto candidates = std::priority_queue<std::pair<double, IndexType>>{};
+
+    knn_search_node(root_, query_first, query_last, k, candidates, output);
+
+    // The heap is a max-heap by (distance, index); emit it the other way round.
+    auto ordered = std::vector<std::pair<double, IndexType>>{};
+    ordered.reserve(candidates.size());
+    while (!candidates.empty()) {
+        ordered.push_back(candidates.top());
+        candidates.pop();
+    }
+    std::sort(ordered.begin(), ordered.end());
+
+    for (const auto& candidate : ordered) {
+        if (output(candidate.second, candidate.first)) {
+            return;
+        }
+    }
+}
+
+template <typename IndicesIterator, typename SamplesIterator>
+template <typename Output>
+void KDTree<IndicesIterator, SamplesIterator>::knn_search_node(
+    const NodePtr&                                     node,
+    const SamplesIteratorType&                         query_first,
+    const SamplesIteratorType&                         query_last,
+    const std::size_t                                  k,
+    std::priority_queue<std::pair<double, IndexType>>& candidates,
+    Output&                                            output) const {
+    common::ignore_parameters(output);
+
+    const auto worst_distance =
+        candidates.size() < k ? std::numeric_limits<double>::infinity() : candidates.top().first;
+    const auto squared_gap =
+        static_cast<double>(datastruct::bounds::box_squared_min_distance(query_first, query_last, node->bound_));
+
+    // A box whose closest point is beyond the current k-th candidate cannot improve the heap. A tie is
+    // walked: a candidate at exactly the worst distance still enters when its index is smaller.
+    if (squared_gap > worst_distance) {
+        return;
+    }
+    if (node->is_leaf()) {
+        for (auto index_it = node->indices_range_.first(); index_it != node->indices_range_.last(); ++index_it) {
+            const auto sample_first = samples_range_first_ + static_cast<std::ptrdiff_t>(*index_it * n_features_);
+
+            const auto squared_distance =
+                static_cast<double>(common::math::heuristics::squared_auto_distance(query_first,
+                                                                                    query_last,
+                                                                                    sample_first,
+                                                                                    sample_first + n_features_));
+            const auto candidate = std::make_pair(squared_distance, static_cast<IndexType>(*index_it));
+
+            if (candidates.size() < k) {
+                candidates.push(candidate);
+            } else if (candidate < candidates.top()) {
+                candidates.pop();
+                candidates.push(candidate);
+            }
+        }
+        return;
+    }
+    const auto axis       = static_cast<std::size_t>(node->cut_axis_feature_index_);
+    const auto split      = node->cut_value_;
+    const bool go_left    = query_first[axis] < split;
+    const auto near_child = go_left ? node->left_ : node->right_;
+    const auto far_child  = go_left ? node->right_ : node->left_;
+
+    knn_search_node(near_child, query_first, query_last, k, candidates, output);
+    knn_search_node(far_child, query_first, query_last, k, candidates, output);
 }
 
 template <typename IndicesIterator, typename SamplesIterator>
@@ -516,10 +800,11 @@ typename KDTree<IndicesIterator, SamplesIterator>::NodePtr KDTree<IndicesIterato
         {
             const auto* node_segments = append_node_segments(bound);
 
-            kdnode = &nodes_->emplace_back(common::IteratorRange<IndicesIterator>{indices_range_first, indices_range_first},
-                                           static_cast<std::ptrdiff_t>(feature_cut_index),
-                                           feature_cut_value,
-                                           NodeBoundType{node_segments, n_features_});
+            kdnode =
+                &nodes_->emplace_back(common::IteratorRange<IndicesIterator>{indices_range_first, indices_range_first},
+                                      static_cast<std::ptrdiff_t>(feature_cut_index),
+                                      feature_cut_value,
+                                      NodeBoundType{node_segments, n_features_});
             kdnode->set_pivot_index(static_cast<std::size_t>(cut_indices_range.first[0]));
             kdnode->set_node_id(n_nodes_++);
         }

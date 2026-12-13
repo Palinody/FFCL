@@ -108,8 +108,7 @@ struct is_random_access_iterator {
 template <typename T>
 struct is_random_access_iterator<T, std::enable_if_t<is_iterator_v<T>>> {
     static constexpr bool value =
-        std::is_base_of_v<std::random_access_iterator_tag,
-                          typename std::iterator_traits<T>::iterator_category>;
+        std::is_base_of_v<std::random_access_iterator_tag, typename std::iterator_traits<T>::iterator_category>;
 };
 
 template <typename T>
@@ -146,6 +145,127 @@ static_assert(is_iterable_v<std::map<int, std::vector<int>>>,
               "is_iterable_v<std::map<int, std::vector<int>>> should be iterable");
 static_assert(is_iterable_v<std::vector<int*>>, "std::vector<int*> should be iterable");
 */
+
+// The index capabilities the algorithms are written against. They are detected structurally, so any
+// type with the right members models one without inheriting from anything: a user indexer only has to
+// provide the operations its algorithm calls. C++17 has no concepts, so each capability is a `void_t`
+// trait plus a `static_assert` at the entry point; the C++23 branch spells the same signatures as
+// concepts.
+
+// A tree index: what the Searcher and the TreeTraverser traverse. It names its index, data and iterator
+// types and offers the sample count, the feature count, the root and the feature ranges.
+template <typename Indexer, typename = void>
+struct is_tree_index : std::false_type {};
+
+template <typename Indexer>
+struct is_tree_index<Indexer,
+                     std::void_t<typename Indexer::IndexType,
+                                 typename Indexer::DataType,
+                                 typename Indexer::IndicesIteratorType,
+                                 typename Indexer::SamplesIteratorType,
+                                 typename Indexer::NodePtr,
+                                 decltype(std::declval<const Indexer&>().n_samples()),
+                                 decltype(std::declval<const Indexer&>().n_features()),
+                                 decltype(std::declval<const Indexer&>().root()),
+                                 decltype(std::declval<const Indexer&>().features_range_first(std::size_t{})),
+                                 decltype(std::declval<const Indexer&>().features_range_last(std::size_t{}))>>
+  : std::true_type {};
+
+template <typename Indexer>
+inline constexpr bool is_tree_index_v = is_tree_index<Indexer>::value;
+
+// The visitor a radius query is probed with: it is called with a sample index and returns whether the
+// query stops.
+template <typename IndexType>
+struct RadiusProbe {
+    bool operator()(const IndexType&) const {
+        return false;
+    }
+};
+
+// The visitor a k-nearest query is probed with: it is called with a sample index and its squared
+// distance, and returns whether the query stops.
+template <typename IndexType>
+struct KnnProbe {
+    bool operator()(const IndexType&, double) const {
+        return false;
+    }
+};
+
+// A radius index: a sample range plus `range_search(query_first, query_last, radius, output)`, which
+// calls `output(sample_index)` for every sample strictly within `radius` of the query and stops as soon
+// as `output` returns true. This is all DBSCAN needs.
+template <typename Indexer, typename = void>
+struct is_radius_index : std::false_type {};
+
+template <typename Indexer>
+struct is_radius_index<Indexer,
+                       std::void_t<typename Indexer::IndexType,
+                                   typename Indexer::DataType,
+                                   typename Indexer::SamplesIteratorType,
+                                   decltype(std::declval<const Indexer&>().n_samples()),
+                                   decltype(std::declval<const Indexer&>().n_features()),
+                                   decltype(std::declval<const Indexer&>().features_range_first(std::size_t{})),
+                                   decltype(std::declval<const Indexer&>().features_range_last(std::size_t{})),
+                                   decltype(std::declval<const Indexer&>().range_search(
+                                       std::declval<typename Indexer::SamplesIteratorType>(),
+                                       std::declval<typename Indexer::SamplesIteratorType>(),
+                                       std::declval<typename Indexer::DataType>(),
+                                       std::declval<RadiusProbe<typename Indexer::IndexType>&>()))>> : std::true_type {
+};
+
+template <typename Indexer>
+inline constexpr bool is_radius_index_v = is_radius_index<Indexer>::value;
+
+// A k-nearest index: a structure that answers `k_nearest_neighbors(query_first, query_last, k, output)`,
+// calling `output(sample_index, squared_distance)` closest first and stopping as soon as `output`
+// returns true. This is what HDBSCAN needs for its core distances, so a structure without it is rejected
+// at compile time instead of falling back to a slower path. It does not imply `is_tree_index`: the
+// traversal that needs the tree structure is a separate requirement.
+template <typename Indexer, typename = void>
+struct has_knn_search : std::false_type {};
+
+template <typename Indexer>
+struct has_knn_search<Indexer,
+                      std::void_t<decltype(std::declval<const Indexer&>().k_nearest_neighbors(
+                          std::declval<typename Indexer::SamplesIteratorType>(),
+                          std::declval<typename Indexer::SamplesIteratorType>(),
+                          std::size_t{},
+                          std::declval<KnnProbe<typename Indexer::IndexType>&>()))>> : std::true_type {};
+
+template <typename Indexer>
+struct is_knn_index : has_knn_search<Indexer> {};
+
+template <typename Indexer>
+inline constexpr bool is_knn_index_v = is_knn_index<Indexer>::value;
+
+// A grid index: a radius index that owns a sparse grid and its cell adjacency. DBSCAN dispatches to the
+// specialised grid strategy for it and to the indexer-generic one for everything else.
+template <typename Indexer, typename = void>
+struct is_grid_index : std::false_type {};
+
+template <typename Indexer>
+struct is_grid_index<Indexer,
+                     std::void_t<typename Indexer::GridType,
+                                 typename Indexer::AdjacencyType,
+                                 typename Indexer::StencilType,
+                                 decltype(std::declval<const Indexer&>().grid()),
+                                 decltype(std::declval<const Indexer&>().adjacency())>> : std::true_type {};
+
+template <typename Indexer>
+inline constexpr bool is_grid_index_v = is_grid_index<Indexer>::value;
+
+// A tree index that can also report the order its leaves visit the samples in. The DBSCAN phases use it
+// to keep consecutive queries spatially close; an index without it is walked in index order instead.
+template <typename Indexer, typename = void>
+struct has_samples_in_tree_order : std::false_type {};
+
+template <typename Indexer>
+struct has_samples_in_tree_order<Indexer, std::void_t<decltype(std::declval<const Indexer&>().samples_in_tree_order())>>
+  : std::true_type {};
+
+template <typename Indexer>
+inline constexpr bool has_samples_in_tree_order_v = has_samples_in_tree_order<Indexer>::value;
 
 // New trait to check if the iterable's value_type inherits TargetCRTP
 template <typename Iterable, template <typename> class TargetCRTP, typename = void>

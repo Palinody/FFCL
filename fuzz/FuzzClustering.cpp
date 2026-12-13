@@ -18,6 +18,7 @@
 // within eps of each other carry the same label. Anything else (a crash, a hang, an out-of-range label)
 // is a bug.
 
+#include <ffcl/common/math/Finite.hpp>
 #include <ffcl/dbscan.hpp>
 #include <ffcl/hdbscan.hpp>
 #include <ffcl/kmeans.hpp>
@@ -62,14 +63,14 @@ class Reader {
         const auto raw = byte();
 
         switch (raw) {
-            case 0xFF:
-                return std::numeric_limits<dType>::quiet_NaN();
-            case 0xFE:
-                return std::numeric_limits<dType>::infinity();
-            case 0xFD:
-                return -std::numeric_limits<dType>::infinity();
-            default:
-                break;
+        case 0xFF:
+            return std::numeric_limits<dType>::quiet_NaN();
+        case 0xFE:
+            return std::numeric_limits<dType>::infinity();
+        case 0xFD:
+            return -std::numeric_limits<dType>::infinity();
+        default:
+            break;
         }
         return static_cast<dType>(static_cast<int>(raw) - 128) / 16.0f;
     }
@@ -126,11 +127,11 @@ void check_labels(const Labels& labels, std::size_t n_samples) {
 }
 
 // DBSCAN: a core sample is never noise, and two core samples within eps share a label.
-void check_dbscan(const std::vector<dType>&  samples,
-                  std::size_t               n_samples,
-                  std::size_t               n_features,
-                  dType                     radius,
-                  std::size_t               min_samples,
+void check_dbscan(const std::vector<dType>&       samples,
+                  std::size_t                     n_samples,
+                  std::size_t                     n_features,
+                  dType                           radius,
+                  std::size_t                     min_samples,
                   const std::vector<std::size_t>& labels) {
     if (labels.size() != n_samples) {
         __builtin_trap();
@@ -138,9 +139,8 @@ void check_dbscan(const std::vector<dType>&  samples,
     auto core = std::vector<char>(n_samples, 0);
 
     for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
-        core[sample_index] = neighbourhood_size(samples, n_samples, n_features, sample_index, radius) > min_samples
-                                 ? char{1}
-                                 : char{0};
+        core[sample_index] =
+            neighbourhood_size(samples, n_samples, n_features, sample_index, radius) > min_samples ? char{1} : char{0};
         if (core[sample_index] && labels[sample_index] == 0) {
             // a core sample is always part of a cluster
             __builtin_trap();
@@ -154,11 +154,10 @@ void check_dbscan(const std::vector<dType>&  samples,
             if (!core[right]) {
                 continue;
             }
-            const auto squared = squared_distance(
-                &samples[left * n_features], &samples[right * n_features], n_features);
+            const auto squared =
+                squared_distance(&samples[left * n_features], &samples[right * n_features], n_features);
 
-            if (squared < static_cast<double>(radius) * static_cast<double>(radius) &&
-                labels[left] != labels[right]) {
+            if (squared < static_cast<double>(radius) * static_cast<double>(radius) && labels[left] != labels[right]) {
                 // two core samples within eps must be in the same cluster
                 __builtin_trap();
             }
@@ -177,9 +176,11 @@ extern "C" auto LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t siz
     const std::size_t n_samples  = static_cast<std::size_t>(reader.byte()) % (kMaxSamples + 1);
     const std::size_t n_features = 1 + static_cast<std::size_t>(reader.byte()) % kMaxFeatures;
 
-    auto samples = std::vector<dType>(n_samples * n_features);
+    auto samples        = std::vector<dType>(n_samples * n_features);
+    auto has_non_finite = false;
     for (auto& value : samples) {
-        value = reader.coordinate();
+        value          = reader.coordinate();
+        has_non_finite = has_non_finite || !ffcl::common::is_finite_value(value);
     }
 
     // eps in [0.05, 4], min_samples in [0, 7], k in [1, 8]
@@ -211,8 +212,10 @@ extern "C" auto LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t siz
 
             const auto query_index = static_cast<std::size_t>(reader.byte()) % n_samples;
 
-            auto knn_buffer = searcher(ffcl::search::buffer::Unsorted<SamplesIterator>(
-                searcher.features_range_first(query_index), searcher.features_range_last(query_index), k));
+            auto knn_buffer =
+                searcher(ffcl::search::buffer::Unsorted<SamplesIterator>(searcher.features_range_first(query_index),
+                                                                         searcher.features_range_last(query_index),
+                                                                         k));
             if (knn_buffer.size() > k || knn_buffer.size() > n_samples) {
                 __builtin_trap();
             }
@@ -236,9 +239,7 @@ extern "C" auto LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t siz
         // --- DBSCAN -----------------------------------------------------------------------------
         {
             auto dbscan = ffcl::DBSCAN<IndexerType>();
-            dbscan.set_options(typename ffcl::DBSCAN<IndexerType>::Options()
-                                   .radius(radius)
-                                   .min_samples(min_samples));
+            dbscan.set_options(typename ffcl::DBSCAN<IndexerType>::Options().radius(radius).min_samples(min_samples));
             const auto labels = dbscan.predict(samples.begin(), samples.end(), n_features);
             check_dbscan(samples, n_samples, n_features, radius, min_samples, labels);
         }
@@ -273,8 +274,8 @@ extern "C" auto LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t siz
         if (n_samples != 0) {
             const auto n_medoids = std::min<std::size_t>(n_samples, 1 + static_cast<std::size_t>(reader.byte()) % 4);
 
-            auto kmedoids = ffcl::KMedoids<dType>(n_medoids);
-            const auto medoids = kmedoids.fit(samples.begin(), samples.end(), n_features);
+            auto       kmedoids = ffcl::KMedoids<dType>(n_medoids);
+            const auto medoids  = kmedoids.fit(samples.begin(), samples.end(), n_features);
             if (medoids.size() != n_medoids) {
                 __builtin_trap();
             }
@@ -287,9 +288,14 @@ extern "C" auto LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t siz
             check_labels(labels, n_samples);
         }
     } catch (const std::invalid_argument&) {
-        // non-finite coordinates: the documented contract, not a failure
+        // The only documented exception is the non-finite input check. On finite input the options are
+        // valid, so an invalid_argument there is a bug too.
+        if (!has_non_finite) {
+            __builtin_trap();
+        }
     } catch (const std::exception&) {
-        // any other exception is a finding the fuzzer should surface, but it is not a crash
+        // Every other exception is a library bug: the fuzzer has to surface it, not swallow it.
+        __builtin_trap();
     }
     return 0;
 }

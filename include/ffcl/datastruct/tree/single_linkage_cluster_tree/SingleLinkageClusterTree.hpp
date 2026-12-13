@@ -1,10 +1,10 @@
 #pragma once
 
 #include "ffcl/common/Json.hpp"
-#include "ffcl/datastruct/tree/LeafVisitor.hpp"
 #include "ffcl/common/Utils.hpp"
 #include "ffcl/datastruct/UnionFind.hpp"
 #include "ffcl/datastruct/graph/spanning_tree/MinimumSpanningTree.hpp"
+#include "ffcl/datastruct/tree/LeafVisitor.hpp"
 #include "ffcl/datastruct/tree/single_linkage_cluster_tree/SingleLinkageClusterNode.hpp"
 
 #include <filesystem>
@@ -17,10 +17,7 @@
 #include <fstream>
 #include <iostream>
 
-#include "rapidjson/document.h"
-#include "rapidjson/ostreamwrapper.h"
-#include "rapidjson/stringbuffer.h"
-#include "rapidjson/writer.h"
+#include "ffcl/common/RapidJson.hpp"
 
 namespace ffcl::datastruct {
 
@@ -48,8 +45,6 @@ class SingleLinkageClusterTree {
     struct Options {
         Options() = default;
 
-        Options(const Options& other) = default;
-
         Options& cut_level(const ValueType& cut_level) {
             cut_level_ = cut_level;
             return *this;
@@ -57,12 +52,6 @@ class SingleLinkageClusterTree {
 
         Options& min_cluster_size(std::size_t min_cluster_size) {
             min_cluster_size_ = min_cluster_size;
-            return *this;
-        }
-
-        Options& operator=(const Options& options) {
-            cut_level_        = options.cut_level_;
-            min_cluster_size_ = options.min_cluster_size_;
             return *this;
         }
 

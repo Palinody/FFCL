@@ -6,6 +6,7 @@
 
 #include "ffcl/search/ClosestPairOfSamples.hpp"
 #include "ffcl/search/Search.hpp"
+#include "ffcl/search/Traverser.hpp"
 #include "ffcl/search/TreeTraverser.hpp"
 #include "ffcl/search/buffer/EdgesBuffer.hpp"
 #include "ffcl/search/buffer/StaticBuffer.hpp"

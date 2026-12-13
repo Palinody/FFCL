@@ -48,7 +48,7 @@ class KDTreeAlgorithmsTestFixture : public Range2DBaseFixture<DataType> {
 
 // using DataTypes = ::testing::Types<int>;
 using DataTypes = ::testing::Types<int, std::size_t, float, double>;
-TYPED_TEST_SUITE(KDTreeAlgorithmsTestFixture, DataTypes);
+TYPED_TEST_SUITE(KDTreeAlgorithmsTestFixture, DataTypes, );
 
 // /*
 TYPED_TEST(KDTreeAlgorithmsTestFixture, Make1DBoundingBoxTest) {

@@ -118,11 +118,12 @@ constexpr auto StaticBoundWithCentroid<DerivedClass>::squared_distance_to_centro
     if constexpr (NFeatures == 0) {
         const auto n_features = static_cast<std::ptrdiff_t>(static_cast<const DerivedType*>(this)->n_features());
         return static_cast<const DerivedType*>(this)->squared_distance_to_centroid_impl(
-            features_range_first, features_range_first + n_features);
+            features_range_first,
+            features_range_first + n_features);
 
     } else {
         return common::math::heuristics::squared_auto_distance_n<NFeatures, ValueType>(features_range_first,
-                                                                                      centroid_begin());
+                                                                                       centroid_begin());
     }
 }
 
@@ -139,7 +140,7 @@ constexpr auto StaticBoundWithCentroid<DerivedClass>::squared_distance_to_centro
 
     } else {
         return common::math::heuristics::squared_auto_distance_n<NFeatures, ValueType>(features_range_first,
-                                                                                      centroid_first);
+                                                                                       centroid_first);
     }
 }
 

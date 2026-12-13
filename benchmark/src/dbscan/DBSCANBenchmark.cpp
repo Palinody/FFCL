@@ -31,17 +31,18 @@ void run_dbscan_cell(const Cell& cell, std::ostream& results) {
     const auto min_samples = dbscan_min_samples();
 
     for_each_cell_dataset(cell, [&](const Dataset& dataset) {
-        auto measurement = measurement_for(cell, dataset, "full",
-                                          "radius=" + std::to_string(k_dbscan_radius) +
-                                              " min_samples=" + std::to_string(min_samples));
+        auto measurement = measurement_for(
+            cell,
+            dataset,
+            "full",
+            "radius=" + std::to_string(k_dbscan_radius) + " min_samples=" + std::to_string(min_samples));
 
         measure_and_emit(results, measurement, [&] {
             auto samples = dataset.data;
 
             auto dbscan = DBSCAN<IndexerType>();
-            dbscan.set_options(typename DBSCAN<IndexerType>::Options()
-                                   .radius(k_dbscan_radius)
-                                   .min_samples(min_samples));
+            dbscan.set_options(
+                typename DBSCAN<IndexerType>::Options().radius(k_dbscan_radius).min_samples(min_samples));
 
             const auto predictions = dbscan.predict(samples.begin(),
                                                     samples.end(),

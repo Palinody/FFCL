@@ -34,7 +34,7 @@ REFERENCE_LEAF = 40
 # HDBSCAN family and KMeans, and `eleobert` is the high-speed sequential DBSCAN for 2-D and 3-D.
 #
 # `wangyiqiu` is the parallel HDBSCAN of Wang, Yu, Gu and Shun, "Fast Parallel Algorithms for Euclidean
-# Minimum Spanning Tree and Hierarchical Spatial Clustering" — pargeo's `hdbscan`, cloned from
+# Minimum Spanning Tree and Hierarchical Spatial Clustering" - pargeo's `hdbscan`, cloned from
 # github.com/wangyiqiu/hdbscan. It was previously labelled `pargeo` after the paper's implementation
 # name, which nobody recognised; the column now carries the repository owner and the report keeps the
 # provenance in a footnote.

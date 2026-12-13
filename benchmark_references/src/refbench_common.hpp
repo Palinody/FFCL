@@ -57,12 +57,15 @@ inline auto load_dataset(const std::string& dir, const std::string& name) -> Dat
     }
     auto line = std::string{};
     while (std::getline(stream, line)) {
-        if (line.empty()) continue;
+        if (line.empty())
+            continue;
         auto values = std::vector<double>{};
         auto item   = std::stringstream{line};
         auto value  = 0.0;
-        while (item >> value) values.push_back(value);
-        if (values.empty()) continue;
+        while (item >> value)
+            values.push_back(value);
+        if (values.empty())
+            continue;
         dataset.n_features = values.size();
         dataset.data.insert(dataset.data.end(), values.begin(), values.end());
     }
@@ -71,8 +74,13 @@ inline auto load_dataset(const std::string& dir, const std::string& name) -> Dat
 }
 
 inline auto all_dataset_names() -> const std::vector<std::string>& {
-    static const auto names = std::vector<std::string>{"noisy_circles", "noisy_moons", "varied", "aniso",
-                                                       "blobs",         "no_structure", "unbalanced_blobs"};
+    static const auto names = std::vector<std::string>{"noisy_circles",
+                                                       "noisy_moons",
+                                                       "varied",
+                                                       "aniso",
+                                                       "blobs",
+                                                       "no_structure",
+                                                       "unbalanced_blobs"};
     return names;
 }
 
@@ -82,19 +90,43 @@ inline FILE*& output_stream() {
     return stream;
 }
 
-inline void emit(const char* library, const char* algorithm, const char* stage, const std::string& dataset,
-                 std::size_t n, std::size_t leaf, std::size_t threads, std::size_t tries, double mean,
-                 double median, const std::string& note) {
-    std::fprintf(output_stream(),
-                 "{\"library\": \"%s\", \"algorithm\": \"%s\", \"stage\": \"%s\", \"dataset\": \"%s\", \"n\": %zu, "
-                 "\"leaf\": %zu, \"threads\": %zu, \"tries\": %zu, \"mean\": %.9f, \"median\": %.9f, \"note\": \"%s\"}\n",
-                 library, algorithm, stage, dataset.c_str(), n, leaf, threads, tries, mean, median, note.c_str());
+inline void emit(const char*        library,
+                 const char*        algorithm,
+                 const char*        stage,
+                 const std::string& dataset,
+                 std::size_t        n,
+                 std::size_t        leaf,
+                 std::size_t        threads,
+                 std::size_t        tries,
+                 double             mean,
+                 double             median,
+                 const std::string& note) {
+    std::fprintf(
+        output_stream(),
+        "{\"library\": \"%s\", \"algorithm\": \"%s\", \"stage\": \"%s\", \"dataset\": \"%s\", \"n\": %zu, "
+        "\"leaf\": %zu, \"threads\": %zu, \"tries\": %zu, \"mean\": %.9f, \"median\": %.9f, \"note\": \"%s\"}\n",
+        library,
+        algorithm,
+        stage,
+        dataset.c_str(),
+        n,
+        leaf,
+        threads,
+        tries,
+        mean,
+        median,
+        note.c_str());
 }
 
 // Runs `workload` kTries times and emits mean and median, like the project's own harness.
-inline void measure(const char* library, const char* algorithm, const char* stage, const Dataset& dataset,
-                    std::size_t leaf, std::size_t threads, const std::function<void()>& workload,
-                    const std::string& note = {}) {
+inline void measure(const char*                  library,
+                    const char*                  algorithm,
+                    const char*                  stage,
+                    const Dataset&               dataset,
+                    std::size_t                  leaf,
+                    std::size_t                  threads,
+                    const std::function<void()>& workload,
+                    const std::string&           note = {}) {
     auto times = std::vector<double>{};
     for (std::size_t try_index = 0; try_index < kTries; ++try_index) {
         const auto start = Clock::now();
@@ -103,8 +135,17 @@ inline void measure(const char* library, const char* algorithm, const char* stag
     }
     std::sort(times.begin(), times.end());
     const auto mean = std::accumulate(times.begin(), times.end(), 0.0) / static_cast<double>(times.size());
-    emit(library, algorithm, stage, dataset.name, dataset.n_samples, leaf, threads, kTries, mean,
-         times[times.size() / 2], note);
+    emit(library,
+         algorithm,
+         stage,
+         dataset.name,
+         dataset.n_samples,
+         leaf,
+         threads,
+         kTries,
+         mean,
+         times[times.size() / 2],
+         note);
 }
 
 struct Options {
@@ -136,20 +177,21 @@ inline void apply_cell_key(Options& options, const std::string& key) {
     while (true) {
         const auto end = key.find("__", start);
         fields.emplace_back(key.substr(start, end == std::string::npos ? std::string::npos : end - start));
-        if (end == std::string::npos) break;
+        if (end == std::string::npos)
+            break;
         start = end + 2;
     }
     if (fields.size() != 7) {
         throw std::runtime_error("cell key needs 7 fields: " + key);
     }
-    options.cell_key   = key;
-    options.library    = fields[0];
-    options.workload   = fields[1];
-    options.k          = parse_size_field(fields[2], "k");
-    const auto dim     = parse_size_field(fields[3], "d");
-    const auto n       = parse_size_field(fields[4], "n");
-    options.threads    = parse_size_field(fields[5], "t");
-    options.leaf       = parse_size_field(fields[6], "leaf");
+    options.cell_key = key;
+    options.library  = fields[0];
+    options.workload = fields[1];
+    options.k        = parse_size_field(fields[2], "k");
+    const auto dim   = parse_size_field(fields[3], "d");
+    const auto n     = parse_size_field(fields[4], "n");
+    options.threads  = parse_size_field(fields[5], "t");
+    options.leaf     = parse_size_field(fields[6], "leaf");
     if (options.datasets_dir.empty()) {
         options.datasets_dir = "benchmark/bin/datasets_n" + std::to_string(n) + "_" + std::to_string(dim) + "d/inputs";
     }
@@ -162,12 +204,18 @@ inline auto parse_options(int argc, char** argv) -> Options {
     auto options = Options{};
     for (int index = 1; index < argc; ++index) {
         const auto argument = std::string{argv[index]};
-        if (argument == "--datasets" && index + 1 < argc) options.datasets_dir = argv[++index];
-        else if (argument == "--library" && index + 1 < argc) options.library = argv[++index];
-        else if (argument == "--workload" && index + 1 < argc) options.workload = argv[++index];
-        else if (argument == "--threads" && index + 1 < argc) options.threads = std::stoul(argv[++index]);
-        else if (argument == "--k" && index + 1 < argc) options.k = std::stoul(argv[++index]);
-        else if (argument == "--cell" && index + 1 < argc) apply_cell_key(options, argv[++index]);
+        if (argument == "--datasets" && index + 1 < argc)
+            options.datasets_dir = argv[++index];
+        else if (argument == "--library" && index + 1 < argc)
+            options.library = argv[++index];
+        else if (argument == "--workload" && index + 1 < argc)
+            options.workload = argv[++index];
+        else if (argument == "--threads" && index + 1 < argc)
+            options.threads = std::stoul(argv[++index]);
+        else if (argument == "--k" && index + 1 < argc)
+            options.k = std::stoul(argv[++index]);
+        else if (argument == "--cell" && index + 1 < argc)
+            apply_cell_key(options, argv[++index]);
         else if (argument == "--cells-dir" && index + 1 < argc) {
             const auto directory = std::string{argv[++index]};
             options.cell_path    = directory + "/" + options.cell_key + ".json";
@@ -222,8 +270,11 @@ inline void announce(const Options& options) {
     if (!options.cell_key.empty()) {
         return;
     }
-    std::printf("{\"info\": \"library=%s workload=%s threads=%zu k=%zu\"}\n", options.library.c_str(),
-                options.workload.c_str(), options.threads, options.k);
+    std::printf("{\"info\": \"library=%s workload=%s threads=%zu k=%zu\"}\n",
+                options.library.c_str(),
+                options.workload.c_str(),
+                options.threads,
+                options.k);
 }
 
 }  // namespace refbench

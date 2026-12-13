@@ -21,10 +21,10 @@ project(ffcl)
 #
 #  The comparison against other libraries is a separate project in benchmark_references/.
 #
-#  Build types: Debug is -O0 -g -pg; every other type (Release, RelWithDebInfo, MinSizeRel) gets the
-#  standard, the warning set and OpenMP, with the optimisation level from CMake's per-configuration
-#  flags. RelWithDebInfo is the usual ROS 2 / colcon build type. scripts/check-build-types.sh builds
-#  all four and checks their flags.
+#  Build types: every type gets the standard, the warning set (warnings are errors) and OpenMP. Debug
+#  adds -O0 -g -pg; the other types (Release, RelWithDebInfo, MinSizeRel) take the optimisation level
+#  from CMake's per-configuration flags. RelWithDebInfo is the usual ROS 2 / colcon build type.
+#  scripts/check-build-types.sh builds all four and checks their flags.
 #
 #  Options:
 #    -DVERBOSE=true          print per-stage timings
@@ -32,6 +32,10 @@ project(ffcl)
 #    -DFFCL_NATIVE_ARCH=ON   add -march=native (off by default: a binary built here must run on a
 #                            Jetson or another robot computer, not only on the build host)
 #    -DFFCL_SANITIZE=address,undefined  build the library, tests and benchmark with ASan and UBSan
+#    -DFFCL_VALIDATE_INPUT=OFF  skip the non-finite sample and query check (the caller guarantees it)
+#
+#  The `ffcl` target carries its usage requirements: a consumer that links it gets the include
+#  directory, C++17, OpenMP and the THREADS_ENABLED / VERBOSE definitions.
 # =============================================================================
 
 # --- build type -------------------------------------------------------------
@@ -48,6 +52,7 @@ endif()
 option(VERBOSE "Print the per-stage timings (tree build, MST, full pipeline)" OFF)
 option(THREADS_ENABLED "Parallelise the independent loops with OpenMP" OFF)
 option(FFCL_NATIVE_ARCH "Add -march=native: the binary then only runs on the CPU it was built for" OFF)
+option(FFCL_VALIDATE_INPUT "Reject non-finite sample and query coordinates with std::invalid_argument" ON)
 set(FFCL_SANITIZE "" CACHE STRING "Sanitizers to build with, e.g. 'address,undefined'. Empty: none.")
 # The optimisation level of a Release build. -O3 is the default; -Ofast is what this project used to
 # ship and is kept reachable only so the cost of the change can be re-measured. Do not use -Ofast for a
@@ -55,8 +60,8 @@ set(FFCL_SANITIZE "" CACHE STRING "Sanitizers to build with, e.g. 'address,undef
 set(FFCL_OPTIMIZATION_FLAGS "-O3" CACHE STRING "Optimisation flags for Release builds")
 
 # --- compiler flags --------------------------------------------------------
-# Every build type except Debug gets the standard, the warning set and OpenMP. Only Debug is special:
-# it keeps -O0 -g -pg and no optimisation flags at all.
+# Every build type gets the standard and OpenMP here, and this project's own targets get the warning
+# set below (ffcl_target_warnings). Debug adds -O0 -g -pg and no optimisation flags.
 #
 # The optimisation level is CMake's own per-configuration flag (Release -O3, RelWithDebInfo -O2 -g,
 # MinSizeRel -Os, from CMAKE_CXX_FLAGS_<CONFIG>), so FFCL_OPTIMIZATION_FLAGS applies to Release only.
@@ -66,15 +71,17 @@ set(FFCL_OPTIMIZATION_FLAGS "-O3" CACHE STRING "Optimisation flags for Release b
 #
 # -O3, not -Ofast. -Ofast implies -ffinite-math-only, under which the compiler is allowed to assume
 # that no value is NaN or infinite: std::isnan() and std::isfinite() are then folded to a constant and
-# every NaN check in the caller (and in this library) silently stops working. Depth images and stereo
-# disparities contain NaN routinely, so the default has to keep IEEE semantics. -O3 keeps the rest of
-# the optimisation work; what it costs against -Ofast is measured in the README
-# ("What the flags cost").
+# every NaN check in the caller silently stops working. Depth images and stereo disparities contain
+# NaN routinely, so the default has to keep IEEE semantics. -O3 keeps the rest of the optimisation
+# work; what it costs against -Ofast is measured in the README ("What the flags cost").
 #
 # -march=native is behind FFCL_NATIVE_ARCH and off by default. A binary built on a desktop with it
 # does not run on an older or different CPU (a Jetson, a Graviton, a field laptop), which is the wrong
 # default for a robot. Turning it on is a deployment decision: build on the target, or for its exact
 # -march.
+#
+# The warning set is applied per target, not with add_compile_options, so the fetched googletest is
+# compiled with its own flags and never with this project's -Werror.
 set(FFCL_WARNING_FLAGS
     -Wall
     -Wextra
@@ -85,15 +92,19 @@ set(FFCL_WARNING_FLAGS
     -Wfatal-errors
 )
 
+function(ffcl_target_warnings target)
+    target_compile_options(${target} PRIVATE ${FFCL_WARNING_FLAGS})
+endfunction()
+
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     message("Building in Debug mode")
-    add_compile_options(-std=c++17 -g -pg -O0)
+    add_compile_options(-std=c++17 -g -pg -O0 -fopenmp)
 elseif(CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo" OR CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
     message("Building in ${CMAKE_BUILD_TYPE} mode: the optimisation level comes from CMake")
-    add_compile_options(-std=c++17 ${FFCL_WARNING_FLAGS} -fopenmp)
+    add_compile_options(-std=c++17 -fopenmp)
 else()
     message("Building in ${CMAKE_BUILD_TYPE} mode")
-    add_compile_options(-std=c++17 ${FFCL_OPTIMIZATION_FLAGS} ${FFCL_WARNING_FLAGS} -fopenmp)
+    add_compile_options(-std=c++17 ${FFCL_OPTIMIZATION_FLAGS} -fopenmp)
 endif()
 
 find_package(OpenMP REQUIRED)
@@ -112,18 +123,22 @@ if(FFCL_SANITIZE)
 endif()
 
 if(VERBOSE)
-    add_definitions(-DVERBOSE=true)
+    set(FFCL_VERBOSE_VALUE true)
 else()
-    add_definitions(-DVERBOSE=false)
+    set(FFCL_VERBOSE_VALUE false)
 endif()
 
 if(THREADS_ENABLED)
-    add_definitions(-DTHREADS_ENABLED=true)
+    set(FFCL_THREADS_ENABLED_VALUE true)
 else()
-    add_definitions(-DTHREADS_ENABLED=false)
+    set(FFCL_THREADS_ENABLED_VALUE false)
 endif()
 
-include_directories(include)
+if(FFCL_VALIDATE_INPUT)
+    set(FFCL_VALIDATE_INPUT_VALUE 1)
+else()
+    set(FFCL_VALIDATE_INPUT_VALUE 0)
+endif()
 
 # =============================================================================
 #  Code
@@ -154,6 +169,8 @@ set(HEADER_FILES
 
     include/ffcl/dbscan/DBSCAN.hpp
     include/ffcl/dbscan/GridDBSCAN.hpp
+    include/ffcl/dbscan/Options.hpp
+    include/ffcl/dbscan/TreeDBSCAN.hpp
     include/ffcl/hdbscan/HDBSCAN.hpp
 
     include/ffcl/search/Search.hpp
@@ -208,11 +225,14 @@ set(HEADER_FILES
     include/ffcl/datastruct/grid/SparseGrid.hpp
     include/ffcl/datastruct/grid/CellStencil.hpp
     include/ffcl/datastruct/grid/CellAdjacency.hpp
+    include/ffcl/datastruct/grid/GridIndexer.hpp
+    include/ffcl/datastruct/grid/Constants.hpp
 
     include/ffcl/common/Utils.hpp
     include/ffcl/common/Parallel.hpp
     include/ffcl/common/IteratorRange.hpp
     include/ffcl/common/Json.hpp
+    include/ffcl/common/RapidJson.hpp
     include/ffcl/common/Timer.hpp
     include/ffcl/common/algorithms/Sorting.hpp
     include/ffcl/common/algorithms/NthNearest.hpp
@@ -237,7 +257,19 @@ set(SOURCE_FILES
 )
 
 add_library(${PROJECT_NAME} SHARED ${HEADER_FILES} ${SOURCE_FILES})
+# The usage requirements a consumer of the target inherits: the headers, C++17, OpenMP and the two
+# switches the headers test. There are no install() rules, so this reaches a consumer in the same CMake
+# build (add_subdirectory, FetchContent), not one that would find_package an installed copy.
+target_include_directories(${PROJECT_NAME} PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_17)
+target_compile_definitions(
+    ${PROJECT_NAME}
+    PUBLIC THREADS_ENABLED=${FFCL_THREADS_ENABLED_VALUE}
+           VERBOSE=${FFCL_VERBOSE_VALUE}
+           FFCL_VALIDATE_INPUT=${FFCL_VALIDATE_INPUT_VALUE}
+)
 target_link_libraries(${PROJECT_NAME} PUBLIC OpenMP::OpenMP_CXX)
+ffcl_target_warnings(${PROJECT_NAME})
 
 # =============================================================================
 #  Test
@@ -252,25 +284,40 @@ if(MODE STREQUAL "gtest")
         cmake_policy(SET CMP0135 NEW)
     endif()
 
+    # A release tarball, pinned by hash. 1.17.0 needs C++17 and CMake 3.16, which Ubuntu 22.04 (ROS 2
+    # Humble, CMake 3.22, g++ 11) has.
     FetchContent_Declare(
         googletest
-        URL https://github.com/google/googletest/archive/03597a01ee50ed33e9dfd640b249b4be3799d395.zip
+        URL https://github.com/google/googletest/releases/download/v1.17.0/googletest-1.17.0.tar.gz
+        URL_HASH SHA256=65fab701d9829d38cb77c14acdc431d2108bfdbf8979e40eb8ae567edf10b27c
     )
 
     set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+    set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(googletest)
 
-    enable_testing()
+    # Mark the googletest headers as system headers for the test targets, so a warning in a gtest or
+    # gmock macro expansion is not reported against this project's -Werror (FetchContent's SYSTEM
+    # option needs CMake 3.25).
+    foreach(gtest_target gtest gtest_main gmock gmock_main)
+        get_target_property(gtest_include_dirs ${gtest_target} INTERFACE_INCLUDE_DIRECTORIES)
+        set_target_properties(
+            ${gtest_target} PROPERTIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${gtest_include_dirs}"
+        )
+    endforeach()
 
-    include_directories(test/include test/include/base_fixtures)
+    enable_testing()
 
     # One target per test translation unit, named after the file. The directory layout under
     # test/src mirrors include/ffcl so a header and its test are always in the same relative place.
     set(FFCL_TEST_SOURCES
         test/src/common/UtilsTest.cpp
+        test/src/common/MdspanTest.cpp
+        test/src/common/SpanTest.cpp
         test/src/common/math/ArithmeticTest.cpp
         test/src/common/math/ComparisonTest.cpp
         test/src/common/math/InfinityTest.cpp
+        test/src/common/math/FiniteFastMathTest.cpp
         test/src/common/IteratorRangeTest.cpp
         test/src/common/algorithms/SortingTest.cpp
         test/src/common/algorithms/NthNearestTest.cpp
@@ -295,9 +342,17 @@ if(MODE STREQUAL "gtest")
         test/src/datastruct/grid/SparseGridTest.cpp
         test/src/datastruct/grid/CellStencilTest.cpp
         test/src/datastruct/grid/CellAdjacencyTest.cpp
+        test/src/datastruct/grid/GridIndexerTest.cpp
+        test/src/datastruct/range_image/PinholeGeometryTest.cpp
+        test/src/datastruct/range_image/PixelNeighbourhoodTest.cpp
+        test/src/datastruct/range_image/RangeImageFastMathTest.cpp
+        test/src/datastruct/range_image/PixelStencilTest.cpp
+        test/src/datastruct/range_image/RangeImageTest.cpp
+        test/src/datastruct/range_image/SensorGeometryTest.cpp
 
         test/src/datastruct/tree/kdtree/KDTreeTest.cpp
         test/src/datastruct/tree/kdtree/KDTreeAlgorithmsTest.cpp
+        test/src/datastruct/tree/kdtree/KDTreeIndexTest.cpp
         test/src/datastruct/tree/kdtree/policy/AxisSelectionPolicyTest.cpp
         test/src/datastruct/tree/kdtree/policy/SplittingRulePolicyTest.cpp
         test/src/datastruct/tree/kdtree/policy/MidpointRangeTest.cpp
@@ -315,8 +370,12 @@ if(MODE STREQUAL "gtest")
 
         test/src/dbscan/DBSCANTest.cpp
         test/src/hdbscan/HDBSCANTest.cpp
+        test/src/hdbscan/HDBSCANVerboseTest.cpp
         test/src/kmeans/KMeansTest.cpp
         test/src/kmedoids/KMedoidsTest.cpp
+        test/src/kmedoids/PAMBuildTest.cpp
+
+        test/src/range_segmentation/RangeSegmentationTest.cpp
 
         test/src/DegenerateInputTest.cpp
     )
@@ -325,9 +384,22 @@ if(MODE STREQUAL "gtest")
         get_filename_component(test_name ${test_source} NAME_WE)
 
         add_executable(${test_name} ${test_source})
-        target_link_libraries(${test_name} PUBLIC GTest::gtest_main GTest::gmock_main OpenMP::OpenMP_CXX)
+        target_include_directories(${test_name} PRIVATE test/include test/include/base_fixtures)
+        target_link_libraries(${test_name} PRIVATE ${PROJECT_NAME} GTest::gtest_main GTest::gmock_main)
+        ffcl_target_warnings(${test_name})
         add_test(${test_name} ${test_name})
+
+        # ctest -j runs several OpenMP test binaries at once: passive waiting and a bounded team keep
+        # their idle threads from spinning on the cores the other tests need.
+        if(THREADS_ENABLED)
+            set_tests_properties(${test_name} PROPERTIES ENVIRONMENT "OMP_WAIT_POLICY=passive;OMP_NUM_THREADS=4")
+        endif()
     endforeach()
+
+    # The non-finite check has to hold under -ffast-math, which folds std::isfinite away: this test is
+    # built with it, whatever the build type.
+    target_compile_options(FiniteFastMathTest PRIVATE -O3 -ffast-math)
+    target_compile_options(RangeImageFastMathTest PRIVATE -O3 -ffast-math)
 
     set_tests_properties(
         SortingTest NthNearestTest RadixSortTest DistributionsTest SamplingTest VosesAliasMethodTest
@@ -335,16 +407,19 @@ if(MODE STREQUAL "gtest")
     )
     set_tests_properties(
         UtilsTest IteratorRangeTest StatisticsTest DistancesTest SilhouetteMethodTest TransposeTest TranslationTest
-        ArithmeticTest ComparisonTest InfinityTest
+        ArithmeticTest ComparisonTest InfinityTest FiniteFastMathTest MdspanTest SpanTest
         PROPERTIES LABELS "utilities"
     )
     set_tests_properties(
         UnionFindTest ConcurrentUnionFindTest IntervalTest FeaturesVectorTest SmallVectorTest FeaturesMaskTest
         PairwiseDistanceMatrixTest BoundsDistanceTest SparseGridTest CellStencilTest CellAdjacencyTest
+        GridIndexerTest PinholeGeometryTest PixelNeighbourhoodTest PixelStencilTest RangeImageTest SensorGeometryTest
+        RangeImageFastMathTest
         PROPERTIES LABELS "datastruct"
     )
     set_tests_properties(
-        KDTreeTest KDTreeAlgorithmsTest AxisSelectionPolicyTest SplittingRulePolicyTest MidpointRangeTest
+        KDTreeTest KDTreeAlgorithmsTest KDTreeIndexTest AxisSelectionPolicyTest SplittingRulePolicyTest
+        MidpointRangeTest
         PROPERTIES LABELS "indexing"
     )
     set_tests_properties(
@@ -357,7 +432,8 @@ if(MODE STREQUAL "gtest")
         PROPERTIES LABELS "search"
     )
     set_tests_properties(
-        DBSCANTest HDBSCANTest KMeansTest KMedoidsTest DegenerateInputTest
+        DBSCANTest HDBSCANTest HDBSCANVerboseTest KMeansTest KMedoidsTest PAMBuildTest DegenerateInputTest
+        RangeSegmentationTest
         PROPERTIES LABELS "clustering"
     )
 endif()
@@ -370,8 +446,6 @@ endif()
 # benchmark_references/CMakeLists.txt.
 
 if(MODE STREQUAL "benchmark")
-    include_directories(benchmark/include)
-
     add_executable(ffcl_benchmark
         benchmark/src/main.cpp
 
@@ -384,7 +458,10 @@ if(MODE STREQUAL "benchmark")
         benchmark/src/graph/MinimumSpanningTreeBenchmark.cpp
     )
 
-    target_link_libraries(ffcl_benchmark PUBLIC ${PROJECT_NAME} OpenMP::OpenMP_CXX)
+    target_include_directories(ffcl_benchmark PRIVATE benchmark/include)
+
+    target_link_libraries(ffcl_benchmark PRIVATE ${PROJECT_NAME})
+    ffcl_target_warnings(ffcl_benchmark)
 
     # The benchmark resolves the repository root from this definition, so it finds benchmark/bin/ from
     # any build directory (benchmark/build included).
@@ -410,7 +487,15 @@ if(FFCL_FUZZ)
     endif()
 
     add_executable(ffcl_fuzz_clustering fuzz/FuzzClustering.cpp)
+    # the usage requirements of the library target, without linking libffcl
+    target_include_directories(
+        ffcl_fuzz_clustering PRIVATE $<TARGET_PROPERTY:${PROJECT_NAME},INTERFACE_INCLUDE_DIRECTORIES>
+    )
+    target_compile_definitions(
+        ffcl_fuzz_clustering PRIVATE $<TARGET_PROPERTY:${PROJECT_NAME},INTERFACE_COMPILE_DEFINITIONS>
+    )
     target_link_libraries(ffcl_fuzz_clustering PRIVATE OpenMP::OpenMP_CXX)
+    ffcl_target_warnings(ffcl_fuzz_clustering)
     target_compile_options(
         ffcl_fuzz_clustering
         PRIVATE
@@ -418,8 +503,6 @@ if(FFCL_FUZZ)
             -fno-omit-frame-pointer
             -fno-sanitize-recover=all
             -g
-            # the vendored rapidjson carries `#pragma GCC diagnostic ignored` groups clang does not know
-            -Wno-unknown-warning-option
     )
     target_link_options(ffcl_fuzz_clustering PRIVATE -fsanitize=fuzzer,address,undefined)
 endif()

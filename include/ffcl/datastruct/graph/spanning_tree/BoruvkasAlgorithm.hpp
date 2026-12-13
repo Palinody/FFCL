@@ -13,7 +13,7 @@
 #include "ffcl/search/buffer/EdgesBuffer.hpp"
 #include "ffcl/search/buffer/WithUnionFind.hpp"
 
-#include "ffcl/search/Search.hpp"
+#include "ffcl/search/Traverser.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -23,18 +23,27 @@
 #include <tuple>
 #include <vector>
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #include <omp.h>
 #endif
 
 namespace ffcl {
 
-template <typename Indexer>
+// `Traverser` is the traversal strategy and carries the indexer it traverses, so this takes one parameter:
+// `BoruvkasAlgorithm<DualTreeTraverser<Indexer>>` for the dual-tree path,
+// `BoruvkasAlgorithm<SingleTreeTraverser<Indexer>>` for the single-tree one. Which of `make_tree` and
+// `make_tree_2` a caller can use follows from the traverser, not from a second template argument.
+template <typename Traverser>
 class BoruvkasAlgorithm {
   public:
-    using IndexType = typename Indexer::IndexType;
-    using ValueType = typename Indexer::DataType;
+    using TraverserType = Traverser;
+    using Indexer       = typename Traverser::IndexerType;
+    using IndexType     = typename Traverser::IndexType;
+    using ValueType     = typename Traverser::DataType;
 
+    static_assert(search::is_traverser_v<Traverser>,
+                  "BoruvkasAlgorithm: Traverser must be a traversal strategy over a tree index, i.e. "
+                  "search::SingleTreeTraverser<Indexer> or search::DualTreeTraverser<Indexer>.");
     static_assert(std::is_trivial_v<IndexType>, "IndexType must be trivial.");
     static_assert(std::is_trivial_v<ValueType>, "ValueType must be trivial.");
 
@@ -58,8 +67,6 @@ class BoruvkasAlgorithm {
     struct Options {
         Options() = default;
 
-        Options(const Options& other) = default;
-
         Options& k_nearest_neighbors(std::size_t k_nearest_neighbors) {
             k_nearest_neighbors_ = k_nearest_neighbors;
             return *this;
@@ -70,16 +77,10 @@ class BoruvkasAlgorithm {
             return *this;
         }
 
-        Options& operator=(const Options& options) {
-            k_nearest_neighbors_ = options.k_nearest_neighbors_;
-            parallel_execution_  = options.parallel_execution_;
-            return *this;
-        }
-
         std::size_t k_nearest_neighbors_ = 3;
         // Only meaningful when the library is compiled with `-DTHREADS_ENABLED=true`.
         bool parallel_execution_ =
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
             true;
 #else
             false;
@@ -92,21 +93,32 @@ class BoruvkasAlgorithm {
 
     BoruvkasAlgorithm(const BoruvkasAlgorithm&) = delete;
 
-    BoruvkasAlgorithm<Indexer>& set_options(const Options& options);
+    BoruvkasAlgorithm<Traverser>& set_options(const Options& options);
 
+    // The single-tree Boruvka path: one search per sample per step.
     template <typename ForwardedIndexer>
     auto make_tree(ForwardedIndexer&& indexer) const;
 
-    template <typename ForwardedIndexer>
+    // The dual-tree Boruvka path: a query subtree against a reference subtree, pruned on both sides. It is
+    // built on the dual-tree shortest-edge step, so it does not exist for a single-tree traverser: the
+    // defaulted template argument below removes it from overload resolution there, which is what a
+    // `requires` clause does on the C++23 branch. Leaving it declared and asserting inside would instantiate
+    // it for the single-tree strategy as well.
+    // The condition is spelled against `ForwardedIndexer` as well, so that it stays dependent on this
+    // template's own parameter and is only substituted when the member is used.
+    template <typename ForwardedIndexer,
+              typename std::enable_if_t<search::is_dual_traverser_v<Traverser> &&
+                                            std::is_same_v<std::decay_t<ForwardedIndexer>, Indexer>,
+                                        bool> = true>
     auto make_tree_2(ForwardedIndexer&& indexer) const;
 
   private:
-    void step_sequential(const search::Searcher<Indexer>& searcher, MSTBuilderType& mst_builder) const;
+    void step_sequential(const Traverser& traverser, MSTBuilderType& mst_builder) const;
 
     // `core_distances` is null for the plain Euclidean MST and set for the mutual reachability one.
-    void step_sequential(const search::Searcher<Indexer>& searcher,
-                         const CoreDistancesArrayType*    core_distances,
-                         MSTBuilderType&                  mst_builder) const;
+    void step_sequential(const Traverser&              traverser,
+                         const CoreDistancesArrayType* core_distances,
+                         MSTBuilderType&               mst_builder) const;
 
     using NodePtr        = typename Indexer::NodePtr;
     using EdgeBufferType = search::buffer::EdgesBuffer<Indexer, Indexer>;
@@ -120,16 +132,16 @@ class BoruvkasAlgorithm {
     // core distances have just run. Take it from the neighbours those queries kept, and report whether
     // every sample's edge could be proven to be its shortest one. On false nothing is merged.
     auto merge_first_step_from_neighborhood(
-        const search::Searcher<Indexer>&                                     searcher,
-        const datastruct::mst::SquaredCoreDistanceNeighborhood<Indexer>&     neighborhood,
-        MSTBuilderType&                                                      mst_builder) const -> bool;
+        const Traverser&                                                                         traverser,
+        const datastruct::mst::SquaredCoreDistanceNeighborhood<typename Traverser::IndexerType>& neighborhood,
+        MSTBuilderType& mst_builder) const -> bool;
 
-    void step_dual_tree_sequential(const search::Searcher<Indexer>&     searcher,
+    void step_dual_tree_sequential(const Traverser&                     traverser,
                                    const SquaredCoreDistancesArrayType& squared_core_distances,
                                    ComponentShortestEdgesType&          component_shortest_edges,
                                    MSTBuilderType&                      mst_builder) const;
 
-    void step_dual_tree_parallel(const search::Searcher<Indexer>&              searcher,
+    void step_dual_tree_parallel(const Traverser&                              traverser,
                                  const SquaredCoreDistancesArrayType&          squared_core_distances,
                                  const std::vector<NodePtr>&                   query_nodes,
                                  std::vector<std::unique_ptr<EdgeBufferType>>& edge_buffers,
@@ -149,43 +161,42 @@ class BoruvkasAlgorithm {
     Options options_;
 };
 
-template <typename Indexer>
-BoruvkasAlgorithm<Indexer>::BoruvkasAlgorithm(const Options& options)
+template <typename Traverser>
+BoruvkasAlgorithm<Traverser>::BoruvkasAlgorithm(const Options& options)
   : options_{options} {}
 
-template <typename Indexer>
-BoruvkasAlgorithm<Indexer>& BoruvkasAlgorithm<Indexer>::set_options(const Options& options) {
+template <typename Traverser>
+BoruvkasAlgorithm<Traverser>& BoruvkasAlgorithm<Traverser>::set_options(const Options& options) {
     options_ = options;
     return *this;
 }
 
-template <typename Indexer>
-void BoruvkasAlgorithm<Indexer>::step_sequential(const search::Searcher<Indexer>& searcher,
-                                                 MSTBuilderType&                  mst_builder) const {
-    step_sequential(searcher, nullptr, mst_builder);
+template <typename Traverser>
+void BoruvkasAlgorithm<Traverser>::step_sequential(const Traverser& traverser, MSTBuilderType& mst_builder) const {
+    step_sequential(traverser, nullptr, mst_builder);
 }
 
-template <typename Indexer>
-void BoruvkasAlgorithm<Indexer>::step_sequential(const search::Searcher<Indexer>& searcher,
-                                                 const CoreDistancesArrayType*    core_distances,
-                                                 MSTBuilderType&                  mst_builder) const {
+template <typename Traverser>
+void BoruvkasAlgorithm<Traverser>::step_sequential(const Traverser&              traverser,
+                                                   const CoreDistancesArrayType* core_distances,
+                                                   MSTBuilderType&               mst_builder) const {
     // The shortest edge of every component, in a flat array indexed by the component representative. The
     // datasets are shuffled, so a hash map keyed by representative is a lookup per query for no reason.
-    auto components_closest_edge = ComponentShortestEdgesType(searcher.n_samples());
+    auto components_closest_edge = ComponentShortestEdgesType(traverser.n_samples());
 
     // Query the samples in tree order rather than in index order. The leaves are contiguous in the index
     // array, so consecutive queries walk the same nodes and the tree stays warm; the results are stored by
     // component, so nothing depends on the order.
-    const auto index_range = searcher.indexer().samples_in_tree_order();
+    const auto index_range = traverser.indexer().samples_in_tree_order();
     const auto n_queries   = index_range.size();
 
     // The union-find is fixed for the whole step, so every sample's component is resolved once here rather
     // than once per candidate the buffers look at.
-    auto representatives = std::vector<IndexType>(searcher.n_samples());
+    auto representatives = std::vector<IndexType>(traverser.n_samples());
 
     for (std::size_t index = 0; index < representatives.size(); ++index) {
-        representatives[index] = mst_builder.get_union_find_const_ref().find_without_compression(
-            static_cast<IndexType>(index));
+        representatives[index] =
+            mst_builder.get_union_find_const_ref().find_without_compression(static_cast<IndexType>(index));
     }
     for (std::size_t query_position = 0; query_position < n_queries; ++query_position) {
         const auto query_index              = static_cast<IndexType>(index_range[query_position]);
@@ -193,8 +204,8 @@ void BoruvkasAlgorithm<Indexer>::step_sequential(const search::Searcher<Indexer>
 
         // initialize a nearest neighbor buffer to compare the query_index with sample indices that don't belong to
         // the same component using the UnionFind data structure
-        auto nn_buffer_query = search::buffer::WithUnionFind(searcher.features_range_first(query_index),
-                                                             searcher.features_range_last(query_index),
+        auto nn_buffer_query = search::buffer::WithUnionFind(traverser.features_range_first(query_index),
+                                                             traverser.features_range_last(query_index),
                                                              mst_builder.get_union_find_const_ref(),
                                                              component_representative,
                                                              static_cast<IndexType>(1));
@@ -220,7 +231,7 @@ void BoruvkasAlgorithm<Indexer>::step_sequential(const search::Searcher<Indexer>
             }
             nn_buffer_query.seed(std::get<1>(component_edge), std::get<2>(component_edge));
         }
-        const auto nn_buffer_result = searcher(std::move(nn_buffer_query));
+        const auto nn_buffer_result = traverser(std::move(nn_buffer_query));
 
         // the furthest nearest neighbor is also the closest in this case since we query only 1 neighbor
         const auto nearest_neighbor_index = nn_buffer_result.furthest_index();
@@ -239,29 +250,35 @@ void BoruvkasAlgorithm<Indexer>::step_sequential(const search::Searcher<Indexer>
     }
 }
 
-template <typename Indexer>
+template <typename Traverser>
 template <typename ForwardedIndexer>
-auto BoruvkasAlgorithm<Indexer>::make_tree(ForwardedIndexer&& indexer) const {
+auto BoruvkasAlgorithm<Traverser>::make_tree(ForwardedIndexer&& indexer) const {
     ffcl::common::Timer<ffcl::common::Nanoseconds> timer;
 
     MSTBuilderType mst_builder(indexer.n_samples());
 
-    const auto searcher = search::Searcher(std::forward<ForwardedIndexer>(indexer));
+    // An empty input and a single sample have no edge: return the empty tree before the core distances
+    // and the search are set up for them.
+    if (indexer.n_samples() < 2) {
+        return std::move(mst_builder).minimum_spanning_tree();
+    }
+
+    const auto traverser = Traverser(std::forward<ForwardedIndexer>(indexer));
 
     // compute the core distances only if knn > 1 -> k_nearest_reachability_distance is activated
     if (options_.k_nearest_neighbors_ > 1) {
         const auto core_distances =
-            datastruct::mst::make_static_core_distances(searcher, options_.k_nearest_neighbors_);
+            datastruct::mst::make_static_core_distances(traverser, options_.k_nearest_neighbors_);
 
         // A Boruvka step halves the number of components at worst, so `n_samples` steps always suffice on
         // finite input. The bound is a safety net: a non-finite edge weight would otherwise leave the
         // component count unchanged and spin here forever.
-        for (std::size_t step = 0; step <= searcher.n_samples() && mst_builder.n_components() > 1; ++step) {
-            step_sequential(searcher, &core_distances, mst_builder);
+        for (std::size_t step = 0; step <= traverser.n_samples() && mst_builder.n_components() > 1; ++step) {
+            step_sequential(traverser, &core_distances, mst_builder);
         }
     } else {
-        for (std::size_t step = 0; step <= searcher.n_samples() && mst_builder.n_components() > 1; ++step) {
-            step_sequential(searcher, mst_builder);
+        for (std::size_t step = 0; step <= traverser.n_samples() && mst_builder.n_components() > 1; ++step) {
+            step_sequential(traverser, mst_builder);
         }
     }
     if (mst_builder.n_components() > 1) {
@@ -272,18 +289,19 @@ auto BoruvkasAlgorithm<Indexer>::make_tree(ForwardedIndexer&& indexer) const {
 
 // ---
 
-template <typename Indexer>
-void BoruvkasAlgorithm<Indexer>::step_dual_tree_sequential(const search::Searcher<Indexer>&     searcher,
-                                                           const SquaredCoreDistancesArrayType& squared_core_distances,
-                                                           ComponentShortestEdgesType& component_shortest_edges,
-                                                           MSTBuilderType&             mst_builder) const {
+template <typename Traverser>
+void BoruvkasAlgorithm<Traverser>::step_dual_tree_sequential(
+    const Traverser&                     traverser,
+    const SquaredCoreDistancesArrayType& squared_core_distances,
+    ComponentShortestEdgesType&          component_shortest_edges,
+    MSTBuilderType&                      mst_builder) const {
     // The MST has to be built on the mutual reachability distances, not on the raw ones, otherwise
     // `k_nearest_neighbors > 1` has no effect on the dual-tree path.
     component_shortest_edges.clear();
 
-    const auto& component_to_shortest_edges = searcher.dtt_shortest_edge(searcher.indexer(),
-                                                                         mst_builder.get_union_find_const_ref(),
-                                                                         squared_core_distances.data());
+    const auto& component_to_shortest_edges = traverser.dtt_shortest_edge(traverser.indexer(),
+                                                                          mst_builder.get_union_find_const_ref(),
+                                                                          squared_core_distances.data());
 
     for (const auto& edge : component_to_shortest_edges) {
         component_shortest_edges.offer(static_cast<IndexType>(std::get<0>(edge)), edge);
@@ -291,9 +309,9 @@ void BoruvkasAlgorithm<Indexer>::step_dual_tree_sequential(const search::Searche
     merge_shortest_edges(component_shortest_edges, mst_builder);
 }
 
-template <typename Indexer>
-void BoruvkasAlgorithm<Indexer>::merge_shortest_edges(const ComponentShortestEdgesType& component_shortest_edges,
-                                                      MSTBuilderType&                   mst_builder) const {
+template <typename Traverser>
+void BoruvkasAlgorithm<Traverser>::merge_shortest_edges(const ComponentShortestEdgesType& component_shortest_edges,
+                                                        MSTBuilderType&                   mst_builder) const {
     for (const auto& component : component_shortest_edges.components()) {
         const auto& edge = component_shortest_edges.edge(component);
         // The buffer works in squared space. Floating point cancellation can leave a tiny negative value for
@@ -305,10 +323,10 @@ void BoruvkasAlgorithm<Indexer>::merge_shortest_edges(const ComponentShortestEdg
     }
 }
 
-template <typename Indexer>
-void BoruvkasAlgorithm<Indexer>::collect_query_nodes(const NodePtr&        root,
-                                                     std::size_t           target_count,
-                                                     std::vector<NodePtr>& nodes) {
+template <typename Traverser>
+void BoruvkasAlgorithm<Traverser>::collect_query_nodes(const NodePtr&        root,
+                                                       std::size_t           target_count,
+                                                       std::vector<NodePtr>& nodes) {
     nodes.clear();
     nodes.emplace_back(root);
 
@@ -335,17 +353,17 @@ void BoruvkasAlgorithm<Indexer>::collect_query_nodes(const NodePtr&        root,
     }
 }
 
-template <typename Indexer>
-void BoruvkasAlgorithm<Indexer>::step_dual_tree_parallel(const search::Searcher<Indexer>&     searcher,
-                                                         const SquaredCoreDistancesArrayType& squared_core_distances,
-                                                         const std::vector<NodePtr>&          query_nodes,
-                                                         std::vector<std::unique_ptr<EdgeBufferType>>& edge_buffers,
-                                                         ComponentShortestEdgesType& component_shortest_edges,
-                                                         MSTBuilderType&             mst_builder) const {
-#if !defined(_OPENMP) || THREADS_ENABLED != true
+template <typename Traverser>
+void BoruvkasAlgorithm<Traverser>::step_dual_tree_parallel(const Traverser&                     traverser,
+                                                           const SquaredCoreDistancesArrayType& squared_core_distances,
+                                                           const std::vector<NodePtr>&          query_nodes,
+                                                           std::vector<std::unique_ptr<EdgeBufferType>>& edge_buffers,
+                                                           ComponentShortestEdgesType& component_shortest_edges,
+                                                           MSTBuilderType&             mst_builder) const {
+#if !defined(_OPENMP) || !defined(THREADS_ENABLED) || THREADS_ENABLED != true
     // No OpenMP available: the parallel step degrades to the sequential one.
     common::ignore_parameters(query_nodes, edge_buffers);
-    step_dual_tree_sequential(searcher, squared_core_distances, component_shortest_edges, mst_builder);
+    step_dual_tree_sequential(traverser, squared_core_distances, component_shortest_edges, mst_builder);
 #else
     // The dual-tree descent has no shared mutable state on the reference side: the candidate of a sample is
     // only ever touched by the thread that owns the query node containing it, and the node bounds are per
@@ -359,8 +377,6 @@ void BoruvkasAlgorithm<Indexer>::step_dual_tree_parallel(const search::Searcher<
     //
     // The buffers already hold the core distances, so the array itself is not needed here.
     common::ignore_parameters(squared_core_distances);
-
-    const auto query_indexer = searcher.indexer();
 
     component_shortest_edges.clear();
 
@@ -376,7 +392,7 @@ void BoruvkasAlgorithm<Indexer>::step_dual_tree_parallel(const search::Searcher<
 
 #pragma omp for schedule(dynamic, 1)
         for (std::size_t node_index = 0; node_index < query_nodes.size(); ++node_index) {
-            searcher.dtt_shortest_edge(query_indexer, {query_nodes[node_index]}, edge_buffer);
+            traverser.dtt_shortest_edge({query_nodes[node_index]}, edge_buffer);
         }
     }
     // Reduce the per-thread candidates through the flat array indexed by component. The order of the
@@ -390,14 +406,14 @@ void BoruvkasAlgorithm<Indexer>::step_dual_tree_parallel(const search::Searcher<
 #endif
 }
 
-template <typename Indexer>
-auto BoruvkasAlgorithm<Indexer>::merge_first_step_from_neighborhood(
-    const search::Searcher<Indexer>&                                 searcher,
-    const datastruct::mst::SquaredCoreDistanceNeighborhood<Indexer>& neighborhood,
-    MSTBuilderType&                                                  mst_builder) const -> bool {
-    const auto n_samples  = searcher.n_samples();
-    const auto n_features = searcher.n_features();
-    const auto samples    = searcher.indexer().begin();
+template <typename Traverser>
+auto BoruvkasAlgorithm<Traverser>::merge_first_step_from_neighborhood(
+    const Traverser&                                                                         traverser,
+    const datastruct::mst::SquaredCoreDistanceNeighborhood<typename Traverser::IndexerType>& neighborhood,
+    MSTBuilderType& mst_builder) const -> bool {
+    const auto n_samples  = traverser.n_samples();
+    const auto n_features = traverser.n_features();
+    const auto samples    = traverser.indexer().begin();
 
     if (n_samples < 2) {
         return true;
@@ -411,9 +427,9 @@ auto BoruvkasAlgorithm<Indexer>::merge_first_step_from_neighborhood(
 
         const auto squared_core = neighborhood.squared_core_distances[sample_index];
 
-        auto best_index         = static_cast<IndexType>(sample_index);
-        auto best_weight        = common::infinity<ValueType>();
-        auto nearest_squared    = common::infinity<ValueType>();
+        auto best_index      = static_cast<IndexType>(sample_index);
+        auto best_weight     = common::infinity<ValueType>();
+        auto nearest_squared = common::infinity<ValueType>();
 
         for (std::size_t position = 0; position < neighborhood.n_neighbors; ++position) {
             const auto candidate = neighborhood.neighbors[sample_index * neighborhood.n_neighbors + position];
@@ -421,15 +437,20 @@ auto BoruvkasAlgorithm<Indexer>::merge_first_step_from_neighborhood(
             if (static_cast<std::size_t>(candidate) == sample_index) {
                 continue;
             }
-            const auto candidate_first = samples + static_cast<std::ptrdiff_t>(candidate * n_features);
+            const auto candidate_first  = samples + static_cast<std::ptrdiff_t>(candidate * n_features);
             const auto squared_distance = common::math::heuristics::squared_euclidean_distance(
-                sample_first, sample_last, candidate_first, candidate_first + static_cast<std::ptrdiff_t>(n_features));
+                sample_first,
+                sample_last,
+                candidate_first,
+                candidate_first + static_cast<std::ptrdiff_t>(n_features));
 
             nearest_squared = std::min(nearest_squared, squared_distance);
 
             // the same weight the dual-tree base case would have computed for this pair
-            const auto weight = common::math::heuristics::mutual_reachability_distance(
-                squared_distance, squared_core, neighborhood.squared_core_distances[candidate]);
+            const auto weight =
+                common::math::heuristics::mutual_reachability_distance(squared_distance,
+                                                                       squared_core,
+                                                                       neighborhood.squared_core_distances[candidate]);
 
             if (weight < best_weight) {
                 best_weight = weight;
@@ -443,43 +464,53 @@ auto BoruvkasAlgorithm<Indexer>::merge_first_step_from_neighborhood(
         if (!(best_weight <= lower_bound)) {
             return false;
         }
-        edges.emplace_back(ffcl::datastruct::mst::make_edge(
-            static_cast<IndexType>(sample_index), best_index, std::max(ValueType{}, best_weight)));
+        edges.emplace_back(ffcl::datastruct::mst::make_edge(static_cast<IndexType>(sample_index),
+                                                            best_index,
+                                                            std::max(ValueType{}, best_weight)));
     }
     for (const auto& edge : edges) {
-        mst_builder.merge_components(ffcl::datastruct::mst::make_edge(
-            std::get<0>(edge), std::get<1>(edge), std::sqrt(std::get<2>(edge))));
+        mst_builder.merge_components(
+            ffcl::datastruct::mst::make_edge(std::get<0>(edge), std::get<1>(edge), std::sqrt(std::get<2>(edge))));
     }
     return true;
 }
 
-template <typename Indexer>
-template <typename ForwardedIndexer>
-auto BoruvkasAlgorithm<Indexer>::make_tree_2(ForwardedIndexer&& indexer) const {
+template <typename Traverser>
+template <typename ForwardedIndexer,
+          typename std::enable_if_t<search::is_dual_traverser_v<Traverser> &&
+                                        std::is_same_v<std::decay_t<ForwardedIndexer>, typename Traverser::IndexerType>,
+                                    bool>>
+auto BoruvkasAlgorithm<Traverser>::make_tree_2(ForwardedIndexer&& indexer) const {
     MSTBuilderType forest(indexer.n_samples());
 
-    const auto searcher = search::Searcher(std::forward<ForwardedIndexer>(indexer));
+    // An empty input and a single sample have no edge: return the empty tree before the core distances
+    // and the search are set up for them.
+    if (indexer.n_samples() < 2) {
+        return std::move(forest).minimum_spanning_tree();
+    }
+
+    const auto traverser = Traverser(std::forward<ForwardedIndexer>(indexer));
 
     const auto neighborhood =
-        datastruct::mst::make_squared_core_distance_neighborhood(searcher, options_.k_nearest_neighbors_);
+        datastruct::mst::make_squared_core_distance_neighborhood(traverser, options_.k_nearest_neighbors_);
 
     const auto& squared_core_distances = neighborhood.squared_core_distances;
 
     // The first step is the most expensive one of the run: every sample is its own component, so every
     // sample searches the whole tree. The core-distance queries have just done the same search, so the
     // step is taken from their neighbours whenever every edge can be proven shortest.
-    merge_first_step_from_neighborhood(searcher, neighborhood, forest);
+    merge_first_step_from_neighborhood(traverser, neighborhood, forest);
 
-    auto component_shortest_edges = ComponentShortestEdgesType(searcher.n_samples());
+    auto component_shortest_edges = ComponentShortestEdgesType(traverser.n_samples());
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
     if (options_.parallel_execution_) {
         const auto n_threads = common::thread_count();
 
         // The buffers live for the whole MST and are only reset at each step, so the per-node core
         // distance minima they cache are computed once. They hold references to the query indexer and to
         // the union-find, both of which outlive them here.
-        const auto query_indexer = searcher.indexer();
+        const auto& query_indexer = traverser.indexer();
 
         auto query_nodes = std::vector<NodePtr>{};
         collect_query_nodes(query_indexer.root(), kQueryNodesPerThread * n_threads, query_nodes);
@@ -496,8 +527,8 @@ auto BoruvkasAlgorithm<Indexer>::make_tree_2(ForwardedIndexer&& indexer) const {
         }
         // A Boruvka step halves the number of components at worst, so `n_samples` steps always suffice on
         // finite input; the bound is a safety net against a non-finite weight that never merges.
-        for (std::size_t step = 0; step <= searcher.n_samples() && forest.n_components() > 1; ++step) {
-            step_dual_tree_parallel(searcher,
+        for (std::size_t step = 0; step <= traverser.n_samples() && forest.n_components() > 1; ++step) {
+            step_dual_tree_parallel(traverser,
                                     squared_core_distances,
                                     query_nodes,
                                     edge_buffers,
@@ -510,8 +541,8 @@ auto BoruvkasAlgorithm<Indexer>::make_tree_2(ForwardedIndexer&& indexer) const {
         return std::move(forest).minimum_spanning_tree();
     }
 #endif
-    for (std::size_t step = 0; step <= searcher.n_samples() && forest.n_components() > 1; ++step) {
-        step_dual_tree_sequential(searcher, squared_core_distances, component_shortest_edges, forest);
+    for (std::size_t step = 0; step <= traverser.n_samples() && forest.n_components() > 1; ++step) {
+        step_dual_tree_sequential(traverser, squared_core_distances, component_shortest_edges, forest);
     }
     if (forest.n_components() > 1) {
         throw std::runtime_error("FFCL: Boruvka did not converge; the samples are not finite.");

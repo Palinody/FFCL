@@ -119,8 +119,11 @@ class WithMemory : public StaticBuffer<WithMemory<DistancesIterator, Bound>> {
                              std::optional<OptionalType>& current_is_visited) {
         ffcl::common::ignore_parameters(samples_range_last);
 
-        this->scan_indices(
-            indices_range_first, indices_range_last, samples_range_first, n_features, current_is_visited);
+        this->scan_indices(indices_range_first,
+                           indices_range_last,
+                           samples_range_first,
+                           n_features,
+                           current_is_visited);
     }
 
   private:

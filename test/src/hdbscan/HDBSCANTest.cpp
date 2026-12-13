@@ -1,8 +1,22 @@
 #include <gtest/gtest.h>
 
 #include "ffcl/hdbscan/HDBSCAN.hpp"
+#include "ffcl/search/Traverser.hpp"
 
 #include "base_fixtures/ClusteringFixtures.hpp"
+#include "base_fixtures/OracleFixtures.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <map>
+#include <set>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED
+#include <omp.h>
+#endif
 
 namespace {
 
@@ -15,8 +29,8 @@ namespace Fixture = ffcl::fixtures;
 // k_nearest_neighbors counts the sample itself, so k = 2 is the distance to the nearest *other*
 // sample; k = 1 would give all-zero core distances and reduce the tree to plain single linkage.
 TEST(HDBSCANTest, RecoversTwoWellSeparatedSquares) {
-    auto& data             = Fixture::two_blobs();
-    const auto  n_features = std::size_t{2};
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
 
     auto indices = Fixture::make_indices(data.size() / n_features);
     auto indexer = Fixture::make_kdtree(data, indices, n_features);
@@ -42,8 +56,8 @@ TEST(HDBSCANTest, RecoversTwoWellSeparatedSquares) {
 // A min_cluster_size larger than the whole dataset cannot produce two clusters: the condensed tree
 // has no split that big, so everything collapses to a single cluster when allowed.
 TEST(HDBSCANTest, LargeMinClusterSizeCollapsesToSingleCluster) {
-    auto& data             = Fixture::two_blobs();
-    const auto  n_features = std::size_t{2};
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
 
     auto indices = Fixture::make_indices(data.size() / n_features);
     auto indexer = Fixture::make_kdtree(data, indices, n_features);
@@ -65,15 +79,14 @@ TEST(HDBSCANTest, ProducesOneLabelPerSampleDeterministically) {
     const auto n_features = std::size_t{2};
 
     auto first_run = [&] {
-        auto& data = Fixture::two_blobs();
-        auto        indices = Fixture::make_indices(data.size() / n_features);
-        auto        indexer = Fixture::make_kdtree(data, indices, n_features);
+        auto& data    = Fixture::two_blobs();
+        auto  indices = Fixture::make_indices(data.size() / n_features);
+        auto  indexer = Fixture::make_kdtree(data, indices, n_features);
 
         auto hdbscan = ffcl::HDBSCAN<decltype(indexer)>();
-        hdbscan.set_options(ffcl::HDBSCAN<decltype(indexer)>::Options()
-                                .k_nearest_neighbors(2)
-                                .min_cluster_size(4)
-                                .allow_single_cluster(true));
+        hdbscan.set_options(
+            ffcl::HDBSCAN<decltype(indexer)>::Options().k_nearest_neighbors(2).min_cluster_size(4).allow_single_cluster(
+                true));
 
         return hdbscan.predict(std::move(indexer));
     };
@@ -83,6 +96,290 @@ TEST(HDBSCANTest, ProducesOneLabelPerSampleDeterministically) {
 
     EXPECT_EQ(labels_a.size(), 8u);
     EXPECT_EQ(labels_a, labels_b);
+}
+
+// ------------------------------------------------------------------------------------------------
+//  Well separated blobs and the options
+// ------------------------------------------------------------------------------------------------
+
+namespace Oracle = ffcl::oracle;
+
+template <typename T>
+struct HDBSCANSettings {
+    std::size_t k                    = 2;
+    std::size_t min_cluster_size     = 5;
+    bool        allow_single_cluster = true;
+    bool        return_leaf_nodes    = false;
+};
+
+template <typename T, typename TraverserType = ffcl::search::DualTreeTraverser<Oracle::TreeType<T>>>
+auto run_hdbscan(std::vector<T>& data, std::size_t n_features, const HDBSCANSettings<T>& settings)
+    -> std::vector<std::size_t> {
+    using TreeType = Oracle::TreeType<T>;
+
+    auto indices = Fixture::make_indices(data.size() / n_features);
+    auto tree    = Oracle::make_tree(
+        data,
+        indices,
+        n_features,
+        Oracle::tree_options<T>(Oracle::AxisPolicy::highest_variance, Oracle::SplitPolicy::quickselect_median, 8));
+
+    auto hdbscan = ffcl::HDBSCAN<TreeType, TraverserType>();
+    hdbscan.set_options(typename ffcl::HDBSCAN<TreeType, TraverserType>::Options()
+                            .k_nearest_neighbors(settings.k)
+                            .min_cluster_size(settings.min_cluster_size)
+                            .allow_single_cluster(settings.allow_single_cluster)
+                            .return_leaf_nodes(settings.return_leaf_nodes));
+    return hdbscan.predict(std::move(tree));
+}
+
+template <typename T>
+void expect_blobs_are_recovered() {
+    for (const std::size_t n_features : {1u, 2u, 3u, 5u, 8u}) {
+        auto blobs = Oracle::make_blobs<T>({40, 40, 40}, n_features, static_cast<std::uint32_t>(7 + n_features));
+
+        for (const std::size_t k : {2u, 5u}) {
+            for (const std::size_t min_cluster_size : {5u, 20u}) {
+                const auto labels = run_hdbscan(blobs.data, n_features, HDBSCANSettings<T>{k, min_cluster_size});
+
+                const auto context = std::string{"features "} + std::to_string(n_features) + ", k " +
+                                     std::to_string(k) + ", min_cluster_size " + std::to_string(min_cluster_size);
+
+                EXPECT_TRUE(Oracle::same_partition(labels, blobs.blob_of)) << context;
+                EXPECT_EQ(std::count(labels.begin(), labels.end(), std::size_t{0}), 0) << context;
+            }
+        }
+    }
+}
+
+// Three blobs 100 apart with a spread of 1: every feature count, both feature types, two k and two
+// minimum cluster sizes must give exactly the three blobs and no noise.
+TEST(HDBSCANTest, RecoversWellSeparatedBlobsForFloatFeatures) {
+    expect_blobs_are_recovered<float>();
+}
+
+TEST(HDBSCANTest, RecoversWellSeparatedBlobsForDoubleFeatures) {
+    expect_blobs_are_recovered<double>();
+}
+
+// A blob of 10 samples is a cluster of its own when min_cluster_size allows it, and is absorbed by a
+// larger cluster (or left as noise) when it does not.
+TEST(HDBSCANTest, MinClusterSizeDecidesWhetherASmallBlobIsACluster) {
+    auto blobs = Oracle::make_blobs<float>({40, 40, 10}, 2, 3);
+
+    const auto small = run_hdbscan(blobs.data, 2, HDBSCANSettings<float>{3, 8});
+    EXPECT_TRUE(Oracle::same_partition(small, blobs.blob_of));
+
+    const auto large = run_hdbscan(blobs.data, 2, HDBSCANSettings<float>{3, 15});
+    EXPECT_EQ(Fixture::count_clusters(large, std::size_t{0}), 2u);
+
+    // no label is carried by the small blob alone
+    for (std::size_t index = 0; index < large.size(); ++index) {
+        if (blobs.blob_of[index] != 2 || large[index] == 0) {
+            continue;
+        }
+        auto shared = false;
+        for (std::size_t other = 0; other < large.size(); ++other) {
+            shared = shared || (blobs.blob_of[other] != 2 && large[other] == large[index]);
+        }
+        EXPECT_TRUE(shared) << "sample " << index << " of the 10-sample blob forms a cluster below min_cluster_size";
+    }
+}
+
+// The traversal strategy is one template argument and the default is the dual-tree one. The single-tree
+// traverser reaches the same hierarchy through a different search, so the partition must not change.
+TEST(HDBSCANTest, SingleTreeTraverserGivesTheSamePartition) {
+    using TreeType = Oracle::TreeType<float>;
+
+    static_assert(
+        std::is_same_v<typename ffcl::HDBSCAN<TreeType>::TraverserType, ffcl::search::DualTreeTraverser<TreeType>>,
+        "the default traverser is the dual-tree one");
+
+    auto blobs = Oracle::make_blobs<float>({60, 60, 60}, 2, 17);
+
+    for (const std::size_t k : {2u, 5u}) {
+        const auto settings = HDBSCANSettings<float>{k, 20};
+
+        const auto dual_tree = run_hdbscan<float>(blobs.data, 2, settings);
+        const auto single_tree =
+            run_hdbscan<float, ffcl::search::SingleTreeTraverser<TreeType>>(blobs.data, 2, settings);
+
+        EXPECT_EQ(dual_tree, single_tree) << "k " << k;
+        EXPECT_TRUE(Oracle::same_partition(single_tree, blobs.blob_of)) << "k " << k;
+    }
+}
+
+// k sets the core distance. With k at the sample count every core distance reaches across the blobs, so
+// every mutual reachability weight is the same and nothing can split.
+TEST(HDBSCANTest, KNearestNeighborsChangesTheHierarchy) {
+    auto blobs = Oracle::make_blobs<float>({40, 40, 40}, 2, 11);
+
+    EXPECT_TRUE(Oracle::same_partition(run_hdbscan(blobs.data, 2, HDBSCANSettings<float>{2, 5}), blobs.blob_of));
+
+    const auto flattened = run_hdbscan(blobs.data, 2, HDBSCANSettings<float>{120, 5});
+    EXPECT_LE(Fixture::count_clusters(flattened, std::size_t{0}), 1u);
+}
+
+// Two blobs 1.2 apart with a spread of 1 merge into a root that is more stable than its two children.
+// allow_single_cluster(true) may then select the root; allow_single_cluster(false) has to fall back to
+// the children.
+TEST(HDBSCANTest, AllowSingleClusterChoosesBetweenTheRootAndItsChildren) {
+    auto blobs = Oracle::make_blobs<float>({40, 40}, 2, 5, /*spacing=*/1.2);
+
+    const auto single = run_hdbscan(blobs.data, 2, HDBSCANSettings<float>{3, 10, true});
+    EXPECT_EQ(Fixture::count_clusters(single, std::size_t{0}), 1u);
+
+    const auto split = run_hdbscan(blobs.data, 2, HDBSCANSettings<float>{3, 10, false});
+    EXPECT_EQ(Fixture::count_clusters(split, std::size_t{0}), 2u);
+}
+
+// With allow_single_cluster(false) the root of the condensed tree is never a cluster (this is what the
+// option means in the reference HDBSCAN: with no split of at least min_cluster_size samples, every
+// sample is noise). When no split reaches min_cluster_size the condensed tree is the root alone, and
+// that root used to be returned as one cluster holding every sample, with and without
+// return_leaf_nodes.
+TEST(HDBSCANTest, AllowSingleClusterFalseNeverReturnsTheRootAsTheOnlyCluster) {
+    auto blobs = Oracle::make_blobs<float>({40, 40, 10}, 2, 3);
+
+    for (const bool return_leaf_nodes : {false, true}) {
+        for (const std::size_t min_cluster_size : {41u, 100u}) {
+            const auto labels =
+                run_hdbscan(blobs.data, 2, HDBSCANSettings<float>{3, min_cluster_size, false, return_leaf_nodes});
+
+            EXPECT_TRUE(std::all_of(labels.begin(), labels.end(), [](std::size_t label) { return label == 0; }))
+                << "min_cluster_size " << min_cluster_size << ", return_leaf_nodes " << return_leaf_nodes
+                << ": allow_single_cluster(false) did not label every sample as noise";
+        }
+    }
+}
+
+// Below the root, allow_single_cluster(false) keeps the selection: three separated blobs are still
+// several clusters, in both selection modes.
+TEST(HDBSCANTest, AllowSingleClusterFalseKeepsTheClustersBelowTheRoot) {
+    auto blobs = Oracle::make_blobs<float>({40, 40, 40}, 2, 5, /*spacing=*/3.0);
+
+    for (const bool return_leaf_nodes : {false, true}) {
+        const auto labels = run_hdbscan(blobs.data, 2, HDBSCANSettings<float>{3, 10, false, return_leaf_nodes});
+
+        EXPECT_GE(Fixture::count_clusters(labels, std::size_t{0}), 3u) << "return_leaf_nodes " << return_leaf_nodes;
+    }
+}
+
+// return_leaf_nodes(true) selects the leaves of the condensed tree instead of the most stable clusters.
+// The leaves are below the selected clusters, so the leaf labelling refines the default one: two samples
+// in the same leaf cluster are in the same default cluster, and a sample that is noise by default is
+// noise among the leaves too.
+TEST(HDBSCANTest, ReturnLeafNodesRefinesTheDefaultSelection) {
+    auto blobs = Oracle::make_blobs<float>({40, 40, 40}, 2, 5, /*spacing=*/3.0);
+
+    const auto selected = run_hdbscan(blobs.data, 2, HDBSCANSettings<float>{3, 10, true, false});
+    const auto leaves   = run_hdbscan(blobs.data, 2, HDBSCANSettings<float>{3, 10, true, true});
+
+    ASSERT_EQ(selected.size(), leaves.size());
+    EXPECT_GT(Fixture::count_clusters(leaves, std::size_t{0}), Fixture::count_clusters(selected, std::size_t{0}));
+
+    for (std::size_t i = 0; i < leaves.size(); ++i) {
+        if (selected[i] == 0) {
+            EXPECT_EQ(leaves[i], 0u) << "sample " << i;
+        }
+        for (std::size_t j = i + 1; j < leaves.size(); ++j) {
+            if (leaves[i] != 0 && leaves[i] == leaves[j]) {
+                EXPECT_EQ(selected[i], selected[j]) << "samples " << i << " and " << j;
+            }
+        }
+    }
+}
+
+// The documented defaults are k = 1, min_cluster_size = 5, return_leaf_nodes = false and
+// allow_single_cluster = true; the constructor and set_options take the same options.
+TEST(HDBSCANTest, ConstructorOptionsAndDefaultsAreApplied) {
+    using TreeType = Oracle::TreeType<float>;
+
+    auto blobs = Oracle::make_blobs<float>({40, 40, 10}, 2, 3);
+
+    const auto predict_with = [&](ffcl::HDBSCAN<TreeType>& hdbscan) {
+        auto indices = Fixture::make_indices(blobs.data.size() / 2);
+        auto tree    = Oracle::make_tree(blobs.data,
+                                         indices,
+                                         2,
+                                         Oracle::tree_options<float>(Oracle::AxisPolicy::highest_variance,
+                                                                     Oracle::SplitPolicy::quickselect_median,
+                                                                     8));
+        return hdbscan.predict(std::move(tree));
+    };
+    auto defaulted = ffcl::HDBSCAN<TreeType>();
+    EXPECT_EQ(predict_with(defaulted), run_hdbscan(blobs.data, 2, HDBSCANSettings<float>{1, 5, true, false}));
+
+    auto constructed = ffcl::HDBSCAN<TreeType>(
+        typename ffcl::HDBSCAN<TreeType>::Options().k_nearest_neighbors(3).min_cluster_size(15));
+    EXPECT_EQ(predict_with(constructed), run_hdbscan(blobs.data, 2, HDBSCANSettings<float>{3, 15, true, false}));
+}
+
+// Above a few hundred samples the MST runs its parallel paths: the labels must not depend on the
+// thread count.
+TEST(HDBSCANTest, LabelsDoNotDependOnTheThreadCount) {
+    auto blobs = Oracle::make_blobs<float>({700, 500, 300}, 3, 13, /*spacing=*/4.0, /*spread=*/2.0);
+
+    const auto run_with_threads = [&](int n_threads) {
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED
+        const auto previous_threads = omp_get_max_threads();
+        omp_set_num_threads(n_threads);
+#else
+        (void)n_threads;
+#endif
+        const auto labels = run_hdbscan(blobs.data, 3, HDBSCANSettings<float>{5, 20});
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED
+        omp_set_num_threads(previous_threads);
+#endif
+        return labels;
+    };
+    EXPECT_EQ(run_with_threads(1), run_with_threads(4));
+}
+
+// The root is the only cluster here, and it holds only the samples still in it when it splits: the isolated
+// points that left the root before that stay noise instead of being absorbed by the single cluster.
+TEST(HDBSCANTest, SingleClusterKeepsTheOutlierThatLeftTheRootFirst) {
+    auto&      data       = Fixture::two_blobs_with_outliers();
+    const auto n_features = std::size_t{2};
+
+    auto indices = Fixture::make_indices(data.size() / n_features);
+    auto indexer = Fixture::make_kdtree(data, indices, n_features);
+
+    auto hdbscan = ffcl::HDBSCAN<decltype(indexer)>();
+    hdbscan.set_options(
+        ffcl::HDBSCAN<decltype(indexer)>::Options().k_nearest_neighbors(2).min_cluster_size(9).allow_single_cluster(
+            true));
+
+    const auto predictions = hdbscan.predict(std::move(indexer));
+
+    ASSERT_EQ(predictions.size(), 10u);
+    EXPECT_EQ(Fixture::count_clusters(predictions, std::size_t{0}), 1u);
+    EXPECT_EQ(predictions[8], std::size_t{0}) << "the outlier on the left left the root before it split";
+    for (std::size_t sample = 0; sample < 8; ++sample) {
+        EXPECT_EQ(predictions[sample], predictions[0]) << "sample " << sample;
+    }
+}
+
+// The tree build is randomised, so the order in which the clusters are selected changes from run to run.
+// The labels must not: clusters are numbered by their smallest sample index, every run.
+TEST(HDBSCANTest, ClustersAreNumberedByTheirSmallestSampleIndex) {
+    auto blobs = Oracle::make_blobs<float>({700, 500, 300}, 3, 13, /*spacing=*/4.0, /*spread=*/2.0);
+
+    const auto first = run_hdbscan(blobs.data, 3, HDBSCANSettings<float>{5, 20});
+
+    std::size_t next_label = 1;
+    auto        seen       = std::vector<bool>(first.size() + 1, false);
+    for (const auto label : first) {
+        if (label != 0 && !seen[label]) {
+            EXPECT_EQ(label, next_label);
+            seen[label] = true;
+            ++next_label;
+        }
+    }
+    EXPECT_GE(next_label, std::size_t{3}) << "expected at least two clusters";
+    for (int run = 0; run < 30; ++run) {
+        EXPECT_EQ(run_hdbscan(blobs.data, 3, HDBSCANSettings<float>{5, 20}), first) << "run " << run;
+    }
 }
 
 }  // namespace

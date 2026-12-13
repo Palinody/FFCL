@@ -1,4 +1,4 @@
-// pdbscan (Wang, Gu, Shun — "Theoretically-Efficient and Practical Parallel DBSCAN") adapter.
+// pdbscan (Wang, Gu, Shun - "Theoretically-Efficient and Practical Parallel DBSCAN") adapter.
 // Separate executable: its bundled parlay scheduler clashes with wangyiqiu hdbscan's copy.
 #include "refbench_common.hpp"
 
@@ -24,12 +24,25 @@ void run_pdbscan(const Dataset& dataset, const char* workload, std::size_t threa
     auto core   = std::vector<char>(n);
     auto labels = std::vector<int>(n);
 
-    measure("pdbscan", "dbscan", "full", dataset, 0, threads, [&] {
-        const auto error = DBSCAN(static_cast<int>(dim), static_cast<int>(n), data.data(), kRadius,
-                                  static_cast<int>(kMinSamples), reinterpret_cast<bool*>(core.data()),
-                                  labels.data());
-        if (error != 0) std::abort();
-    }, "radius=0.5 min_pts=5 grid-based");
+    measure(
+        "pdbscan",
+        "dbscan",
+        "full",
+        dataset,
+        0,
+        threads,
+        [&] {
+            const auto error = DBSCAN(static_cast<int>(dim),
+                                      static_cast<int>(n),
+                                      data.data(),
+                                      kRadius,
+                                      static_cast<int>(kMinSamples),
+                                      reinterpret_cast<bool*>(core.data()),
+                                      labels.data());
+            if (error != 0)
+                std::abort();
+        },
+        "radius=0.5 min_pts=5 grid-based");
 }
 
 }  // namespace
@@ -37,7 +50,8 @@ void run_pdbscan(const Dataset& dataset, const char* workload, std::size_t threa
 int main(int argc, char** argv) {
     const auto options = parse_options(argc, argv);
     if (options.datasets_dir.empty() || options.library.empty()) {
-        std::fprintf(stderr, "usage: refbench_pdbscan --cell KEY | --datasets DIR --library pdbscan [--workload dbscan]\n");
+        std::fprintf(stderr,
+                     "usage: refbench_pdbscan --cell KEY | --datasets DIR --library pdbscan [--workload dbscan]\n");
         return 2;
     }
 

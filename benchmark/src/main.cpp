@@ -19,7 +19,7 @@
 #include <iostream>
 #include <string>
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #include <omp.h>
 #endif
 
@@ -71,7 +71,8 @@ int main(int argument_count, char** argument_values) {
     ffcl::benchmark::set_repository_root_from_executable(argument_values[0]);
 
     if (argument_count != 3 || std::string{argument_values[1]} != "cell") {
-        std::cerr << "usage: " << argument_values[0] << " cell <library>__<algorithm>__k<k>__d<dim>__n<n>__t<threads>__leaf<leaf>\n"
+        std::cerr << "usage: " << argument_values[0]
+                  << " cell <library>__<algorithm>__k<k>__d<dim>__n<n>__t<threads>__leaf<leaf>\n"
                   << "  e.g. " << argument_values[0] << " cell ffcl__hdbscan__k2__d2__n10000__t1__leaf33\n";
         return 2;
     }
@@ -86,7 +87,7 @@ int main(int argument_count, char** argument_values) {
             throw std::runtime_error("algorithm '" + cell.algorithm + "' needs a non-zero leaf size");
         }
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
         omp_set_num_threads(static_cast<int>(cell.threads));
 #endif
 

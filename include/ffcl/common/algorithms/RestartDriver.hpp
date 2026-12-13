@@ -26,10 +26,12 @@ struct RestartOptions {
     std::size_t patience       = 0;
 };
 
-// Runs `n_candidates` restarts and returns the index of the lowest loss together with the final state of
-// every candidate.
+// Runs one restart per initial state and returns the index of the lowest loss together with the final
+// state of every candidate.
 //
-//   make_candidate(index)  builds the algorithm object of one restart
+//   initial_states         the starting state of every restart; also the result of a restart that runs
+//                          no iteration (`max_iter == 0`)
+//   make_candidate(index)  builds the algorithm object of one restart from `initial_states[index]`
 //   step(candidate)        advances it one iteration and returns its new state
 //   loss_of(candidate)     its loss
 //   same(left, right)      whether two states count as unchanged
@@ -38,20 +40,23 @@ struct RestartOptions {
 // team for one iteration, and the restart would then run inside it, so every parallel region of the
 // algorithm would become a nested team rebuilt at each iteration.
 template <typename Candidate, typename State, typename Factory, typename StepFn, typename LossFn, typename SameFn>
-auto run_restarts(const std::size_t     n_candidates,
-                  const RestartOptions& options,
-                  const Factory&        make_candidate,
-                  const StepFn&         step,
-                  const LossFn&         loss_of,
-                  const SameFn&         same) -> std::pair<std::size_t, std::vector<State>> {
+auto run_restarts(const std::vector<State>& initial_states,
+                  const RestartOptions&     options,
+                  const Factory&            make_candidate,
+                  const StepFn&             step,
+                  const LossFn&             loss_of,
+                  const SameFn&             same) -> std::pair<std::size_t, std::vector<State>> {
     using LossType = decltype(loss_of(std::declval<Candidate&>()));
+
+    const std::size_t n_candidates = initial_states.size();
 
     auto candidates = std::vector<std::unique_ptr<Candidate>>(n_candidates);
     for (std::size_t index = 0; index < n_candidates; ++index) {
         candidates[index] = make_candidate(index);
     }
 
-    auto states   = std::vector<State>(n_candidates);
+    // every restart starts from its initial state, so one that runs no iteration returns it unchanged
+    auto states   = initial_states;
     auto previous = std::vector<State>(n_candidates);
     auto losses   = std::vector<LossType>(n_candidates);
 
@@ -90,7 +95,7 @@ auto run_restarts(const std::size_t     n_candidates,
     } else {
         // several independent initialisations: parallelise over the restarts only, so a single level of
         // parallelism stays active
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for
 #endif
         for (std::size_t index = 0; index < n_candidates; ++index) {

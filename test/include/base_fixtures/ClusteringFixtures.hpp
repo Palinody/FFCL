@@ -94,7 +94,7 @@ auto make_kdtree(std::vector<DataType>&    data,
         OptionsType()
             .bucket_size(bucket_size != 0 ? bucket_size
                                           : std::max<std::size_t>(1, static_cast<std::size_t>(std::sqrt(n_samples))))
-            .max_depth(static_cast<std::size_t>(std::log2(n_samples)) + 1)
+            .max_depth(n_samples > 1 ? static_cast<std::size_t>(std::log2(n_samples)) + 1 : std::size_t{1})
             .axis_selection_policy(AxisSelectionPolicyType{})
             .splitting_rule_policy(SplittingRulePolicyType{}));
 }
@@ -122,9 +122,8 @@ inline auto uniform_samples(std::size_t n_samples,
 
 // The squared Euclidean distance between two samples of a flat array, written without the library on
 // purpose: it is the oracle the library's own distances are checked against.
-inline auto reference_squared_euclidean_distance(const float*    left,
-                                                 const float*    right,
-                                                 std::size_t     n_features) -> float {
+inline auto reference_squared_euclidean_distance(const float* left, const float* right, std::size_t n_features)
+    -> float {
     auto squared_distance = 0.0F;
 
     for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
@@ -141,10 +140,8 @@ inline auto reference_euclidean_distance(const float* left, const float* right, 
 // Build the tree over `data`, set the options and predict, in one call. Seven DBSCAN tests used to spell
 // this out by hand.
 template <typename DataType = float>
-auto run_dbscan(std::vector<DataType>& data,
-                std::size_t            n_features,
-                DataType               radius,
-                std::size_t            min_samples) -> std::vector<std::size_t> {
+auto run_dbscan(std::vector<DataType>& data, std::size_t n_features, DataType radius, std::size_t min_samples)
+    -> std::vector<std::size_t> {
     auto indices = make_indices(data.size() / n_features);
     auto indexer = make_kdtree(data, indices, n_features);
 
@@ -222,6 +219,27 @@ inline auto two_pairs_mst() -> MSTType {
 // One side of 3 samples merged at 1.5 and one side of 2 samples merged at 1.0, bridged at 8.0.
 inline auto lopsided_mst() -> MSTType {
     return make_mst({{1, 0, 1.0F}, {1, 2, 1.5F}, {3, 4, 1.0F}, {1, 3, 8.0F}});
+}
+
+// Two groups of four merged tightly at 2.5 to 2.7, each joined by a runt at 2.8, the two sides merged at
+// 2.9, and two more runts joining the result at 3.0 and 3.1. The merges sit close together, so both groups
+// die almost as soon as they are born and the root outlives them: it is the only stable cluster. The two
+// runts that join the root last fall out of it before it splits, so they are the samples `min_cluster_size`
+// prunes from it.
+//
+//   {0,1,2,3} 2.5-2.7 + 8 at 2.8 -> P      {4,5,6,7} 2.5-2.7 + 9 at 2.8 -> Q
+//   P + Q at 2.9 -> M (the root's last event)      M + 10 at 3.0, + 11 at 3.1 -> root
+inline auto root_with_pruned_runts_mst() -> MSTType {
+    return make_mst({
+        // clang-format off
+        {0, 1, 2.5F}, {1, 2, 2.6F}, {2, 3, 2.7F},
+        {4, 5, 2.5F}, {5, 6, 2.6F}, {6, 7, 2.7F},
+        {0, 8, 2.8F}, {4, 9, 2.8F},
+        {0, 4, 2.9F},
+        {0, 10, 3.0F},
+        {0, 11, 3.1F},
+        // clang-format on
+    });
 }
 
 }  // namespace ffcl::fixtures

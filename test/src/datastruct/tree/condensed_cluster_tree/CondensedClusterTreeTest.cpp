@@ -43,15 +43,27 @@ TEST(CondensedClusterTreeTest, TwoSeparatedPairsBecomeTwoClusters) {
 }
 
 // Raising the minimum cluster size above both sides leaves no split candidate, so the branch
-// terminates at the root: the root becomes a leaf and keeps every sample in a single cluster.
+// terminates at the root: the root becomes a leaf. With allow_single_cluster it keeps every sample in a
+// single cluster; without it (the default) the root is never a cluster and every sample is noise.
 TEST(CondensedClusterTreeTest, NoSplitCandidateCollapsesToASingleCluster) {
-    auto tree = make_condensed_tree(fixtures::two_pairs_mst(), CondensedOptions().min_cluster_size(3));
+    for (const bool return_leaf_nodes : {false, true}) {
+        auto tree = make_condensed_tree(
+            fixtures::two_pairs_mst(),
+            CondensedOptions().min_cluster_size(3).allow_single_cluster(true).return_leaf_nodes(return_leaf_nodes));
 
-    const auto labels = tree.predict();
+        const auto labels = tree.predict();
 
-    ASSERT_EQ(labels.size(), 4u);
-    EXPECT_EQ(fixtures::count_distinct_labels(labels), 1u);
-    EXPECT_EQ(fixtures::count_clusters(labels, IndexType{0}), 1u);
+        ASSERT_EQ(labels.size(), 4u);
+        EXPECT_EQ(fixtures::count_distinct_labels(labels), 1u);
+        EXPECT_EQ(fixtures::count_clusters(labels, IndexType{0}), 1u);
+
+        auto no_single_cluster =
+            make_condensed_tree(fixtures::two_pairs_mst(),
+                                CondensedOptions().min_cluster_size(3).return_leaf_nodes(return_leaf_nodes));
+
+        EXPECT_EQ(no_single_cluster.predict(), std::vector<IndexType>(4, 0))
+            << "return_leaf_nodes " << return_leaf_nodes;
+    }
 }
 
 // `return_leaf_nodes` stops the build from running the stability selection. The condensed tree that
@@ -68,7 +80,8 @@ TEST(CondensedClusterTreeTest, ReturnLeafNodesMatchesTheStabilitySelection) {
 
 // `min_cluster_size` decides which sides of a split count as clusters. The 3-sample side survives
 // either way; the 2-sample side is a cluster at a minimum of 2 and stops being one at a minimum of 3,
-// at which point no split candidate is left and the branch terminates at the root as a single cluster.
+// at which point no split candidate is left and the branch terminates at the root, a single cluster
+// with allow_single_cluster.
 TEST(CondensedClusterTreeTest, MinClusterSizeDecidesWhichSidesBecomeClusters) {
     const auto small_minimum = make_condensed_tree(fixtures::lopsided_mst(), CondensedOptions().min_cluster_size(2));
 
@@ -81,13 +94,47 @@ TEST(CondensedClusterTreeTest, MinClusterSizeDecidesWhichSidesBecomeClusters) {
     EXPECT_EQ(small_minimum_labels[3], small_minimum_labels[4]) << "the 2-sample side is its own cluster";
     EXPECT_NE(small_minimum_labels[2], small_minimum_labels[3]);
 
-    const auto large_minimum = make_condensed_tree(fixtures::lopsided_mst(), CondensedOptions().min_cluster_size(3));
+    const auto large_minimum = make_condensed_tree(fixtures::lopsided_mst(),
+                                                   CondensedOptions().min_cluster_size(3).allow_single_cluster(true));
 
     const auto large_minimum_labels = large_minimum.predict();
 
     ASSERT_EQ(large_minimum_labels.size(), 5u);
     EXPECT_EQ(fixtures::count_clusters(large_minimum_labels, IndexType{0}), 1u)
         << "the 2-sample side is below the minimum and no longer splits";
+}
+
+// The root is the only stable cluster here. Its samples are the ones still in it when it splits, so the
+// two runts that fall out of it earlier stay noise; they are not swallowed by the single cluster.
+TEST(CondensedClusterTreeTest, SingleRootClusterExcludesTheRuntsThatFellOutOfIt) {
+    auto tree = make_condensed_tree(fixtures::root_with_pruned_runts_mst(),
+                                    CondensedOptions().min_cluster_size(4).allow_single_cluster(true));
+
+    const auto labels = tree.predict();
+
+    ASSERT_EQ(labels.size(), 12u);
+    EXPECT_EQ(fixtures::count_clusters(labels, IndexType{0}), 1u);
+    for (std::size_t sample = 0; sample < 10; ++sample) {
+        EXPECT_NE(labels[sample], IndexType{0}) << "sample " << sample;
+    }
+    EXPECT_EQ(labels[10], IndexType{0}) << "the first runt left the root before it split";
+    EXPECT_EQ(labels[11], IndexType{0}) << "the second runt left the root before it split";
+}
+
+// The same tree without `allow_single_cluster`: the root is not a cluster, so the two groups it splits
+// into are, and the runts are noise either way.
+TEST(CondensedClusterTreeTest, SingleRootClusterIsNotReturnedWhenItIsNotAllowed) {
+    auto tree = make_condensed_tree(fixtures::root_with_pruned_runts_mst(), CondensedOptions().min_cluster_size(4));
+
+    const auto labels = tree.predict();
+
+    ASSERT_EQ(labels.size(), 12u);
+    EXPECT_EQ(fixtures::count_clusters(labels, IndexType{0}), 2u);
+    EXPECT_EQ(labels[0], labels[8]) << "the runt that joined the left group is in its cluster";
+    EXPECT_EQ(labels[4], labels[9]) << "the runt that joined the right group is in its cluster";
+    EXPECT_NE(labels[3], labels[4]);
+    EXPECT_EQ(labels[10], IndexType{0});
+    EXPECT_EQ(labels[11], IndexType{0});
 }
 
 }  // namespace

@@ -25,9 +25,9 @@ TEST(FeaturesMaskTest, BuildFromInitializerList) {
 
 // The mask is used to select features in an arbitrary order, so it must preserve that order.
 TEST(FeaturesMaskTest, PreservesTheRequestedOrder) {
-    const auto samples    = std::vector<float>{10.0f, 20.0f, 30.0f};
-    const auto mask       = FeaturesMask({2, 0});
-    auto       selection  = std::vector<float>{};
+    const auto samples   = std::vector<float>{10.0f, 20.0f, 30.0f};
+    const auto mask      = FeaturesMask({2, 0});
+    auto       selection = std::vector<float>{};
 
     for (const auto& feature_index : mask) {
         selection.emplace_back(samples[feature_index]);

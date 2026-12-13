@@ -39,7 +39,7 @@ class TransposeTestFixture : public Range2DBaseFixture<DataType> {
 };
 
 using DataTypes = ::testing::Types<int, std::size_t, float, double>;
-TYPED_TEST_SUITE(TransposeTestFixture, DataTypes);
+TYPED_TEST_SUITE(TransposeTestFixture, DataTypes, );
 
 TYPED_TEST(TransposeTestFixture, TransposeSerialTest) {
     for (std::size_t test_index = 0; test_index < this->n_tests_; ++test_index) {

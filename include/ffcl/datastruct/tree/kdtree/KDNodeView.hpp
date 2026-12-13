@@ -14,7 +14,7 @@
 #include <memory>
 #include <utility>
 
-#include "rapidjson/writer.h"
+#include "ffcl/common/RapidJson.hpp"
 
 namespace ffcl::datastruct {
 

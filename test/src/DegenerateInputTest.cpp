@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 
+#include "ffcl/datastruct/matrix/PairwiseDistanceMatrix.hpp"
 #include "ffcl/dbscan/DBSCAN.hpp"
 #include "ffcl/hdbscan/HDBSCAN.hpp"
 #include "ffcl/kmeans/KMeans.hpp"
@@ -25,6 +26,8 @@
 #include <limits>
 #include <numeric>
 #include <stdexcept>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -37,8 +40,8 @@ using IndexerType     = ffcl::datastruct::KDTree<IndicesIterator, SamplesIterato
 
 constexpr std::size_t kFeatures = 2;
 
-// The fixture helper derives its leaf size from sqrt(n) and log2(n), which is not defined for an empty
-// input, so the degenerate cases build the tree with fixed options instead.
+// The fixture helper derives its leaf size and depth from the sample count, so the degenerate cases build
+// the tree with fixed options instead.
 auto build_tree(std::vector<dType>& data, std::vector<std::size_t>& indices) -> IndexerType {
     return IndexerType(indices.begin(),
                        indices.end(),
@@ -78,8 +81,8 @@ auto run_knn(std::vector<dType>& data, std::size_t query_index, std::size_t k) -
     auto searcher = ffcl::search::Searcher<IndexerType>(std::move(tree));
 
     auto buffer = searcher(ffcl::search::buffer::Unsorted<SamplesIterator>(searcher.features_range_first(query_index),
-                                                                          searcher.features_range_last(query_index),
-                                                                          k));
+                                                                           searcher.features_range_last(query_index),
+                                                                           k));
     return buffer.size();
 }
 
@@ -88,8 +91,9 @@ auto run_radius(std::vector<dType>& data, std::size_t query_index, dType radius)
     auto tree     = build_tree(data, indices);
     auto searcher = ffcl::search::Searcher<IndexerType>(std::move(tree));
 
-    auto ball_view = ffcl::datastruct::bounds::BallView(
-        searcher.features_range_first(query_index), searcher.features_range_last(query_index), radius);
+    auto ball_view = ffcl::datastruct::bounds::BallView(searcher.features_range_first(query_index),
+                                                        searcher.features_range_last(query_index),
+                                                        radius);
     using BallType = decltype(ball_view);
 
     auto buffer = searcher(ffcl::search::buffer::Unsorted<SamplesIterator, BallType>(std::move(ball_view)));
@@ -226,7 +230,7 @@ TEST(DegenerateInputTest, AllIdenticalSamplesStayInOneCluster) {
     EXPECT_EQ(ffcl::fixtures::count_clusters(hdbscan_labels, std::size_t{0}), 1u);
 
     // both centroid-based algorithms collapse to a single distinct position
-    auto kmeans       = ffcl::KMeans<dType>(2);
+    auto       kmeans  = ffcl::KMeans<dType>(2);
     const auto centres = kmeans.fit(data.begin(), data.end(), kFeatures);
     ASSERT_EQ(centres.size(), 2 * kFeatures);
     for (std::size_t feature_index = 0; feature_index < kFeatures; ++feature_index) {
@@ -258,6 +262,9 @@ auto samples_with_infinity() -> std::vector<dType> {
 }
 
 TEST(DegenerateInputTest, NaNCoordinatesAreRejectedByEveryEntryPoint) {
+#if FFCL_VALIDATE_INPUT != 1
+    GTEST_SKIP() << "FFCL_VALIDATE_INPUT is off: non-finite input is a caller precondition";
+#endif
     auto data    = samples_with_nan();
     auto indices = make_indices(data.size() / kFeatures);
 
@@ -272,6 +279,9 @@ TEST(DegenerateInputTest, NaNCoordinatesAreRejectedByEveryEntryPoint) {
 }
 
 TEST(DegenerateInputTest, InfiniteCoordinatesAreRejectedByEveryEntryPoint) {
+#if FFCL_VALIDATE_INPUT != 1
+    GTEST_SKIP() << "FFCL_VALIDATE_INPUT is off: non-finite input is a caller precondition";
+#endif
     auto data    = samples_with_infinity();
     auto indices = make_indices(data.size() / kFeatures);
 
@@ -287,12 +297,163 @@ TEST(DegenerateInputTest, InfiniteCoordinatesAreRejectedByEveryEntryPoint) {
 
 // The grid path of DBSCAN (up to three features) never builds a tree, so it validates on its own.
 TEST(DegenerateInputTest, NaNCoordinatesAreRejectedByTheGridPath) {
+#if FFCL_VALIDATE_INPUT != 1
+    GTEST_SKIP() << "FFCL_VALIDATE_INPUT is off: non-finite input is a caller precondition";
+#endif
     auto data = samples_with_nan();
 
     auto dbscan = ffcl::DBSCAN<IndexerType>();
     dbscan.set_options(typename ffcl::DBSCAN<IndexerType>::Options().radius(0.5f).min_samples(2));
 
     EXPECT_THROW(dbscan.predict(data.begin(), data.end(), kFeatures), std::invalid_argument);
+}
+
+// Fitting on clean data and then calling predict or forward with a non-finite sample must throw too:
+// the README lists `fit`, `forward` and `predict` of KMeans and KMedoids.
+TEST(DegenerateInputTest, NonFiniteSamplesAreRejectedByPredictAndForward) {
+#if FFCL_VALIDATE_INPUT != 1
+    GTEST_SKIP() << "FFCL_VALIDATE_INPUT is off: non-finite input is a caller precondition";
+#endif
+    auto clean = std::vector<dType>{0.0f, 0.0f, 1.0f, 0.0f, 10.0f, 10.0f, 11.0f, 10.0f};
+
+    auto kmeans = ffcl::KMeans<dType>(2);
+    kmeans.fit(clean.begin(), clean.end(), kFeatures);
+
+    auto kmedoids = ffcl::KMedoids<dType>(2);
+    kmedoids.fit(clean.begin(), clean.end(), kFeatures);
+
+    for (auto data : {samples_with_nan(), samples_with_infinity()}) {
+        EXPECT_THROW(kmeans.predict(data.begin(), data.end(), kFeatures), std::invalid_argument);
+        EXPECT_THROW(kmeans.forward(data.begin(), data.end(), kFeatures), std::invalid_argument);
+        EXPECT_THROW(kmedoids.predict(data.begin(), data.end(), kFeatures), std::invalid_argument);
+        EXPECT_THROW(kmedoids.forward(data.begin(), data.end(), kFeatures), std::invalid_argument);
+    }
+}
+
+// The same contract in double precision, and for the tree path of DBSCAN (four features).
+TEST(DegenerateInputTest, NonFiniteDoubleCoordinatesAreRejectedByEveryEntryPoint) {
+#if FFCL_VALIDATE_INPUT != 1
+    GTEST_SKIP() << "FFCL_VALIDATE_INPUT is off: non-finite input is a caller precondition";
+#endif
+    using DoubleIndexer = ffcl::datastruct::KDTree<IndicesIterator, std::vector<double>::iterator>;
+
+    const auto nan = std::numeric_limits<double>::quiet_NaN();
+    const auto inf = std::numeric_limits<double>::infinity();
+
+    for (const auto bad : {nan, inf, -inf}) {
+        // 4 samples x 4 features, one bad coordinate in the last sample
+        auto data    = std::vector<double>{0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, bad};
+        auto indices = make_indices(4);
+
+        EXPECT_THROW(DoubleIndexer(indices.begin(), indices.end(), data.begin(), data.end(), 4), std::invalid_argument);
+
+        auto dbscan = ffcl::DBSCAN<DoubleIndexer>();
+        dbscan.set_options(typename ffcl::DBSCAN<DoubleIndexer>::Options().radius(0.5).min_samples(2));
+        EXPECT_THROW(dbscan.predict(data.begin(), data.end(), 4), std::invalid_argument);
+
+        auto kmeans = ffcl::KMeans<double>(2);
+        EXPECT_THROW(kmeans.fit(data.begin(), data.end(), 4), std::invalid_argument);
+
+        auto kmedoids = ffcl::KMedoids<double>(2);
+        EXPECT_THROW(kmedoids.fit(data.begin(), data.end(), 4), std::invalid_argument);
+    }
+}
+
+// A precomputed distance matrix built from non-finite samples would carry the NaN into a whole row and
+// column, and KMedoids::fit(matrix) would swap on it: the matrix constructor rejects the samples, so no
+// matrix (and no fit over one) ever holds a non-finite distance. A query point with a non-finite
+// coordinate has no nearest neighbour: the k-NN and radius queries refuse it, singly and in a batch.
+TEST(DegenerateInputTest, NonFiniteMatricesAndQueriesAreRejected) {
+#if FFCL_VALIDATE_INPUT != 1
+    GTEST_SKIP() << "FFCL_VALIDATE_INPUT is off: non-finite input is a caller precondition";
+#endif
+    using MatrixType = ffcl::datastruct::PairwiseDistanceMatrix<SamplesIterator>;
+
+    for (auto data : {samples_with_nan(), samples_with_infinity()}) {
+        EXPECT_THROW(MatrixType(data.begin(), data.end(), kFeatures), std::invalid_argument);
+        EXPECT_THROW(MatrixType(std::make_tuple(data.begin(), data.end(), kFeatures)), std::invalid_argument);
+    }
+    auto clean    = std::vector<dType>{0.0f, 0.0f, 1.0f, 0.0f, 10.0f, 10.0f, 11.0f, 10.0f};
+    auto indices  = make_indices(clean.size() / kFeatures);
+    auto searcher = ffcl::search::Searcher<IndexerType>(build_tree(clean, indices));
+
+    for (const auto bad : {std::numeric_limits<dType>::quiet_NaN(), std::numeric_limits<dType>::infinity()}) {
+        auto query = std::vector<dType>{0.5f, bad};
+
+        EXPECT_THROW(
+            searcher(ffcl::search::buffer::Unsorted<SamplesIterator>(query.begin(), query.end(), std::size_t{2})),
+            std::invalid_argument);
+
+        auto ball_view = ffcl::datastruct::bounds::BallView(query.begin(), query.end(), 1.0f);
+        using BallType = decltype(ball_view);
+        EXPECT_THROW(searcher(ffcl::search::buffer::Unsorted<SamplesIterator, BallType>(std::move(ball_view))),
+                     std::invalid_argument);
+
+        auto batch = std::vector<ffcl::search::buffer::Unsorted<SamplesIterator>>{};
+        batch.emplace_back(clean.begin(), clean.begin() + 2, std::size_t{2});
+        batch.emplace_back(query.begin(), query.end(), std::size_t{2});
+        EXPECT_THROW(searcher(std::move(batch)), std::invalid_argument);
+    }
+    // a finite query still works
+    auto query  = std::vector<dType>{0.5f, 0.0f};
+    auto buffer = searcher(ffcl::search::buffer::Unsorted<SamplesIterator>(query.begin(), query.end(), std::size_t{2}));
+    EXPECT_EQ(buffer.size(), 2u);
+}
+
+// The validation must not reject finite extremes: the largest finite value, the smallest normal and a
+// subnormal are data, not "non-finite".
+TEST(DegenerateInputTest, FiniteExtremesAreAccepted) {
+    const auto big       = std::numeric_limits<dType>::max();
+    const auto tiny      = std::numeric_limits<dType>::min();
+    const auto subnormal = std::numeric_limits<dType>::denorm_min();
+
+    auto data    = std::vector<dType>{big, 0.0f, -big, 0.0f, tiny, subnormal, 0.0f, -subnormal};
+    auto indices = make_indices(4);
+
+    EXPECT_NO_THROW(build_tree(data, indices));
+    // the grid cannot key an extent of 2 * FLT_MAX in cells of the radius: the tree path labels it
+    EXPECT_EQ(run_dbscan(data, 0.5f, 1), (std::vector<std::size_t>{0, 0, 1, 1}));
+
+    auto kmedoids = ffcl::KMedoids<dType>(2);
+    EXPECT_NO_THROW(kmedoids.fit(data.begin(), data.end(), kFeatures));
+}
+
+// Integral features are ranked by the squared Manhattan distance in the feature type. Within the
+// documented range (the squared Manhattan diameter of the samples fits in the type) the k-NN answer is
+// exact; beyond it the tree refuses the samples instead of overflowing. The bound is a single pass over the
+// root box in the constructor, not a per-distance check, and it is part of FFCL_VALIDATE_INPUT.
+TEST(DegenerateInputTest, IntegralTreesRejectSamplesWhoseSquaredDistancesOverflow) {
+    using IntSamplesIterator = std::vector<int>::iterator;
+    using IntTree            = ffcl::datastruct::KDTree<IndicesIterator, IntSamplesIterator>;
+
+    // Manhattan diameter 20000 + 26340 = 46340, the largest whose square fits in an int
+    auto inside   = std::vector<int>{0, 0, 20000, 26340, 1, 1, 10000, 10000};
+    auto indices  = make_indices(inside.size() / kFeatures);
+    auto searcher = ffcl::search::Searcher<IntTree>(
+        IntTree(indices.begin(), indices.end(), inside.begin(), inside.end(), kFeatures));
+    const auto buffer = searcher(ffcl::search::buffer::Unsorted<IntSamplesIterator>(searcher.features_range_first(0),
+                                                                                    searcher.features_range_last(0),
+                                                                                    std::size_t{4}));
+    ASSERT_EQ(buffer.size(), 4u);
+    EXPECT_EQ(buffer.furthest_distance(), 46340);
+    EXPECT_EQ(buffer.closest_distance(), 0);
+
+#if FFCL_VALIDATE_INPUT == 1
+    // one more unit of extent: 46341 squared does not fit
+    auto outside = std::vector<int>{0, 0, 20000, 26341, 1, 1};
+    indices      = make_indices(outside.size() / kFeatures);
+    EXPECT_THROW(IntTree(indices.begin(), indices.end(), outside.begin(), outside.end(), kFeatures),
+                 std::invalid_argument);
+
+    // the extremes of the type: the extent itself does not fit in an int
+    auto extremes = std::vector<int>{std::numeric_limits<int>::min(), 0, std::numeric_limits<int>::max(), 0};
+    indices       = make_indices(extremes.size() / kFeatures);
+    EXPECT_THROW(IntTree(indices.begin(), indices.end(), extremes.begin(), extremes.end(), kFeatures),
+                 std::invalid_argument);
+#else
+    // With the check off, the squared diameter fitting in the feature type is the caller's precondition.
+    // The in-range samples above are the documented contract; no out-of-range sample is built here.
+#endif
 }
 
 // ------------------------------------------------------------------------------------------------

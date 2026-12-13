@@ -68,8 +68,11 @@ struct static_base_traits_defaults {
                                               const OtherSamplesIterator& samples_range_first,
                                               const OtherSamplesIterator& samples_range_last,
                                               std::size_t                 n_features) {
-        buffer->partial_search_impl(
-            indices_range_first, indices_range_last, samples_range_first, samples_range_last, n_features);
+        buffer->partial_search_impl(indices_range_first,
+                                    indices_range_last,
+                                    samples_range_first,
+                                    samples_range_last,
+                                    n_features);
     }
 
     template <typename OptionalType>
@@ -231,6 +234,10 @@ class StaticBuffer {
     // it, about 6% by register pressure alone.
     template <typename Box>
     [[gnu::noinline]] bool can_improve(const Box& box) const {
+        // a capacity of zero keeps nothing, so no box can improve it
+        if (empty() && !remaining_capacity()) {
+            return false;
+        }
         const auto squared_lower_bound =
             datastruct::bounds::box_squared_min_distance(centroid_begin(), centroid_end(), box);
 
@@ -309,8 +316,9 @@ class StaticBuffer {
     // Admission and insertion of one candidate, ranked by its squared distance. The square root is only
     // taken for a candidate that is actually kept, so a rejected candidate costs no square root.
     void try_update_static_buffers(const IndexType& index_candidate, const DistanceType& ranking_candidate) {
-        // reject on the ranking value before the square root
-        if (size() && !remaining_capacity() && !(ranking_candidate < furthest_ranking_)) {
+        // reject on the ranking value before the square root. A full buffer that is also empty has a
+        // capacity of zero (k = 0) and keeps nothing.
+        if (!remaining_capacity() && (empty() || !(ranking_candidate < furthest_ranking_))) {
             return;
         }
         insert_candidate(index_candidate, ranking_candidate, ranking_to_distance(ranking_candidate));
@@ -406,8 +414,7 @@ class StaticBuffer {
         auto       threshold      = squared_admission_threshold();
 
         for (auto index_it = indices_range_first; index_it != indices_range_last; ++index_it) {
-            const auto sample_first =
-                samples_range_first + static_cast<std::ptrdiff_t>(*index_it * n_features);
+            const auto sample_first = samples_range_first + static_cast<std::ptrdiff_t>(*index_it * n_features);
 
             const auto squared_candidate_distance =
                 bound_.template squared_distance_to_centroid_n<NFeatures>(sample_first, centroid_first);
@@ -447,10 +454,10 @@ class StaticBuffer {
     // The same scan, remembering the first accepted candidate's optional value and giving up on it as soon
     // as a later candidate differs. The two buffers that carry a per-node cache use this.
     template <typename OtherIndicesIterator, typename OtherSamplesIterator, typename OptionalType>
-    void scan_indices(const OtherIndicesIterator& indices_range_first,
-                      const OtherIndicesIterator& indices_range_last,
-                      const OtherSamplesIterator& samples_range_first,
-                      std::size_t                 n_features,
+    void scan_indices(const OtherIndicesIterator&  indices_range_first,
+                      const OtherIndicesIterator&  indices_range_last,
+                      const OtherSamplesIterator&  samples_range_first,
+                      std::size_t                  n_features,
                       std::optional<OptionalType>& shared_value) {
         shared_value = std::nullopt;
 

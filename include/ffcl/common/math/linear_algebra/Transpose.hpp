@@ -7,9 +7,9 @@
 #include <tuple>
 #include <vector>
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #include <omp.h>
-#elif !defined(_OPENMP) && THREADS_ENABLED == true
+#elif !defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #include <thread>
 #endif
 
@@ -49,7 +49,7 @@ auto transpose_parallel_openmp(const SamplesIterator& samples_range_first,
 
     static constexpr std::size_t block_size = 64;
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for collapse(2)
 #endif
     for (std::size_t sample_index = 0; sample_index < n_samples; sample_index += block_size) {
@@ -70,7 +70,7 @@ template <typename SamplesIterator>
 auto transpose(const SamplesIterator& samples_range_first,
                const SamplesIterator& samples_range_last,
                std::size_t            n_features) {
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
     return transpose_parallel_openmp(samples_range_first, samples_range_last, n_features);
 #else
     return transpose_sequential(samples_range_first, samples_range_last, n_features);

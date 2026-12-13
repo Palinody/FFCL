@@ -56,7 +56,7 @@ def cpu_description():
 
 def fmt(value):
     if value is None:
-        return "—"
+        return "-"
     if value >= 100:
         return f"{value:.0f}"
     if value >= 10:
@@ -113,7 +113,7 @@ def main():
         "1, 2, 3, 4 and 10 features. `kmedoids` and the single-tree MST are capped at 5 000 samples."
     )
     lines.append(
-        "- **Leaf size**: `max(16, sqrt(n)/3)` — 33 at 10 000 samples and 23 at the 5 000-sample cap."
+        "- **Leaf size**: `max(16, sqrt(n)/3)` - 33 at 10 000 samples and 23 at the 5 000-sample cap."
     )
     lines.append(
         "- **Threads**: 1 and 6, pinned with `taskset` to one hardware thread per physical core, "

@@ -84,7 +84,7 @@ template <typename Value, std::size_t NFeatures>
 template <typename OtherFeaturesIterator>
 constexpr bool Ball<Value, NFeatures>::is_in_bounds_impl(const OtherFeaturesIterator& features_range_first,
                                                          const OtherFeaturesIterator& features_range_last) const {
-    assert(centroid_.size() == std::distance(features_range_first, features_range_last));
+    assert(centroid_.size() == static_cast<std::size_t>(std::distance(features_range_first, features_range_last)));
     return distance_to_centroid_impl(features_range_first, features_range_last) < radius_;
 }
 
@@ -93,7 +93,7 @@ template <typename OtherFeaturesIterator>
 constexpr auto Ball<Value, NFeatures>::distance_to_centroid_impl(
     const OtherFeaturesIterator& features_range_first,
     const OtherFeaturesIterator& features_range_last) const {
-    assert(centroid_.size() == std::distance(features_range_first, features_range_last));
+    assert(centroid_.size() == static_cast<std::size_t>(std::distance(features_range_first, features_range_last)));
     return common::math::heuristics::auto_distance(features_range_first,
                                                    features_range_last,
                                                    centroid_.begin(),
@@ -105,7 +105,7 @@ template <typename OtherFeaturesIterator>
 constexpr auto Ball<Value, NFeatures>::compute_distance_to_centroid_if_within_bounds_impl(
     const OtherFeaturesIterator& features_range_first,
     const OtherFeaturesIterator& features_range_last) const {
-    assert(centroid_.size() == std::distance(features_range_first, features_range_last));
+    assert(centroid_.size() == static_cast<std::size_t>(std::distance(features_range_first, features_range_last)));
     const auto feature_distance = distance_to_centroid_impl(features_range_first, features_range_last);
     return feature_distance < radius_ ? std::optional<ValueType>(feature_distance) : std::nullopt;
 }
@@ -115,7 +115,7 @@ template <typename OtherFeaturesIterator>
 constexpr auto Ball<Value, NFeatures>::squared_distance_to_centroid_impl(
     const OtherFeaturesIterator& features_range_first,
     const OtherFeaturesIterator& features_range_last) const {
-    assert(centroid_.size() == std::distance(features_range_first, features_range_last));
+    assert(centroid_.size() == static_cast<std::size_t>(std::distance(features_range_first, features_range_last)));
     return common::math::heuristics::squared_auto_distance(features_range_first,
                                                            features_range_last,
                                                            centroid_.begin(),
@@ -232,7 +232,8 @@ template <typename OtherFeaturesIterator>
 constexpr bool BallView<FeaturesIterator>::is_in_bounds_impl(
     const OtherFeaturesIterator& other_features_range_first,
     const OtherFeaturesIterator& other_features_range_last) const {
-    assert(n_features_impl() == std::distance(other_features_range_first, other_features_range_last));
+    assert(n_features_impl() ==
+           static_cast<std::size_t>(std::distance(other_features_range_first, other_features_range_last)));
     return distance_to_centroid_impl(other_features_range_first, other_features_range_last) < radius_;
 }
 
@@ -241,7 +242,8 @@ template <typename OtherFeaturesIterator>
 constexpr auto BallView<FeaturesIterator>::distance_to_centroid_impl(
     const OtherFeaturesIterator& other_features_range_first,
     const OtherFeaturesIterator& other_features_range_last) const {
-    assert(n_features_impl() == std::distance(other_features_range_first, other_features_range_last));
+    assert(n_features_impl() ==
+           static_cast<std::size_t>(std::distance(other_features_range_first, other_features_range_last)));
     return common::math::heuristics::auto_distance(other_features_range_first,
                                                    other_features_range_last,
                                                    centroid_features_range_first_,
@@ -253,7 +255,8 @@ template <typename OtherFeaturesIterator>
 constexpr auto BallView<FeaturesIterator>::compute_distance_to_centroid_if_within_bounds_impl(
     const OtherFeaturesIterator& other_features_range_first,
     const OtherFeaturesIterator& other_features_range_last) const {
-    assert(n_features_impl() == std::distance(other_features_range_first, other_features_range_last));
+    assert(n_features_impl() ==
+           static_cast<std::size_t>(std::distance(other_features_range_first, other_features_range_last)));
     const auto feature_distance = distance_to_centroid_impl(other_features_range_first, other_features_range_last);
     return feature_distance < radius_ ? std::optional<ValueType>(feature_distance) : std::nullopt;
 }
@@ -263,7 +266,8 @@ template <typename OtherFeaturesIterator>
 constexpr auto BallView<FeaturesIterator>::squared_distance_to_centroid_impl(
     const OtherFeaturesIterator& other_features_range_first,
     const OtherFeaturesIterator& other_features_range_last) const {
-    assert(n_features_impl() == std::distance(other_features_range_first, other_features_range_last));
+    assert(n_features_impl() ==
+           static_cast<std::size_t>(std::distance(other_features_range_first, other_features_range_last)));
     return common::math::heuristics::squared_auto_distance(other_features_range_first,
                                                            other_features_range_last,
                                                            centroid_features_range_first_,

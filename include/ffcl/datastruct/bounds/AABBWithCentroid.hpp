@@ -145,7 +145,7 @@ template <typename OtherFeaturesIterator>
 constexpr auto AABBWithCentroid<Segment, NFeatures>::distance_to_centroid_impl(
     const OtherFeaturesIterator& features_range_first,
     const OtherFeaturesIterator& features_range_last) const {
-    assert(centroid_.size() == std::distance(features_range_first, features_range_last));
+    assert(centroid_.size() == static_cast<std::size_t>(std::distance(features_range_first, features_range_last)));
 
     return common::math::heuristics::auto_distance(features_range_first,
                                                    features_range_last,
@@ -168,7 +168,7 @@ template <typename OtherFeaturesIterator>
 constexpr auto AABBWithCentroid<Segment, NFeatures>::squared_distance_to_centroid_impl(
     const OtherFeaturesIterator& features_range_first,
     const OtherFeaturesIterator& features_range_last) const {
-    assert(centroid_.size() == std::distance(features_range_first, features_range_last));
+    assert(centroid_.size() == static_cast<std::size_t>(std::distance(features_range_first, features_range_last)));
 
     return common::math::heuristics::squared_auto_distance(features_range_first,
                                                            features_range_last,

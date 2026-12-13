@@ -6,7 +6,7 @@
 #include <memory>
 #include <numeric>
 
-#include "rapidjson/writer.h"
+#include "ffcl/common/RapidJson.hpp"
 
 namespace ffcl::datastruct {
 

@@ -1,31 +1,19 @@
 import os
 import time
 
+# numpy, scikit-learn and pandas are required. They are not installed from here: a system Python on a
+# recent distribution refuses `pip install` (PEP 668), so a silent install either fails or changes an
+# environment the user did not choose.
 try:
     import numpy as np
-except:
-    import sys
-    import subprocess
-
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "numpy"])
-
-try:
-    from sklearn import datasets
-except:
-    import sys
-    import subprocess
-
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "scikit-learn"])
-    from sklearn import datasets
-
-try:
     import pandas
-except:
-    import sys
-    import subprocess
-
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "pandas"])
-    import pandas
+    from sklearn import datasets
+except ImportError as error:
+    raise SystemExit(
+        f"MakeClusteringDatasets.py needs numpy, scikit-learn and pandas ({error}). Install them with "
+        "`python3 -m pip install numpy scikit-learn pandas` in a virtual environment, or with the "
+        "distribution packages (Ubuntu: `apt install python3-numpy python3-sklearn python3-pandas`)."
+    )
 
 
 from sklearn.preprocessing import StandardScaler, MinMaxScaler
@@ -41,8 +29,8 @@ SCALE_MULTIPLIER = 10
 SHIFT = 0
 DATA_TYPE = np.float32
 
-# n_samples for all the toy datasets except mnist
-n_samples = 10000
+# n_samples for all the toy datasets (and the MNIST cap below); FFCL_N_SAMPLES overrides it
+n_samples = int(os.environ.get("FFCL_N_SAMPLES") or 10000)
 n_features = int(os.environ.get("FFCL_N_FEATURES") or 2)
 # None to load everything else specify
 n_samples_mnist = None

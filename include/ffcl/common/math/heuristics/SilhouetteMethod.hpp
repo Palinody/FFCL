@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ffcl/common/Utils.hpp"
+#include "ffcl/common/math/Finite.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 #include "ffcl/common/math/statistics/Statistics.hpp"
 
@@ -8,6 +9,7 @@
 #include <cmath>
 #include <iterator>
 #include <limits>
+#include <numeric>
 #include <vector>
 
 namespace ffcl::common::math::heuristics {
@@ -38,8 +40,8 @@ auto get_cluster_sizes(const ClusterLabelsIterator& cluster_labels_range_first,
     static_assert(std::is_integral<ClusterLabelType>::value, "Cluster labels must be integer.");
 
     // one bin past the largest label
-    const auto histogram = ffcl::common::math::statistics::label_histogram(cluster_labels_range_first,
-                                                                           cluster_labels_range_last);
+    const auto histogram =
+        ffcl::common::math::statistics::label_histogram(cluster_labels_range_first, cluster_labels_range_last);
 
     return std::vector<ClusterLabelType>(histogram.begin(), histogram.end());
 }
@@ -189,7 +191,7 @@ auto separation(const SamplesIterator&       samples_range_first,
     return samples_separation_scores;
 }
 /**
- * @brief
+ * @brief The silhouette score of every sample (Rousseeuw 1987, as in scikit-learn).
  * FORMULA:
  *      s[i] = (b[i] - a[i]) / (max(a[i], b[i])) and s[i] = 0 if |C{I}| = 1
  *      s[i]:
@@ -197,6 +199,8 @@ auto separation(const SamplesIterator&       samples_range_first,
  *            0            , if a[i] = b[i]
  *            b[i]/a[i]-1  , if a[i] > b[i]
  *      Thus: s[i] in [-1, 1]
+ * A sample alone in its cluster scores 0, and so does every sample when there is only one non-empty
+ * cluster (there is no other cluster to be separated from).
  *
  * @tparam SamplesIterator
  * @tparam ClusterLabelsIterator
@@ -222,6 +226,17 @@ auto silhouette(const SamplesIterator&       samples_range_first,
 
     const auto n_samples = get_n_samples(samples_range_first, samples_range_last, n_features);
 
+#if FFCL_VALIDATE_INPUT == 1
+    validate_finite_samples(samples_range_first, samples_range_last);
+#endif
+
+    const auto cluster_sizes = get_cluster_sizes(cluster_labels_range_first, cluster_labels_range_last);
+
+    // with a single non-empty cluster no sample has a neighbouring cluster, so every score is 0
+    if (std::count_if(cluster_sizes.begin(), cluster_sizes.end(), [](const auto& size) { return size != 0; }) < 2) {
+        return std::vector<ElementType>(n_samples, static_cast<ElementType>(0));
+    }
+
     const auto cohesion_values = cohesion(samples_range_first,
                                           samples_range_last,
                                           n_features,
@@ -240,7 +255,11 @@ auto silhouette(const SamplesIterator&       samples_range_first,
         const auto coh = cohesion_values[sample_index];
         const auto sep = separation_values[sample_index];
 
-        if (coh < sep) {
+        // a sample alone in its cluster has no cohesion to compare with: its score is 0, not 1
+        if (cluster_sizes[static_cast<std::size_t>(cluster_labels_range_first[sample_index])] == 1) {
+            samples_silhouette_scores[sample_index] = 0;
+
+        } else if (coh < sep) {
             samples_silhouette_scores[sample_index] = static_cast<ElementType>(1) - coh / sep;
 
         } else if (coh > sep) {
@@ -253,12 +272,17 @@ auto silhouette(const SamplesIterator&       samples_range_first,
     return samples_silhouette_scores;
 }
 
+// The mean of the silhouette scores. The mean of an empty range is defined as 0.
 template <typename SamplesIterator>
 auto get_average_silhouette(const SamplesIterator& silhouette_range_first, const SamplesIterator& silhouette_range_last)
     -> typename std::iterator_traits<SamplesIterator>::value_type {
     using ElementType = typename std::iterator_traits<SamplesIterator>::value_type;
 
     const auto n_elements = std::distance(silhouette_range_first, silhouette_range_last);
+
+    if (n_elements == 0) {
+        return static_cast<ElementType>(0);
+    }
 
     return std::accumulate(silhouette_range_first, silhouette_range_last, static_cast<ElementType>(0)) / n_elements;
 }

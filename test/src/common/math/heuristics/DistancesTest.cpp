@@ -16,7 +16,8 @@ const std::vector<float> kRight = {3.0f, 4.0f, 0.0f};
 namespace heuristics = ffcl::common::math::heuristics;
 
 TEST(DistancesTest, SquaredEuclideanDistance) {
-    const auto distance = heuristics::squared_euclidean_distance(kLeft.begin(), kLeft.end(), kRight.begin(), kRight.end());
+    const auto distance =
+        heuristics::squared_euclidean_distance(kLeft.begin(), kLeft.end(), kRight.begin(), kRight.end());
 
     EXPECT_NEAR(distance, 25.0f, 1e-5f);
 }
@@ -43,10 +44,8 @@ TEST(DistancesTest, DistanceToSelfIsZero) {
 }
 
 TEST(DistancesTest, DistanceIsSymmetric) {
-    const auto forward =
-        heuristics::euclidean_distance(kLeft.begin(), kLeft.end(), kRight.begin(), kRight.end());
-    const auto backward =
-        heuristics::euclidean_distance(kRight.begin(), kRight.end(), kLeft.begin(), kLeft.end());
+    const auto forward  = heuristics::euclidean_distance(kLeft.begin(), kLeft.end(), kRight.begin(), kRight.end());
+    const auto backward = heuristics::euclidean_distance(kRight.begin(), kRight.end(), kLeft.begin(), kLeft.end());
 
     EXPECT_NEAR(forward, backward, 1e-6f);
 }
@@ -80,11 +79,12 @@ TEST(DistancesTest, TemplatedUnrolledSumMatchesTheGenericReduction) {
             expected              = std::fma(difference, difference, expected);
         }
 
-        const auto generic = heuristics::squared_euclidean_distance_n<0>(
-            left.begin(), left.end(), right.begin(), right.end());
+        const auto generic =
+            heuristics::squared_euclidean_distance_n<0>(left.begin(), left.end(), right.begin(), right.end());
         EXPECT_DOUBLE_EQ(generic, expected) << "n_features " << n_features;
 
-        const auto switched = heuristics::squared_euclidean_distance(left.begin(), left.end(), right.begin(), right.end());
+        const auto switched =
+            heuristics::squared_euclidean_distance(left.begin(), left.end(), right.begin(), right.end());
         EXPECT_DOUBLE_EQ(switched, expected) << "n_features " << n_features;
     }
 }
@@ -103,10 +103,10 @@ TEST(DistancesTest, EveryDispatchedFeatureCountMatchesTheRuntimeKernel) {
             right[feature_index] = 1.5f - 0.25f * static_cast<float>(feature_index);
         }
 
-        const auto runtime = heuristics::squared_euclidean_distance_n<0>(
-            left.begin(), left.end(), right.begin(), right.end());
-        const auto compile_time = heuristics::squared_euclidean_distance_n<kNFeatures>(
-            left.begin(), left.end(), right.begin(), right.end());
+        const auto runtime =
+            heuristics::squared_euclidean_distance_n<0>(left.begin(), left.end(), right.begin(), right.end());
+        const auto compile_time =
+            heuristics::squared_euclidean_distance_n<kNFeatures>(left.begin(), left.end(), right.begin(), right.end());
 
         if constexpr (kNFeatures <= 4) {
             EXPECT_NEAR(compile_time, runtime, 1e-5f) << "n_features " << kNFeatures;
@@ -158,8 +158,9 @@ TEST(DistancesTest, FromOriginDistancesReturnValues) {
     const auto signed_values   = std::vector<int>{-1, 2, -3};
     const auto unsigned_values = std::vector<unsigned int>{4u, 5u};
 
-    const auto signed_distance   = heuristics::manhattan_distance_from_origin(signed_values.begin(), signed_values.end());
-    const auto unsigned_distance = heuristics::unsigned_manhattan_distance_from_origin(unsigned_values.begin(), unsigned_values.end());
+    const auto signed_distance = heuristics::manhattan_distance_from_origin(signed_values.begin(), signed_values.end());
+    const auto unsigned_distance =
+        heuristics::unsigned_manhattan_distance_from_origin(unsigned_values.begin(), unsigned_values.end());
 
     EXPECT_EQ(signed_distance, 6);
     EXPECT_EQ(unsigned_distance, 9u);
@@ -177,16 +178,17 @@ TEST(DistancesTest, FromOriginDistancesReturnValues) {
 // regression test for the flag change from `-Ofast` to `-O3`: if the default ever goes back to a
 // finite-math build, this is the first thing that breaks.
 TEST(DistancesTest, NaNPropagatesThroughTheSquaredEuclideanDistance) {
-    const auto nan            = std::numeric_limits<float>::quiet_NaN();
-    const auto with_nan       = std::vector<float>{nan, 0.0f};
-    const auto finite_sample  = std::vector<float>{0.0f, 0.0f};
+    const auto nan           = std::numeric_limits<float>::quiet_NaN();
+    const auto with_nan      = std::vector<float>{nan, 0.0f};
+    const auto finite_sample = std::vector<float>{0.0f, 0.0f};
 
-    const auto squared_distance = heuristics::squared_euclidean_distance(
-        with_nan.begin(), with_nan.end(), finite_sample.begin(), finite_sample.end());
+    const auto squared_distance = heuristics::squared_euclidean_distance(with_nan.begin(),
+                                                                         with_nan.end(),
+                                                                         finite_sample.begin(),
+                                                                         finite_sample.end());
 
-    EXPECT_TRUE(std::isnan(squared_distance))
-        << "the squared distance to a NaN sample is " << squared_distance
-        << "; if this fails the build is using -ffinite-math-only";
+    EXPECT_TRUE(std::isnan(squared_distance)) << "the squared distance to a NaN sample is " << squared_distance
+                                              << "; if this fails the build is using -ffinite-math-only";
 }
 
 // The library's own finiteness test reads the exponent bits, so it keeps working even when

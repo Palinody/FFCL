@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ffcl/common/Utils.hpp"
+#include "ffcl/common/math/Finite.hpp"
 
 #include "ffcl/search/buffer/StaticBuffer.hpp"
 
@@ -8,12 +9,19 @@
 
 #include "ffcl/search/TreeTraverser.hpp"
 
+#include <stdexcept>
+#include <utility>
+
 namespace ffcl::search {
 
 template <typename ReferenceIndexer>
 class Searcher {
   public:
     using IndexerType = ReferenceIndexer;
+
+    static_assert(common::is_tree_index_v<ReferenceIndexer>,
+                  "ReferenceIndexer must provide IndexType, DataType, the iterator types, NodePtr, n_samples(), "
+                  "n_features(), root() and features_range_first()/last()");
 
     using IndexType = typename ReferenceIndexer::IndexType;
     using DataType  = typename ReferenceIndexer::DataType;
@@ -49,7 +57,7 @@ class Searcher {
 
     constexpr auto root() const;
 
-    constexpr auto indexer() const {
+    constexpr auto indexer() const -> const IndexerType& {
         return tree_traverser_.indexer();
     }
 
@@ -79,7 +87,18 @@ class Searcher {
                            const std::vector<NodePtr>& query_nodes,
                            EdgesBuffer&                edge_buffer) const;
 
+    // The same step over subtrees of the indexer this searcher owns, which is what the parallel Boruvka
+    // pass hands out.
+    template <typename EdgesBuffer>
+    void dtt_shortest_edge(const std::vector<NodePtr>& query_nodes, EdgesBuffer& edge_buffer) const;
+
   private:
+    // Throws `std::invalid_argument` when the query point has a NaN or infinite coordinate: it has no
+    // nearest neighbour, and a NaN never compares below a bound, so the search would return an arbitrary
+    // answer (O(d) per query).
+    template <typename Buffer>
+    static void validate_finite_query(const Buffer& buffer);
+
     TreeTraverser<ReferenceIndexer> tree_traverser_;
 };
 
@@ -145,6 +164,10 @@ template <typename ForwardedBuffer,
                                         common::is_crtp_of<ForwardedBuffer, buffer::StaticBuffer>::value,
                                     bool>>
 ForwardedBuffer Searcher<ReferenceIndexer>::operator()(ForwardedBuffer&& forwarded_buffer) const {
+#if FFCL_VALIDATE_INPUT == 1
+    validate_finite_query(forwarded_buffer);
+#endif
+
     return tree_traverser_(std::forward<ForwardedBuffer>(forwarded_buffer));
 }
 
@@ -153,8 +176,25 @@ template <typename ForwardedBufferBatch,
           typename std::
               enable_if_t<common::is_iterable_of_static_base<ForwardedBufferBatch, buffer::StaticBuffer>::value, bool>>
 ForwardedBufferBatch Searcher<ReferenceIndexer>::operator()(ForwardedBufferBatch&& forwarded_buffer_batch) const {
+#if FFCL_VALIDATE_INPUT == 1
+    for (const auto& buffer : forwarded_buffer_batch) {
+        validate_finite_query(buffer);
+    }
+#endif
     // forward to the traverser, the same way the single query does
     return tree_traverser_(std::forward<ForwardedBufferBatch>(forwarded_buffer_batch));
+}
+
+template <typename ReferenceIndexer>
+template <typename Buffer>
+void Searcher<ReferenceIndexer>::validate_finite_query(const Buffer& buffer) {
+    for (auto value_it = buffer.centroid_begin(); value_it != buffer.centroid_end(); ++value_it) {
+        if (!common::is_finite_value(*value_it)) {
+            throw std::invalid_argument(
+                "FFCL: a query coordinate is NaN or infinite. Filter non-finite queries before searching; see "
+                "the 'Non-finite input' section of the README.");
+        }
+    }
 }
 
 template <typename ReferenceIndexer>
@@ -171,6 +211,13 @@ void Searcher<ReferenceIndexer>::dtt_shortest_edge(const QueryIndexer&         q
                                                    const std::vector<NodePtr>& query_nodes,
                                                    EdgesBuffer&                edge_buffer) const {
     tree_traverser_.dtt_shortest_edge(query_indexer, query_nodes, edge_buffer);
+}
+
+template <typename ReferenceIndexer>
+template <typename EdgesBuffer>
+void Searcher<ReferenceIndexer>::dtt_shortest_edge(const std::vector<NodePtr>& query_nodes,
+                                                   EdgesBuffer&                edge_buffer) const {
+    tree_traverser_.dtt_shortest_edge(indexer(), query_nodes, edge_buffer);
 }
 
 }  // namespace ffcl::search

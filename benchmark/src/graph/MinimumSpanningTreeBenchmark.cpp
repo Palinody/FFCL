@@ -4,9 +4,11 @@
 #include "ffcl/benchmark/Indexer.hpp"
 
 #include "ffcl/datastruct/graph/spanning_tree/BoruvkasAlgorithm.hpp"
+#include "ffcl/search/Traverser.hpp"
 
 #include <cstddef>
 #include <ostream>
+#include <type_traits>
 #include <utility>
 
 namespace ffcl::benchmark {
@@ -19,21 +21,33 @@ namespace {
 template <bool UseDualTree>
 void run_boruvka_cell(const Cell& cell, std::ostream& results) {
     for_each_cell_dataset(cell, [&](const Dataset& dataset) {
-        auto measurement = measurement_for(cell, dataset, UseDualTree ? "dual_tree" : "single_tree",
-                                          "k_nearest_neighbors=" + std::to_string(cell.k) +
-                                              " includes=build+core_distances+boruvka");
+        auto measurement =
+            measurement_for(cell,
+                            dataset,
+                            UseDualTree ? "dual_tree" : "single_tree",
+                            "k_nearest_neighbors=" + std::to_string(cell.k) + " includes=build+core_distances+boruvka");
 
         measure_and_emit(results, measurement, [&] {
             auto indices = make_indices(dataset.n_samples);
             auto samples = dataset.data;
             auto indexer = make_indexer(indices, samples, dataset.n_features, cell.leaf);
 
-            auto boruvkas_algorithm = BoruvkasAlgorithm<IndexerType>();
-            boruvkas_algorithm.set_options(
-                typename BoruvkasAlgorithm<IndexerType>::Options().k_nearest_neighbors(cell.k));
+            // the strategy is one template argument
+            using TraverserType = std::conditional_t<UseDualTree,
+                                                     search::DualTreeTraverser<IndexerType>,
+                                                     search::SingleTreeTraverser<IndexerType>>;
 
-            const auto mst = UseDualTree ? boruvkas_algorithm.make_tree_2(std::move(indexer))
-                                         : boruvkas_algorithm.make_tree(std::move(indexer));
+            auto boruvkas_algorithm = BoruvkasAlgorithm<TraverserType>();
+            boruvkas_algorithm.set_options(
+                typename BoruvkasAlgorithm<TraverserType>::Options().k_nearest_neighbors(cell.k));
+
+            const auto mst = [&] {
+                if constexpr (UseDualTree) {
+                    return boruvkas_algorithm.make_tree_2(std::move(indexer));
+                } else {
+                    return boruvkas_algorithm.make_tree(std::move(indexer));
+                }
+            }();
             (void)mst;
         });
     });

@@ -41,8 +41,8 @@ class FasterMSC {
     // pointers/iterators to the first and last elements of the dataset and the feature size
     using DatasetDescriptorType = std::tuple<SamplesIterator, SamplesIterator, std::size_t>;
 
-    using FirstVariantType   = datastruct::PairwiseDistanceMatrixDynamic<SamplesIterator>;
-    using SecondVariantType  = datastruct::PairwiseDistanceMatrix<SamplesIterator>;
+    using FirstVariantType  = datastruct::PairwiseDistanceMatrixDynamic<SamplesIterator>;
+    using SecondVariantType = datastruct::PairwiseDistanceMatrix<SamplesIterator>;
     // The precomputed matrix is the caller's, not a copy: at 10 000 samples it is 400 MB and copying it
     // per restart dominated the run.
     using SecondVariantReferenceType = std::reference_wrapper<const SecondVariantType>;
@@ -63,7 +63,7 @@ class FasterMSC {
     // A temporary matrix would be gone before the first swap pass, so it is refused at compile time.
     FasterMSC(SecondVariantType&& pairwise_distance_matrix, const std::vector<std::size_t>& medoids) = delete;
 
-    FasterMSC(SecondVariantType&&        pairwise_distance_matrix,
+    FasterMSC(SecondVariantType&&             pairwise_distance_matrix,
               const std::vector<std::size_t>& medoids,
               const DataType&                 loss) = delete;
 
@@ -89,15 +89,13 @@ class FasterMSC {
     struct Buffers {
         // `distance_of(sample, medoid_sample)` measures one pair.
         template <typename DistanceOf>
-        Buffers(std::size_t                     n_samples,
-                const std::vector<std::size_t>& medoids,
-                const DistanceOf&               distance_of);
+        Buffers(std::size_t n_samples, const std::vector<std::size_t>& medoids, const DistanceOf& distance_of);
 
         Buffers(const Buffers&) = delete;
 
-        // The loss the buffers describe. With two medoids the buffers hold the distances by medoid
-        // position and the loss is the silhouette one (the sum of nearest-over-second-nearest ratios);
-        // above two it is the total deviation.
+        // The loss the buffers describe: the silhouette loss, the sum of the nearest-over-second-nearest
+        // ratios, which is what every swap afterwards reports too. With two medoids the buffers hold the
+        // distances by medoid position. With one medoid there is no second nearest medoid: the loss is 0.
         auto initial_loss() const -> DataType;
 
         void update_losses_with_closest_medoid_removal(std::size_t n_medoids);
@@ -206,6 +204,12 @@ auto FasterMSC<SamplesIterator>::total_deviation() const {
 
 template <typename SamplesIterator>
 auto FasterMSC<SamplesIterator>::step() {
+    // The medoid silhouette of one medoid is undefined: without a second nearest medoid every sample
+    // scores 1 - d1 / d2 = 1, whichever sample the medoid is. No swap can improve it, so the start is the
+    // result.
+    if (medoids_.size() == 1) {
+        return medoids_;
+    }
     const auto skip       = [this](std::size_t medoid_candidate_index) { return is_medoid(medoid_candidate_index); };
     const auto batch_size = kmedoids::eager_swap_batch_size(n_samples_);
 
@@ -269,8 +273,8 @@ FasterMSC<SamplesIterator>::find_best_swap(std::size_t medoid_candidate_index) c
 
     for (std::size_t other_sample_index = 0; other_sample_index < n_samples_; ++other_sample_index) {
         // candidate_to_other_distance
-        const auto distance_oc = candidate_row ? candidate_row[other_sample_index]
-                                               : distance(medoid_candidate_index, other_sample_index);
+        const auto distance_oc =
+            candidate_row ? candidate_row[other_sample_index] : distance(medoid_candidate_index, other_sample_index);
 
         // other_sample_to_nearest_medoid_index
         const auto& index_1 = samples_to_nearest_medoid_indices[other_sample_index];
@@ -407,8 +411,8 @@ typename std::iterator_traits<SamplesIterator>::value_type FasterMSC<SamplesIter
             continue;
         }
         // candidate_to_other_distance
-        const auto distance_oc = candidate_row ? candidate_row[other_sample_index]
-                                               : distance(medoid_candidate_index, other_sample_index);
+        const auto distance_oc =
+            candidate_row ? candidate_row[other_sample_index] : distance(medoid_candidate_index, other_sample_index);
 
         // nearest medoid is gone
         if (index_1 == best_swap_index) {
@@ -586,8 +590,18 @@ auto FasterMSC<SamplesIterator>::Buffers::initial_loss() const -> DataType {
         }
         return loss;
     }
-    return std::accumulate(
-        samples_to_nearest_medoid_distances_.begin(), samples_to_nearest_medoid_distances_.end(), DataType{});
+    if (losses_with_closest_medoid_removal_.size() == 1) {
+        // one medoid: no second nearest medoid, no ratio
+        return DataType{0};
+    }
+    // the same sum `swap_buffers` reports after a swap, so the restarts compare like with like
+    auto loss = DataType{};
+
+    for (std::size_t sample_index = 0; sample_index < samples_to_nearest_medoid_distances_.size(); ++sample_index) {
+        loss += common::division(samples_to_nearest_medoid_distances_[sample_index],
+                                 samples_to_second_nearest_medoid_distances_[sample_index]);
+    }
+    return loss;
 }
 
 template <typename SamplesIterator>
@@ -598,11 +612,11 @@ void FasterMSC<SamplesIterator>::Buffers::update_losses_with_closest_medoid_remo
     }
     losses_with_closest_medoid_removal_ =
         pam::utils::compute_losses_with_silhouette_medoid_removal<DataType>(samples_to_nearest_medoid_indices_,
-                                                                           samples_to_second_nearest_medoid_indices_,
-                                                                           samples_to_nearest_medoid_distances_,
-                                                                           samples_to_second_nearest_medoid_distances_,
-                                                                           samples_to_third_nearest_medoid_distances_,
-                                                                           n_medoids);
+                                                                            samples_to_second_nearest_medoid_indices_,
+                                                                            samples_to_nearest_medoid_distances_,
+                                                                            samples_to_second_nearest_medoid_distances_,
+                                                                            samples_to_third_nearest_medoid_distances_,
+                                                                            n_medoids);
 }
 
 }  // namespace ffcl

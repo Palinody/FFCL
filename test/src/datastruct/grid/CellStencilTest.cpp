@@ -19,14 +19,18 @@ using GridType    = Fixture::GridType;
 using StencilType = Fixture::StencilType;
 
 auto make_stencil(const GridType& grid) -> StencilType {
-    return StencilType(grid.dim(), grid.reach(), grid.gap_limit(), grid.strides(), grid.row_strides());
+    return StencilType(StencilType::Options()
+                           .dim(grid.dim())
+                           .reach(grid.reach())
+                           .gap_limit(grid.gap_limit())
+                           .strides(grid.strides())
+                           .row_strides(grid.row_strides()));
 }
 
 // Decode a key delta back into the per-axis offset it stands for. The delta is applied to the centre of
 // the padded grid first, so the key it is decoded from is never negative.
-auto offsets_of(const GridType&                    grid,
-                const std::vector<std::ptrdiff_t>& keys,
-                const std::vector<std::size_t>&    strides) -> std::vector<std::vector<int>> {
+auto offsets_of(const GridType& grid, const std::vector<std::ptrdiff_t>& keys, const std::vector<std::size_t>& strides)
+    -> std::vector<std::vector<int>> {
     auto offsets = std::vector<std::vector<int>>{};
 
     std::ptrdiff_t centre = 0;
@@ -40,8 +44,7 @@ auto offsets_of(const GridType&                    grid,
         auto decoded = std::vector<int>(strides.size());
         for (std::size_t axis = 0; axis < strides.size(); ++axis) {
             const auto axis_cells = static_cast<std::uint64_t>(grid.cells(axis) + 2 * grid.reach());
-            decoded[axis] =
-                static_cast<int>((absolute / strides[axis]) % axis_cells) - static_cast<int>(grid.reach());
+            decoded[axis] = static_cast<int>((absolute / strides[axis]) % axis_cells) - static_cast<int>(grid.reach());
         }
         offsets.push_back(std::move(decoded));
     }
@@ -64,11 +67,10 @@ auto row_offsets_of(const GridType& grid, const std::vector<std::ptrdiff_t>& key
 // ordered closest first.
 TEST(CellStencilTest, HoldsEveryReachableOffsetClosestFirst) {
     for (const auto n_features : {std::size_t{1}, std::size_t{2}, std::size_t{3}}) {
-        auto       data      = Fixture::uniform_samples(/*n_samples=*/200, n_features, 0.0F, /*extent=*/20.0F);
-        const auto n_samples = data.size() / n_features;
+        auto data = Fixture::uniform_samples(/*n_samples=*/200, n_features, 0.0F, /*extent=*/20.0F);
 
         auto grid = GridType{};
-        ASSERT_TRUE(grid.build(data.begin(), n_samples, n_features, /*radius=*/0.8F));
+        ASSERT_TRUE(grid.build(data.begin(), data.end(), n_features, GridType::Options().radius(0.8F)));
 
         const auto stencil = make_stencil(grid);
 
@@ -92,16 +94,16 @@ TEST(CellStencilTest, HoldsEveryReachableOffsetClosestFirst) {
         EXPECT_EQ(std::unique(sorted.begin(), sorted.end()), sorted.end());
 
         // the count is the reachable part of the (2 * reach + 1)^dim box minus the cell itself
-        auto expected = std::size_t{0};
-        const auto span = 2 * grid.reach() + 1;
+        auto       expected     = std::size_t{0};
+        const auto span         = 2 * grid.reach() + 1;
         auto       combinations = std::size_t{1};
         for (std::size_t axis = 0; axis < grid.dim(); ++axis) {
             combinations *= span;
         }
         for (std::size_t combination = 0; combination < combinations; ++combination) {
-            auto       remainder = combination;
-            auto       gap       = 0;
-            auto       is_zero   = true;
+            auto remainder = combination;
+            auto gap       = 0;
+            auto is_zero   = true;
             for (std::size_t axis = 0; axis < grid.dim(); ++axis) {
                 const auto value = static_cast<int>(remainder % span) - static_cast<int>(grid.reach());
                 remainder /= span;
@@ -135,11 +137,10 @@ TEST(CellStencilTest, HoldsEveryReachableOffsetClosestFirst) {
 // offset because there it means "this row against itself".
 TEST(CellStencilTest, RowOffsetsKeepTheRowItself) {
     for (const auto n_features : {std::size_t{1}, std::size_t{2}, std::size_t{3}}) {
-        auto       data      = Fixture::uniform_samples(/*n_samples=*/200, n_features, 0.0F, /*extent=*/20.0F);
-        const auto n_samples = data.size() / n_features;
+        auto data = Fixture::uniform_samples(/*n_samples=*/200, n_features, 0.0F, /*extent=*/20.0F);
 
         auto grid = GridType{};
-        ASSERT_TRUE(grid.build(data.begin(), n_samples, n_features, /*radius=*/0.8F));
+        ASSERT_TRUE(grid.build(data.begin(), data.end(), n_features, GridType::Options().radius(0.8F)));
 
         const auto stencil = make_stencil(grid);
 
@@ -172,10 +173,9 @@ TEST(CellStencilTest, RowOffsetsKeepTheRowItself) {
 TEST(CellStencilTest, RowOffsetsAreTheCellOffsetsWithoutTheLastAxis) {
     const auto n_features = std::size_t{3};
     auto       data       = Fixture::uniform_samples(/*n_samples=*/200, n_features, 0.0F, /*extent=*/20.0F);
-    const auto n_samples  = data.size() / n_features;
 
     auto grid = GridType{};
-    ASSERT_TRUE(grid.build(data.begin(), n_samples, n_features, /*radius=*/0.8F));
+    ASSERT_TRUE(grid.build(data.begin(), data.end(), n_features, GridType::Options().radius(0.8F)));
 
     const auto stencil = make_stencil(grid);
 
@@ -202,11 +202,10 @@ TEST(CellStencilTest, RowOffsetsAreTheCellOffsetsWithoutTheLastAxis) {
 // `reachable` is the comparison the neighbour search uses, so it has to agree with the arithmetic the
 // cell side is chosen from.
 TEST(CellStencilTest, ReachableMatchesTheGapLimit) {
-    auto       data      = Fixture::uniform_samples(/*n_samples=*/200, /*n_features=*/3, 0.0F, /*extent=*/20.0F);
-    const auto n_samples = data.size() / 3;
+    auto data = Fixture::uniform_samples(/*n_samples=*/200, /*n_features=*/3, 0.0F, /*extent=*/20.0F);
 
     auto grid = GridType{};
-    ASSERT_TRUE(grid.build(data.begin(), n_samples, 3, /*radius=*/0.8F));
+    ASSERT_TRUE(grid.build(data.begin(), data.end(), 3, GridType::Options().radius(0.8F)));
 
     const auto stencil = make_stencil(grid);
 

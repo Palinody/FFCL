@@ -11,7 +11,7 @@
 #include <iomanip>  // std::setw, std::fixed
 #include <iostream>
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #include <omp.h>
 #endif
 

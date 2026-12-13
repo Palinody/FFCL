@@ -43,9 +43,9 @@ auto stable_order_of(const Items& items) -> std::vector<std::size_t> {
 // --- counting sort -------------------------------------------------------------------------------
 
 TEST(RadixSortTest, CountingSortIsStableAndReportsEveryKeyStart) {
-    const auto items     = random_items(5000, 50, 1);
-    const auto expected  = stable_order_of(items);
-    auto       sorted    = std::vector<std::size_t>{};
+    const auto items    = random_items(5000, 50, 1);
+    const auto expected = stable_order_of(items);
+    auto       sorted   = std::vector<std::size_t>{};
 
     const auto key_start = ffcl::common::algorithms::counting_sort_by_key(
         std::size_t{50},
@@ -65,11 +65,15 @@ TEST(RadixSortTest, CountingSortIsStableAndReportsEveryKeyStart) {
 }
 
 TEST(RadixSortTest, CountingSortHandlesEmptyInputAndEmptyKeys) {
-    auto sorted    = std::vector<std::size_t>{};
-    const auto items = Items{};
+    auto       sorted = std::vector<std::size_t>{};
+    const auto items  = Items{};
 
     const auto key_start = ffcl::common::algorithms::counting_sort_by_key(
-        std::size_t{4}, items, [](const auto& item) { return item.first; }, [](const auto& item) { return item.second; }, sorted);
+        std::size_t{4},
+        items,
+        [](const auto& item) { return item.first; },
+        [](const auto& item) { return item.second; },
+        sorted);
 
     EXPECT_TRUE(sorted.empty());
     EXPECT_EQ(key_start, (std::vector<std::size_t>{0, 0, 0, 0, 0}));

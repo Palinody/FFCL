@@ -12,10 +12,14 @@ using AABBType = ffcl::datastruct::bounds::AABBWithCentroid<Segment>;
 
 // 4 samples, 2 features:  x in [0, 3], y in [-1, 2]
 const std::vector<dType> kData = {
-    0.0f, -1.0f,  // sample 0
-    3.0f, 2.0f,   // sample 1
-    1.0f, 0.5f,   // sample 2
-    2.0f, 1.0f,   // sample 3
+    0.0f,
+    -1.0f,  // sample 0
+    3.0f,
+    2.0f,  // sample 1
+    1.0f,
+    0.5f,  // sample 2
+    2.0f,
+    1.0f,  // sample 3
 };
 
 TEST(IntervalTest, TightSegmentCoversTheWholeData) {
@@ -53,8 +57,12 @@ TEST(IntervalTest, TightSegmentAndBoundAgreeForBothSelections) {
 
     for (std::size_t feature_index = 0; feature_index < 2; ++feature_index) {
         const auto from_samples = ffcl::datastruct::make_tight_segment(kData.begin(), kData.end(), 2, feature_index);
-        const auto from_indices = ffcl::datastruct::make_tight_segment(
-            indices.begin(), indices.end(), kData.begin(), kData.end(), 2, feature_index);
+        const auto from_indices = ffcl::datastruct::make_tight_segment(indices.begin(),
+                                                                       indices.end(),
+                                                                       kData.begin(),
+                                                                       kData.end(),
+                                                                       2,
+                                                                       feature_index);
 
         EXPECT_EQ(from_samples.lower_bound(), from_indices.lower_bound());
         EXPECT_EQ(from_samples.upper_bound(), from_indices.upper_bound());

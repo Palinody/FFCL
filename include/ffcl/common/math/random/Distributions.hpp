@@ -1,8 +1,8 @@
 #pragma once
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #include <omp.h>
-#elif !defined(_OPENMP) && THREADS_ENABLED == true
+#elif !defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #include <thread>
 #endif
 
@@ -22,10 +22,10 @@ static inline std::mt19937& thread_local_mersenne_engine() {
 }
 
 static inline std::mt19937& thread_local_mersenne_engine(std::size_t seed) {
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
     seed += static_cast<std::size_t>(omp_get_thread_num());
 
-#elif !defined(_OPENMP) && THREADS_ENABLED == true
+#elif !defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
     seed += std::hash<std::thread::id>{}(std::this_thread::get_id());
 #endif
     static thread_local std::mt19937 mersienne_engine_thread_instance(seed);

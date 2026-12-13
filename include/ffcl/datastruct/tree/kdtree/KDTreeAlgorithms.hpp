@@ -25,7 +25,8 @@ std::size_t select_longest_axis(const Bound& bound, const std::vector<std::size_
     static_assert(std::is_trivial_v<DataType>, "DataType must be trivial.");
 
     const auto range_of = [&](std::size_t feature_index) {
-        return common::abs(bound.segment_at(feature_index).upper_bound() - bound.segment_at(feature_index).lower_bound());
+        return common::abs(bound.segment_at(feature_index).upper_bound() -
+                           bound.segment_at(feature_index).lower_bound());
     };
 
     const auto n_candidates = feature_mask.empty() ? bound.n_features() : feature_mask.size();
@@ -158,8 +159,9 @@ std::size_t select_largest_variance_axis(const IndicesIterator&          indices
     // else if the number of samples is greater than or equal to the minimum number of samples to compute the variance,
     // compute the variance with the minimum number of samples, which is 3
     if (n_choices > 2 || n_samples > 2) {
-        const auto n_selected     = n_choices > 2 ? n_choices : std::size_t{3};
-        const auto random_indices = common::math::random::select_n_elements(indices_range_first, indices_range_last, n_selected);
+        const auto n_selected = n_choices > 2 ? n_choices : std::size_t{3};
+        const auto random_indices =
+            common::math::random::select_n_elements(indices_range_first, indices_range_last, n_selected);
         // return the feature index with the maximum variance
         if (feature_mask.empty()) {
             return common::math::statistics::argmax_variance_per_feature(random_indices.begin(),
@@ -203,7 +205,7 @@ auto quickselect_median(const IndicesIterator& indices_range_first,
                         const SamplesIterator& samples_range_first,
                         const SamplesIterator& samples_range_last,
                         std::size_t            n_features,
-                        std::size_t            feature_index) -> std::tuple<std::size_t,
+                        std::size_t feature_index) -> std::tuple<std::size_t,
                                                                  std::pair<IndicesIterator, IndicesIterator>,
                                                                  std::pair<IndicesIterator, IndicesIterator>,
                                                                  std::pair<IndicesIterator, IndicesIterator>>;
@@ -217,7 +219,7 @@ auto nth_element_median(const IndicesIterator& indices_range_first,
                         const SamplesIterator& samples_range_first,
                         const SamplesIterator& samples_range_last,
                         std::size_t            n_features,
-                        std::size_t            feature_index) -> std::tuple<std::size_t,
+                        std::size_t feature_index) -> std::tuple<std::size_t,
                                                                  std::pair<IndicesIterator, IndicesIterator>,
                                                                  std::pair<IndicesIterator, IndicesIterator>,
                                                                  std::pair<IndicesIterator, IndicesIterator>>;

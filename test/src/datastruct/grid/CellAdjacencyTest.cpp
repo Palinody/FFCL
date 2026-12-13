@@ -11,7 +11,7 @@
 #include <cstdint>
 #include <vector>
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #include <omp.h>
 #endif
 
@@ -24,26 +24,29 @@ using StencilType   = Fixture::StencilType;
 using AdjacencyType = Fixture::AdjacencyType;
 
 auto make_stencil(const GridType& grid) -> StencilType {
-    return StencilType(grid.dim(), grid.reach(), grid.gap_limit(), grid.strides(), grid.row_strides());
+    return StencilType(StencilType::Options()
+                           .dim(grid.dim())
+                           .reach(grid.reach())
+                           .gap_limit(grid.gap_limit())
+                           .strides(grid.strides())
+                           .row_strides(grid.row_strides()));
 }
 
 // Every strategy has to reproduce the brute-force adjacency, in one, two and three dimensions.
 TEST(CellAdjacencyTest, EveryStrategyMatchesTheBruteForceAdjacency) {
     for (const auto n_features : {std::size_t{1}, std::size_t{2}, std::size_t{3}}) {
-        auto       data      = Fixture::uniform_samples(/*n_samples=*/400, n_features, 0.0F, /*extent=*/20.0F);
-        const auto n_samples = data.size() / n_features;
+        auto data = Fixture::uniform_samples(/*n_samples=*/400, n_features, 0.0F, /*extent=*/20.0F);
 
         auto grid = GridType{};
-        ASSERT_TRUE(grid.build(data.begin(), n_samples, n_features, /*radius=*/0.8F));
+        ASSERT_TRUE(grid.build(data.begin(), data.end(), n_features, GridType::Options().radius(0.8F)));
 
         const auto stencil  = make_stencil(grid);
         const auto expected = Fixture::brute_force_adjacency(grid);
 
-        for (const auto strategy : {AdjacencyType::Strategy::table,
-                                    AdjacencyType::Strategy::rows,
-                                    AdjacencyType::Strategy::cursors}) {
+        for (const auto strategy :
+             {AdjacencyType::Strategy::table, AdjacencyType::Strategy::rows, AdjacencyType::Strategy::cursors}) {
             auto adjacency = AdjacencyType{};
-            adjacency.build(grid, stencil, strategy);
+            adjacency.build(grid, stencil, AdjacencyType::Options().strategy(strategy));
 
             ASSERT_EQ(adjacency.neighbour_start().size(), grid.size() + 1);
             for (std::size_t cell = 0; cell < grid.size(); ++cell) {
@@ -67,7 +70,8 @@ TEST(CellAdjacencyTest, AutomaticChoiceFollowsTheGridSize) {
     // a small 2-D grid: the table over every cell
     auto small_data = Fixture::uniform_samples(/*n_samples=*/300, /*n_features=*/2, 0.0F, /*extent=*/20.0F);
     auto small_grid = GridType{};
-    ASSERT_TRUE(small_grid.build(small_data.begin(), 300, 2, /*radius=*/0.8F));
+    ASSERT_TRUE(
+        small_grid.build(small_data.begin(), small_data.begin() + 300 * 2, 2, GridType::Options().radius(0.8F)));
     ASSERT_LE(small_grid.table_cells(), AdjacencyType::kMaxTableCellCount);
     EXPECT_EQ(AdjacencyType::choose(small_grid), AdjacencyType::Strategy::table);
 
@@ -78,7 +82,8 @@ TEST(CellAdjacencyTest, AutomaticChoiceFollowsTheGridSize) {
     // a large 3-D grid: too many cells for the table, few enough rows for the row table
     auto large_data = Fixture::uniform_samples(/*n_samples=*/2000, /*n_features=*/3, 0.0F, /*extent=*/60.0F);
     auto large_grid = GridType{};
-    ASSERT_TRUE(large_grid.build(large_data.begin(), 2000, 3, /*radius=*/0.5F));
+    ASSERT_TRUE(
+        large_grid.build(large_data.begin(), large_data.begin() + 2000 * 3, 3, GridType::Options().radius(0.5F)));
     ASSERT_GT(large_grid.table_cells(), AdjacencyType::kMaxTableCellCount);
     ASSERT_LE(large_grid.n_rows(), AdjacencyType::kMaxTableRowCount);
     EXPECT_EQ(AdjacencyType::choose(large_grid), AdjacencyType::Strategy::rows);
@@ -101,13 +106,13 @@ TEST(CellAdjacencyTest, CursorWalkStopsAtTheEndOfARow) {
     }
 
     auto grid = GridType{};
-    ASSERT_TRUE(grid.build(data.begin(), 80, n_features, /*radius=*/0.5F));
+    ASSERT_TRUE(grid.build(data.begin(), data.end(), n_features, GridType::Options().radius(0.5F)));
 
     const auto stencil  = make_stencil(grid);
     const auto expected = Fixture::brute_force_adjacency(grid);
 
     auto adjacency = AdjacencyType{};
-    adjacency.build(grid, stencil, AdjacencyType::Strategy::cursors);
+    adjacency.build(grid, stencil, AdjacencyType::Options().strategy(AdjacencyType::Strategy::cursors));
 
     for (std::size_t cell = 0; cell < grid.size(); ++cell) {
         EXPECT_EQ(Fixture::neighbours_of(adjacency, cell), expected[cell]) << "cell " << cell;
@@ -118,27 +123,26 @@ TEST(CellAdjacencyTest, CursorWalkStopsAtTheEndOfARow) {
 TEST(CellAdjacencyTest, ParallelBuildMatchesTheSequentialOne) {
     const auto n_features = std::size_t{3};
     auto       data       = Fixture::uniform_samples(/*n_samples=*/4000, n_features, 0.0F, /*extent=*/60.0F);
-    const auto n_samples  = data.size() / n_features;
 
     auto grid = GridType{};
-    ASSERT_TRUE(grid.build(data.begin(), n_samples, n_features, /*radius=*/1.0F));
+    ASSERT_TRUE(grid.build(data.begin(), data.end(), n_features, GridType::Options().radius(1.0F)));
 
     const auto stencil  = make_stencil(grid);
     const auto expected = Fixture::brute_force_adjacency(grid);
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
     const auto previous_threads = omp_get_max_threads();
     omp_set_num_threads(1);
 #endif
     auto sequential = AdjacencyType{};
-    sequential.build(grid, stencil, AdjacencyType::Strategy::rows);
+    sequential.build(grid, stencil, AdjacencyType::Options().strategy(AdjacencyType::Strategy::rows));
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
     omp_set_num_threads(4);
 #endif
     auto parallel = AdjacencyType{};
-    parallel.build(grid, stencil, AdjacencyType::Strategy::rows);
-#if defined(_OPENMP) && THREADS_ENABLED == true
+    parallel.build(grid, stencil, AdjacencyType::Options().strategy(AdjacencyType::Strategy::rows));
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
     omp_set_num_threads(previous_threads);
 #endif
 
@@ -160,11 +164,10 @@ TEST(CellAdjacencyTest, ParallelBuildMatchesTheSequentialOne) {
 // The neighbour lists are symmetric: if `other` is a neighbour of `cell`, `cell` is a neighbour of
 // `other`.
 TEST(CellAdjacencyTest, NeighbourListsAreSymmetric) {
-    auto       data      = Fixture::uniform_samples(/*n_samples=*/500, /*n_features=*/2, 0.0F, /*extent=*/20.0F);
-    const auto n_samples = data.size() / 2;
+    auto data = Fixture::uniform_samples(/*n_samples=*/500, /*n_features=*/2, 0.0F, /*extent=*/20.0F);
 
     auto grid = GridType{};
-    ASSERT_TRUE(grid.build(data.begin(), n_samples, 2, /*radius=*/0.8F));
+    ASSERT_TRUE(grid.build(data.begin(), data.end(), 2, GridType::Options().radius(0.8F)));
 
     auto adjacency = AdjacencyType{};
     adjacency.build(grid, make_stencil(grid));

@@ -72,7 +72,10 @@ class Unsorted : public StaticBuffer<Unsorted<DistancesIterator, Bound>> {
 // Declare and define a static_base_traits specialization for Unsorted:
 template <typename DistancesIterator, typename Bound>
 struct static_base_traits<Unsorted<DistancesIterator, Bound>>
-  : static_base_traits_defaults<Unsorted<DistancesIterator, Bound>, Bound, DistancesIterator, /*RanksBySquaredDistance=*/true> {};
+  : static_base_traits_defaults<Unsorted<DistancesIterator, Bound>,
+                                Bound,
+                                DistancesIterator,
+                                /*RanksBySquaredDistance=*/true> {};
 
 template <typename Bound>
 Unsorted(Bound&&) -> Unsorted<typename Bound::IteratorType, Bound>;

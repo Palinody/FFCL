@@ -7,8 +7,8 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <numeric>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <vector>
 
@@ -47,7 +47,7 @@ class SortingTestFixture : public Range2DBaseFixture<DataType> {
 };
 
 using DataTypes = ::testing::Types<int, std::size_t, float, double>;
-TYPED_TEST_SUITE(SortingTestFixture, DataTypes);
+TYPED_TEST_SUITE(SortingTestFixture, DataTypes, );
 
 TYPED_TEST(SortingTestFixture, MedianIndexOfThreeRangesTest) {
     // index has to be either 0, median or last index
@@ -273,8 +273,8 @@ TEST(SortingTest, CountingSortByKeyIsStableAndReportsTheKeyStarts) {
 
     ASSERT_EQ(key_start.size(), 4u);
     EXPECT_EQ(key_start[0], 0u);
-    EXPECT_EQ(key_start[1], 3u);  // three elements with key 0
-    EXPECT_EQ(key_start[2], 6u);  // three with key 1
+    EXPECT_EQ(key_start[1], 3u);   // three elements with key 0
+    EXPECT_EQ(key_start[2], 6u);   // three with key 1
     EXPECT_EQ(key_start[3], 10u);  // four with key 2
 
     ASSERT_EQ(output.size(), keys.size());
@@ -314,8 +314,8 @@ TEST(SortingTest, CountingSortHandlesEmptyKeys) {
 
 // The radix sort has to be stable, otherwise the samples of a grid cell would not stay in index order.
 TEST(SortingTest, RadixSortIsStable) {
-    const auto keys  = std::vector<std::uint64_t>{5, 1, 5, 1, 5, 0};
-    auto       order = std::vector<std::size_t>{0, 1, 2, 3, 4, 5};
+    const auto keys   = std::vector<std::uint64_t>{5, 1, 5, 1, 5, 0};
+    auto       order  = std::vector<std::size_t>{0, 1, 2, 3, 4, 5};
     auto       buffer = std::vector<std::size_t>{};
 
     ffcl::common::algorithms::stable_radix_sort_by_key(keys, order, buffer);

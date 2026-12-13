@@ -6,10 +6,7 @@
 // through an output stream. Only the contents of the object differ, so the caller fills it in through a
 // callback.
 
-#include "rapidjson/document.h"
-#include "rapidjson/ostreamwrapper.h"
-#include "rapidjson/stringbuffer.h"
-#include "rapidjson/writer.h"
+#include "ffcl/common/RapidJson.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -20,7 +17,7 @@ namespace ffcl::common {
 // the braces around it are added here.
 template <typename Fill>
 void write_json_file(const std::filesystem::path& filepath, const Fill& fill) {
-    rapidjson::StringBuffer buffer;
+    rapidjson::StringBuffer                    buffer;
     rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
 
     writer.StartObject();
@@ -32,7 +29,7 @@ void write_json_file(const std::filesystem::path& filepath, const Fill& fill) {
 
     std::ofstream output_file(filepath);
 
-    rapidjson::OStreamWrapper           output_stream_wrapper(output_file);
+    rapidjson::OStreamWrapper                    output_stream_wrapper(output_file);
     rapidjson::Writer<rapidjson::OStreamWrapper> file_writer(output_stream_wrapper);
 
     document.Accept(file_writer);

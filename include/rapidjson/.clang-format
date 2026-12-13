@@ -1,0 +1,3 @@
+# Vendored third-party code (Tencent/rapidjson): never reformat it.
+DisableFormat: true
+SortIncludes: false

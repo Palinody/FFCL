@@ -43,7 +43,7 @@ class QuickselectMedianRange : public SplittingRulePolicy<IndicesIterator, Sampl
                     const SamplesIterator& samples_range_first,
                     const SamplesIterator& samples_range_last,
                     std::size_t            n_features,
-                    std::size_t            feature_index) const -> std::tuple<std::size_t,
+                    std::size_t feature_index) const -> std::tuple<std::size_t,
                                                                    std::pair<IndicesIterator, IndicesIterator>,
                                                                    std::pair<IndicesIterator, IndicesIterator>,
                                                                    std::pair<IndicesIterator, IndicesIterator>>;
@@ -78,7 +78,7 @@ class MidpointRange : public SplittingRulePolicy<IndicesIterator, SamplesIterato
                     const SamplesIterator& samples_range_first,
                     const SamplesIterator& samples_range_last,
                     std::size_t            n_features,
-                    std::size_t            feature_index) const -> std::tuple<std::size_t,
+                    std::size_t feature_index) const -> std::tuple<std::size_t,
                                                                    std::pair<IndicesIterator, IndicesIterator>,
                                                                    std::pair<IndicesIterator, IndicesIterator>,
                                                                    std::pair<IndicesIterator, IndicesIterator>>;

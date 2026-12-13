@@ -149,23 +149,33 @@ auto squared_euclidean_distance(const LeftFeaturesIterator&  left_features_range
     const auto n_features = std::distance(left_features_range_first, left_features_range_last);
 
     if (n_features == 2) {
-        return squared_euclidean_distance_n<2>(
-            left_features_range_first, left_features_range_last, right_features_range_first, right_features_range_last);
+        return squared_euclidean_distance_n<2>(left_features_range_first,
+                                               left_features_range_last,
+                                               right_features_range_first,
+                                               right_features_range_last);
     }
     if (n_features == 3) {
-        return squared_euclidean_distance_n<3>(
-            left_features_range_first, left_features_range_last, right_features_range_first, right_features_range_last);
+        return squared_euclidean_distance_n<3>(left_features_range_first,
+                                               left_features_range_last,
+                                               right_features_range_first,
+                                               right_features_range_last);
     }
     if (n_features == 4) {
-        return squared_euclidean_distance_n<4>(
-            left_features_range_first, left_features_range_last, right_features_range_first, right_features_range_last);
+        return squared_euclidean_distance_n<4>(left_features_range_first,
+                                               left_features_range_last,
+                                               right_features_range_first,
+                                               right_features_range_last);
     }
     if (n_features == 1) {
-        return squared_euclidean_distance_n<1>(
-            left_features_range_first, left_features_range_last, right_features_range_first, right_features_range_last);
+        return squared_euclidean_distance_n<1>(left_features_range_first,
+                                               left_features_range_last,
+                                               right_features_range_first,
+                                               right_features_range_last);
     }
-    return squared_euclidean_distance_n<0>(
-        left_features_range_first, left_features_range_last, right_features_range_first, right_features_range_last);
+    return squared_euclidean_distance_n<0>(left_features_range_first,
+                                           left_features_range_last,
+                                           right_features_range_first,
+                                           right_features_range_last);
 }
 
 template <typename FeaturesIterator>
@@ -189,8 +199,8 @@ auto euclidean_distance(const LeftFeaturesIterator&  left_features_range_first,
 // `decltype(std::declval<T>())` spelling deduced `T&&` and returned a dangling reference.
 template <typename FeaturesIterator>
 auto manhattan_distance_from_origin(const FeaturesIterator& features_range_first,
-                                    const FeaturesIterator& features_range_last)
-    -> typename std::iterator_traits<FeaturesIterator>::value_type {
+                                    const FeaturesIterator& features_range_last) ->
+    typename std::iterator_traits<FeaturesIterator>::value_type {
     static_assert(std::is_signed<typename std::iterator_traits<FeaturesIterator>::value_type>::value,
                   "Input must be signed.");
 
@@ -232,8 +242,8 @@ auto manhattan_distance(const LeftFeaturesIterator&  left_features_range_first,
 // for the unsigned data it is meant for.
 template <typename FeaturesIterator>
 auto unsigned_manhattan_distance_from_origin(const FeaturesIterator& features_range_first,
-                                             const FeaturesIterator& features_range_last)
-    -> typename std::iterator_traits<FeaturesIterator>::value_type {
+                                             const FeaturesIterator& features_range_last) ->
+    typename std::iterator_traits<FeaturesIterator>::value_type {
     static_assert(std::is_unsigned<typename std::iterator_traits<FeaturesIterator>::value_type>::value,
                   "Input must be unsigned.");
 
@@ -350,7 +360,10 @@ auto levenshtein_distance(const LeftFeaturesIterator&  left_features_range_first
 
 // The squared form of `auto_distance`: what the search buffers rank candidates by. Squaring is
 // monotone, so a candidate can be rejected on this value before any square root is taken. For integral
-// features `auto_distance` is the Manhattan distance and this is its square.
+// features `auto_distance` is the Manhattan distance and this is its square, computed in the feature
+// type: the caller guarantees that it fits (for `int`, a Manhattan distance of at most 46 340). With
+// `FFCL_VALIDATE_INPUT` on, the `KDTree` constructor checks it once for every pair of its samples by
+// bounding the squared Manhattan diameter of their box.
 template <typename LeftFeaturesIterator, typename RightFeaturesIterator>
 auto squared_auto_distance(const LeftFeaturesIterator&  left_features_range_first,
                            const LeftFeaturesIterator&  left_features_range_last,
@@ -410,9 +423,9 @@ auto squared_auto_distance_n(const LeftFeaturesIterator&  left_features_range_fi
 
     if constexpr (std::is_floating_point_v<FeatureType>) {
         return static_cast<ResultType>(squared_euclidean_distance_n<NFeatures>(left_features_range_first,
-                                                                             left_features_range_first + NFeatures,
-                                                                             right_features_range_first,
-                                                                             right_features_range_first + NFeatures));
+                                                                               left_features_range_first + NFeatures,
+                                                                               right_features_range_first,
+                                                                               right_features_range_first + NFeatures));
     } else {
         auto distance = ResultType{};
 

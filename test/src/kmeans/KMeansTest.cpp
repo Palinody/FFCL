@@ -4,10 +4,20 @@
 #include "ffcl/kmeans/KMeansUtils.hpp"
 
 #include "base_fixtures/ClusteringFixtures.hpp"
+#include "base_fixtures/OracleFixtures.hpp"
 
+#include <cstdint>
+#include <cstdlib>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+#include <string>
+
+#include <cmath>
+#include <numeric>
 #include <vector>
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED
 #include <omp.h>
 #endif
 
@@ -22,8 +32,8 @@ namespace Fixture = ffcl::fixtures;
 // square and then converges to a local optimum, which is a property of the algorithm and not of the
 // implementation, so the test asks for several restarts and keeps the best one.
 TEST(KMeansTest, ConvergesToTheTwoSquareCentres) {
-    auto& data             = Fixture::two_blobs();
-    const auto  n_features = std::size_t{2};
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
 
     auto kmeans = ffcl::KMeans<dType>(2);
     kmeans.set_options(typename ffcl::KMeans<dType>::Options().n_init(10));
@@ -48,8 +58,8 @@ TEST(KMeansTest, ConvergesToTheTwoSquareCentres) {
 }
 
 TEST(KMeansTest, PredictAssignsEachSquareToOneCluster) {
-    auto& data             = Fixture::two_blobs();
-    const auto  n_features = std::size_t{2};
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
 
     auto kmeans = ffcl::KMeans<dType>(2);
     kmeans.set_options(typename ffcl::KMeans<dType>::Options().n_init(10));
@@ -89,8 +99,8 @@ void expect_both_square_centres_from_every_start() {
             ASSERT_EQ(centroids.size(), 4u);
 
             // one centroid at the centre of each square, in some order
-            auto centres = std::vector<std::pair<dType, dType>>{{centroids[0], centroids[1]},
-                                                                {centroids[2], centroids[3]}};
+            auto centres =
+                std::vector<std::pair<dType, dType>>{{centroids[0], centroids[1]}, {centroids[2], centroids[3]}};
             std::sort(centres.begin(), centres.end());
 
             EXPECT_NEAR(centres[0].first, 0.375f, 1e-3f) << "start " << first << "," << second;
@@ -134,15 +144,14 @@ TEST(KMeansTest, KMeansPlusPlusNeverDrawsTheSameSquareTwice) {
         const auto first_in_square_0  = centroids[0] < 1.0f;
         const auto second_in_square_0 = centroids[2] < 1.0f;
 
-        EXPECT_NE(first_in_square_0, second_in_square_0)
-            << "draw " << draw << " put both centroids in the same square";
+        EXPECT_NE(first_in_square_0, second_in_square_0) << "draw " << draw << " put both centroids in the same square";
     }
 }
 
 // Lloyd and Hamerly must agree on this fixture: it is the property that the fast variant relies on.
 TEST(KMeansTest, LloydAndHamerlyAgree) {
-    auto& data             = Fixture::two_blobs();
-    const auto  n_features = std::size_t{2};
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
 
     auto lloyd = ffcl::KMeans<dType>(2);
     lloyd.fit<ffcl::Lloyd>(data.begin(), data.end(), n_features);
@@ -180,14 +189,14 @@ TEST(KMeansTest, ResultDoesNotDependOnTheThreadCount) {
         auto kmeans = ffcl::KMeans<dType>(2, initial_centroids);
         kmeans.set_options(typename ffcl::KMeans<dType>::Options().max_iter(100).tolerance(0.0f).patience(1));
 
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED
         const auto previous_threads = omp_get_max_threads();
         omp_set_num_threads(n_threads);
 #else
         ffcl::common::ignore_parameters(n_threads);
 #endif
         const auto centroids = kmeans.fit(data.begin(), data.end(), n_features);
-#if defined(_OPENMP) && THREADS_ENABLED == true
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED
         omp_set_num_threads(previous_threads);
 #endif
         return centroids;
@@ -200,6 +209,432 @@ TEST(KMeansTest, ResultDoesNotDependOnTheThreadCount) {
     for (std::size_t index = 0; index < one_thread.size(); ++index) {
         EXPECT_EQ(one_thread[index], many_thread[index]) << "centroid feature " << index;
     }
+}
+
+// ------------------------------------------------------------------------------------------------
+//  Against an independent Lloyd, and the options
+// ------------------------------------------------------------------------------------------------
+
+namespace Oracle = ffcl::oracle;
+
+// One Lloyd iteration in double: assign every sample to its nearest centroid (the lowest index on a
+// tie), then move every centroid with at least one sample to the mean of its samples.
+template <typename T>
+auto oracle_lloyd_step(const std::vector<T>& data, std::size_t n_features, const std::vector<double>& centroids)
+    -> std::vector<double> {
+    const auto n_samples   = data.size() / n_features;
+    const auto n_centroids = centroids.size() / n_features;
+
+    auto sums  = std::vector<double>(centroids.size(), 0.0);
+    auto sizes = std::vector<std::size_t>(n_centroids, 0);
+
+    for (std::size_t index = 0; index < n_samples; ++index) {
+        auto best          = std::size_t{0};
+        auto best_distance = std::numeric_limits<double>::infinity();
+
+        for (std::size_t centroid = 0; centroid < n_centroids; ++centroid) {
+            auto squared = 0.0;
+            for (std::size_t feature = 0; feature < n_features; ++feature) {
+                const auto difference = static_cast<double>(data[index * n_features + feature]) -
+                                        centroids[centroid * n_features + feature];
+                squared += difference * difference;
+            }
+            if (squared < best_distance) {
+                best_distance = squared;
+                best          = centroid;
+            }
+        }
+        ++sizes[best];
+        for (std::size_t feature = 0; feature < n_features; ++feature) {
+            sums[best * n_features + feature] += static_cast<double>(data[index * n_features + feature]);
+        }
+    }
+    auto next = centroids;
+    for (std::size_t centroid = 0; centroid < n_centroids; ++centroid) {
+        if (sizes[centroid] == 0) {
+            continue;
+        }
+        for (std::size_t feature = 0; feature < n_features; ++feature) {
+            next[centroid * n_features + feature] =
+                sums[centroid * n_features + feature] / static_cast<double>(sizes[centroid]);
+        }
+    }
+    return next;
+}
+
+template <typename T>
+auto as_doubles(const std::vector<T>& values) -> std::vector<double> {
+    return std::vector<double>(values.begin(), values.end());
+}
+
+// The first `k` samples of every `stride`-th one: a deterministic start of distinct samples.
+template <typename T>
+auto initial_centroids(const std::vector<T>& data, std::size_t n_features, std::size_t k, std::size_t stride)
+    -> std::vector<T> {
+    auto centroids = std::vector<T>{};
+    for (std::size_t centroid = 0; centroid < k; ++centroid) {
+        const auto first = data.begin() + static_cast<std::ptrdiff_t>(centroid * stride * n_features);
+        centroids.insert(centroids.end(), first, first + static_cast<std::ptrdiff_t>(n_features));
+    }
+    return centroids;
+}
+
+// KMeans::Options declares a copy assignment but no copy constructor, so copying one is deprecated
+// (-Wdeprecated-copy). The options are therefore built in place and passed by reference to set_options.
+template <typename T>
+auto make_options(std::size_t max_iter, T tolerance, std::size_t patience = 0, bool early_stopping = true)
+    -> std::unique_ptr<typename ffcl::KMeans<T>::Options> {
+    auto options = std::make_unique<typename ffcl::KMeans<T>::Options>();
+    options->max_iter(max_iter).tolerance(tolerance).patience(patience).early_stopping(early_stopping);
+    return options;
+}
+
+template <template <typename> class Algorithm, typename T>
+auto fit_from(const std::vector<T>&                    data,
+              std::size_t                              n_features,
+              const std::vector<T>&                    start,
+              const typename ffcl::KMeans<T>::Options& options) -> std::vector<T> {
+    auto kmeans = ffcl::KMeans<T>(start.size() / n_features, start);
+    kmeans.set_options(options);
+    return kmeans.template fit<Algorithm>(data.begin(), data.end(), n_features);
+}
+
+template <typename T>
+void expect_near_all(const std::vector<T>& actual, const std::vector<double>& expected, const std::string& context) {
+    ASSERT_EQ(actual.size(), expected.size()) << context;
+    for (std::size_t index = 0; index < actual.size(); ++index) {
+        EXPECT_NEAR(static_cast<double>(actual[index]), expected[index], 1e-4 * (1.0 + std::abs(expected[index])))
+            << context << ", coordinate " << index;
+    }
+}
+
+// From the same start, Lloyd and Hamerly converge to the same fixed point as an independent Lloyd in
+// double, and Hamerly (which only skips distance computations its bounds prove useless) assigns every
+// sample to the same centroid as Lloyd.
+template <typename T>
+void expect_lloyd_and_hamerly_match_the_oracle() {
+    for (const std::size_t n_features : {1u, 2u, 3u, 4u, 5u, 9u}) {
+        auto data = Oracle::lattice_samples<T>(300, n_features, static_cast<std::uint32_t>(900 + n_features), 1024);
+
+        for (const std::size_t k : {2u, 3u, 7u}) {
+            const auto start   = initial_centroids(data, n_features, k, 13);
+            const auto options = make_options<T>(1000, T{0});
+
+            auto expected = as_doubles(start);
+            for (std::size_t iteration = 0; iteration < 1000; ++iteration) {
+                const auto next = oracle_lloyd_step(data, n_features, expected);
+                if (next == expected) {
+                    break;
+                }
+                expected = next;
+            }
+            const auto context = std::string{"features "} + std::to_string(n_features) + ", k " + std::to_string(k);
+
+            auto lloyd   = ffcl::KMeans<T>(k, start);
+            auto hamerly = ffcl::KMeans<T>(k, start);
+            lloyd.set_options(*options);
+            hamerly.set_options(*options);
+
+            const auto lloyd_centroids   = lloyd.template fit<ffcl::Lloyd>(data.begin(), data.end(), n_features);
+            const auto hamerly_centroids = hamerly.template fit<ffcl::Hamerly>(data.begin(), data.end(), n_features);
+
+            expect_near_all(lloyd_centroids, expected, "Lloyd, " + context);
+            expect_near_all(hamerly_centroids, expected, "Hamerly, " + context);
+
+            EXPECT_EQ(lloyd.predict(data.begin(), data.end(), n_features),
+                      hamerly.predict(data.begin(), data.end(), n_features))
+                << context;
+        }
+    }
+}
+
+TEST(KMeansTest, LloydAndHamerlyMatchAnIndependentLloydForFloatFeatures) {
+    expect_lloyd_and_hamerly_match_the_oracle<float>();
+}
+
+TEST(KMeansTest, LloydAndHamerlyMatchAnIndependentLloydForDoubleFeatures) {
+    expect_lloyd_and_hamerly_match_the_oracle<double>();
+}
+
+// predict is the index of the nearest centroid, forward the distance to it.
+TEST(KMeansTest, PredictAndForwardMatchTheNearestCentroid) {
+    using T = double;
+
+    for (const std::size_t n_features : {1u, 3u, 6u}) {
+        auto data = Oracle::lattice_samples<T>(200, n_features, static_cast<std::uint32_t>(40 + n_features), 1024);
+        const auto start     = initial_centroids(data, n_features, 4, 17);
+        auto       kmeans    = ffcl::KMeans<T>(4, start);
+        const auto centroids = kmeans.fit(data.begin(), data.end(), n_features);
+
+        const auto labels    = kmeans.predict(data.begin(), data.end(), n_features);
+        const auto distances = kmeans.forward(data.begin(), data.end(), n_features);
+
+        ASSERT_EQ(labels.size(), 200u);
+        ASSERT_EQ(distances.size(), 200u);
+
+        for (std::size_t index = 0; index < 200; ++index) {
+            auto best          = std::size_t{0};
+            auto best_distance = std::numeric_limits<double>::infinity();
+            for (std::size_t centroid = 0; centroid < 4; ++centroid) {
+                auto squared = 0.0;
+                for (std::size_t feature = 0; feature < n_features; ++feature) {
+                    const auto difference =
+                        data[index * n_features + feature] - centroids[centroid * n_features + feature];
+                    squared += difference * difference;
+                }
+                if (squared < best_distance) {
+                    best_distance = squared;
+                    best          = centroid;
+                }
+            }
+            EXPECT_EQ(labels[index], best) << "features " << n_features << ", sample " << index;
+            EXPECT_NEAR(distances[index], std::sqrt(best_distance), 1e-9)
+                << "features " << n_features << ", sample " << index;
+        }
+    }
+}
+
+// A slow Lloyd: 200 samples on a line, two centroids starting at the first two samples. Each iteration
+// moves the boundary by a quarter of the remaining distance, so it takes dozens of iterations to
+// converge and every option that stops the loop early is visible in the result. The samples are jittered
+// by an irrational fraction so that no sample is ever exactly halfway between the two centroids: the
+// tie rule is tested on its own below.
+auto slow_line() -> std::vector<double> {
+    auto data = std::vector<double>(200);
+    for (std::size_t index = 0; index < data.size(); ++index) {
+        data[index] =
+            static_cast<double>(index) + 0.5 * std::fmod(static_cast<double>(index) * 0.6180339887498949, 1.0);
+    }
+    return data;
+}
+
+auto lloyd_after(std::size_t n_iterations) -> std::vector<double> {
+    const auto data      = slow_line();
+    auto       centroids = std::vector<double>{data[0], data[1]};
+    for (std::size_t iteration = 0; iteration < n_iterations; ++iteration) {
+        centroids = oracle_lloyd_step(data, 1, centroids);
+    }
+    return centroids;
+}
+
+TEST(KMeansTest, MaxIterBoundsTheNumberOfIterations) {
+    const auto data  = slow_line();
+    const auto start = std::vector<double>{data[0], data[1]};
+
+    // the fixture really is slow: three iterations are far from the fixed point
+    ASSERT_GT(std::abs(lloyd_after(3)[0] - lloyd_after(200)[0]), 1.0);
+
+    for (const std::size_t max_iter : {1u, 2u, 3u, 7u, 200u}) {
+        const auto options = make_options<double>(max_iter, 0.0);
+
+        expect_near_all(fit_from<ffcl::Lloyd>(data, 1, start, *options),
+                        lloyd_after(max_iter),
+                        "Lloyd, max_iter " + std::to_string(max_iter));
+        expect_near_all(fit_from<ffcl::Hamerly>(data, 1, start, *options),
+                        lloyd_after(max_iter),
+                        "Hamerly, max_iter " + std::to_string(max_iter));
+    }
+}
+
+// The loop stops when two consecutive states are within `tolerance`, after `patience` more unchanged
+// iterations. With a tolerance larger than any move, the second iteration already counts as unchanged.
+TEST(KMeansTest, ToleranceEarlyStoppingAndPatienceStopTheLoop) {
+    const auto data  = slow_line();
+    const auto start = std::vector<double>{data[0], data[1]};
+    const auto huge  = 1e9;
+
+    for (const std::size_t patience : {0u, 1u, 3u}) {
+        const auto options = make_options<double>(50, huge, patience);
+
+        expect_near_all(fit_from<ffcl::Lloyd>(data, 1, start, *options),
+                        lloyd_after(2 + patience),
+                        "patience " + std::to_string(patience));
+    }
+    // without early stopping the tolerance is ignored and every iteration runs
+    const auto no_early_stopping = make_options<double>(9, huge, 0, false);
+    expect_near_all(fit_from<ffcl::Lloyd>(data, 1, start, *no_early_stopping), lloyd_after(9), "early_stopping(false)");
+
+    // and a zero tolerance runs to convergence
+    const auto exact = make_options<double>(500, 0.0);
+    expect_near_all(fit_from<ffcl::Hamerly>(data, 1, start, *exact), lloyd_after(500), "tolerance 0");
+}
+
+// n_init restarts call the initialiser n_init times and keep the restart with the lowest loss, in
+// whichever order the good start comes.
+TEST(KMeansTest, NInitRunsEveryRestartAndKeepsTheBestOne) {
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
+
+    // both centroids in the first square: a local optimum. One centroid per square: the global one.
+    const auto bad  = std::vector<float>{0.0f, 0.0f, 1.0f, 0.0f};
+    const auto good = std::vector<float>{0.0f, 0.0f, 9.0f, 9.0f};
+
+    for (const bool good_first : {false, true}) {
+        std::size_t n_calls = 0;
+
+        const auto initializer = [&](auto, auto, std::size_t, std::size_t) {
+            const auto first_call = n_calls++ == 0;
+            return first_call == good_first ? good : bad;
+        };
+        auto kmeans = ffcl::KMeans<float>(2);
+        kmeans.set_options(ffcl::KMeans<float>::Options().n_init(3));
+        // Lloyd: from the bad start the second square cannot pull a centroid out of the first one
+        const auto centroids = kmeans.fit<ffcl::Lloyd>(data.begin(), data.end(), n_features, initializer);
+
+        EXPECT_EQ(n_calls, 3u);
+        ASSERT_EQ(centroids.size(), 4u);
+        const auto labels = kmeans.predict(data.begin(), data.end(), n_features);
+        EXPECT_NE(labels[0], labels[4]) << "the restart with the lower loss was not kept (good first: " << good_first
+                                        << ")";
+    }
+}
+
+// Restarts run in parallel when threads are enabled; the kept result must not depend on the thread
+// count. A deterministic initialiser removes the random start from the comparison.
+TEST(KMeansTest, RestartsDoNotDependOnTheThreadCount) {
+    using T = double;
+
+    auto data = Oracle::lattice_samples<T>(3000, 3, 4321, 1024);
+
+    const auto fit_with_threads = [&](int n_threads) {
+        std::size_t n_calls     = 0;
+        const auto  initializer = [&](auto, auto, std::size_t n_features, std::size_t k) {
+            return initial_centroids(data, n_features, k, 7 + n_calls++);
+        };
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED
+        const auto previous_threads = omp_get_max_threads();
+        omp_set_num_threads(n_threads);
+#else
+        (void)n_threads;
+#endif
+        auto kmeans = ffcl::KMeans<T>(6);
+        kmeans.set_options(ffcl::KMeans<T>::Options().n_init(4).tolerance(0.0));
+        const auto centroids = kmeans.fit(data.begin(), data.end(), 3, initializer);
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED
+        omp_set_num_threads(previous_threads);
+#endif
+        return centroids;
+    };
+    EXPECT_EQ(fit_with_threads(1), fit_with_threads(4));
+}
+
+// The README: Hamerly has "the same assignment rule (ties go to the lowest centroid index) and so the
+// same clustering" as Lloyd. On integer-valued samples a sample can be exactly halfway between two
+// centroids. Lloyd then assigns it to the centroid with the lower index; Hamerly has to make the same
+// choice, otherwise the two converge to different centroids from the same start.
+TEST(KMeansTest, LloydAndHamerlyBreakTiesTheSameWay) {
+    auto data = std::vector<double>(200);
+    std::iota(data.begin(), data.end(), 0.0);
+
+    const auto start = std::vector<double>{0.0, 1.0};
+    const auto exact = make_options<double>(500, 0.0);
+
+    // after one step the centroids are 0 and 100, so sample 50 sits exactly between them
+    const auto lloyd   = fit_from<ffcl::Lloyd>(data, 1, start, *exact);
+    const auto hamerly = fit_from<ffcl::Hamerly>(data, 1, start, *exact);
+
+    EXPECT_EQ(lloyd, hamerly) << "Lloyd converged to {" << lloyd[0] << ", " << lloyd[1] << "}, Hamerly to {"
+                              << hamerly[0] << ", " << hamerly[1] << "}";
+}
+
+// ------------------------------------------------------------------------------------------------
+//  Degenerate options
+// ------------------------------------------------------------------------------------------------
+
+// max_iter(0) runs no iteration: the result is the start, not an empty set of centroids that makes
+// predict() silently return nothing.
+TEST(KMeansTest, MaxIterZeroKeepsTheStartingCentroids) {
+    auto&      data  = Fixture::two_blobs();
+    const auto start = std::vector<float>{0.0f, 0.0f, 9.0f, 9.0f};
+
+    for (const bool use_hamerly : {false, true}) {
+        auto kmeans = ffcl::KMeans<float>(2, start);
+        kmeans.set_options(ffcl::KMeans<float>::Options().max_iter(0));
+
+        const auto centroids = use_hamerly ? kmeans.fit<ffcl::Hamerly>(data.begin(), data.end(), 2)
+                                           : kmeans.fit<ffcl::Lloyd>(data.begin(), data.end(), 2);
+        EXPECT_EQ(centroids, start) << (use_hamerly ? "Hamerly" : "Lloyd");
+        EXPECT_EQ(kmeans.predict(data.begin(), data.end(), 2).size(), 8u) << (use_hamerly ? "Hamerly" : "Lloyd");
+    }
+}
+
+// Zero centroids cannot be placed: the fit rejects them instead of silently returning one centroid.
+TEST(KMeansTest, ZeroCentroidsAreRejected) {
+    auto& data = Fixture::two_blobs();
+
+    auto kmeans = ffcl::KMeans<float>(0);
+    EXPECT_THROW(kmeans.fit(data.begin(), data.end(), 2), std::invalid_argument);
+}
+
+// n_init(0) asks for no restart at all. It used to read past an empty state vector; it is rejected.
+TEST(KMeansTest, NInitZeroIsRejected) {
+    auto& data   = Fixture::two_blobs();
+    auto  kmeans = ffcl::KMeans<float>(2);
+    kmeans.set_options(ffcl::KMeans<float>::Options().n_init(0));
+
+    EXPECT_THROW(kmeans.fit(data.begin(), data.end(), 2), std::invalid_argument);
+}
+
+// User-provided starting centroids have to be n_centroids rows of n_features finite values.
+TEST(KMeansTest, InvalidStartingCentroidsAreRejected) {
+    auto&      data = Fixture::two_blobs();
+    const auto nan  = std::numeric_limits<float>::quiet_NaN();
+    const auto inf  = std::numeric_limits<float>::infinity();
+
+    for (const auto& start :
+         {std::vector<float>{0.0f, 0.0f, 9.0f}, std::vector<float>{0.0f, 0.0f, 9.0f, 9.0f, 1.0f, 1.0f}}) {
+        for (const bool use_hamerly : {false, true}) {
+            auto kmeans = ffcl::KMeans<float>(2, start);
+            EXPECT_THROW(use_hamerly ? kmeans.fit<ffcl::Hamerly>(data.begin(), data.end(), 2)
+                                     : kmeans.fit<ffcl::Lloyd>(data.begin(), data.end(), 2),
+                         std::invalid_argument)
+                << start.size() << " starting values, " << (use_hamerly ? "Hamerly" : "Lloyd");
+        }
+    }
+#if FFCL_VALIDATE_INPUT == 1
+    for (const auto& start : {std::vector<float>{0.0f, nan, 9.0f, 9.0f}, std::vector<float>{0.0f, 0.0f, inf, 9.0f}}) {
+        for (const bool use_hamerly : {false, true}) {
+            auto kmeans = ffcl::KMeans<float>(2, start);
+            EXPECT_THROW(use_hamerly ? kmeans.fit<ffcl::Hamerly>(data.begin(), data.end(), 2)
+                                     : kmeans.fit<ffcl::Lloyd>(data.begin(), data.end(), 2),
+                         std::invalid_argument);
+        }
+    }
+#else
+    static_cast<void>(nan);
+    static_cast<void>(inf);
+#endif
+}
+
+// More centroids than samples: every sample still gets a valid label and its distance to the nearest
+// centroid is zero, because every sample can have a centroid of its own.
+TEST(KMeansTest, MoreCentroidsThanSamplesStillLabelsEverySample) {
+    auto& data = Fixture::two_blobs();
+
+    for (const bool use_hamerly : {false, true}) {
+        auto       kmeans    = ffcl::KMeans<float>(10);
+        const auto centroids = use_hamerly ? kmeans.fit<ffcl::Hamerly>(data.begin(), data.end(), 2)
+                                           : kmeans.fit<ffcl::Lloyd>(data.begin(), data.end(), 2);
+        EXPECT_EQ(centroids.size(), 20u);
+
+        const auto labels = kmeans.predict(data.begin(), data.end(), 2);
+        ASSERT_EQ(labels.size(), 8u);
+        for (const auto label : labels) {
+            EXPECT_LT(label, 10u);
+        }
+        for (const auto distance : kmeans.forward(data.begin(), data.end(), 2)) {
+            EXPECT_EQ(distance, 0.0f);
+        }
+    }
+}
+
+// Before any fit there is nothing to predict with.
+TEST(KMeansTest, PredictBeforeFitReturnsNothing) {
+    auto& data   = Fixture::two_blobs();
+    auto  kmeans = ffcl::KMeans<float>(2);
+
+    EXPECT_TRUE(kmeans.predict(data.begin(), data.end(), 2).empty());
+    EXPECT_TRUE(kmeans.forward(data.begin(), data.end(), 2).empty());
 }
 
 }  // namespace

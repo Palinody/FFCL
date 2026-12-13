@@ -37,8 +37,6 @@ class CondensedClusterTree {
     struct Options {
         Options() = default;
 
-        Options(const Options& other) = default;
-
         Options& min_cluster_size(std::size_t min_cluster_size) {
             min_cluster_size_ = min_cluster_size;
             return *this;
@@ -51,13 +49,6 @@ class CondensedClusterTree {
 
         Options& return_leaf_nodes(bool return_leaf_nodes) {
             return_leaf_nodes_ = return_leaf_nodes;
-            return *this;
-        }
-
-        Options& operator=(const Options& options) {
-            min_cluster_size_     = options.min_cluster_size_;
-            allow_single_cluster_ = options.allow_single_cluster_;
-            return_leaf_nodes_    = options.return_leaf_nodes_;
             return *this;
         }
 
@@ -108,13 +99,11 @@ class CondensedClusterTree {
 // Class template argument deduction (CTAD)
 template <typename SingleLinkageClusterNode>
 CondensedClusterTree(std::shared_ptr<SingleLinkageClusterNode>)
-    -> CondensedClusterTree<typename SingleLinkageClusterNode::IndexType,
-                            typename SingleLinkageClusterNode::ValueType>;
+    -> CondensedClusterTree<typename SingleLinkageClusterNode::IndexType, typename SingleLinkageClusterNode::ValueType>;
 
 template <typename SingleLinkageClusterNode, typename Options>
 CondensedClusterTree(std::shared_ptr<SingleLinkageClusterNode>, const Options&)
-    -> CondensedClusterTree<typename SingleLinkageClusterNode::IndexType,
-                            typename SingleLinkageClusterNode::ValueType>;
+    -> CondensedClusterTree<typename SingleLinkageClusterNode::IndexType, typename SingleLinkageClusterNode::ValueType>;
 
 template <typename IndexType, typename ValueType>
 CondensedClusterTree<IndexType, ValueType>::CondensedClusterTree(
@@ -133,12 +122,13 @@ CondensedClusterTree<IndexType, ValueType>::CondensedClusterTree(
     // The build already marks the leaves as selected.
     if (!options_.return_leaf_nodes_) {
         select_subtree(root_);
-
-        // unselect the root condensed cluster node by default if it shouldn't be allowed
-        // this won't work if the root node is also a leaf node
-        if (!options_.allow_single_cluster_ && !root_->is_leaf()) {
-            root_->is_selected() = false;
-        }
+    }
+    // Without allow_single_cluster the root is never a cluster, in either selection mode. When the root is
+    // also a leaf (no split reaches min_cluster_size) nothing is left selected and every sample is noise,
+    // as in the reference HDBSCAN; otherwise the selection below the root stands. When the root is selected
+    // it is labelled from its tip, so the runts that fell out of it earlier stay noise.
+    if (!options_.allow_single_cluster_) {
+        root_->is_selected() = false;
     }
 }
 
@@ -168,8 +158,11 @@ void CondensedClusterTree<IndexType, ValueType>::preorder_traversal_build(
         // if both children are split candidates (they hold enough samples to be considered as their own cluster), we
         // consider the event as a true split and split the condensed cluster node in two new condensed cluster nodes
         if (is_left_child_split_candidate && is_right_child_split_candidate) {
-            // update the stability of the current condensed cluster node with the final slink node
-            condensed_cluster_node->add_excess_of_mass(single_linkage_cluster_node, lambda_value);
+            // update the stability of the current condensed cluster node with the final slink node. Both children
+            // persist, so every sample of the node is still in the cluster at this lambda value.
+            condensed_cluster_node->add_excess_of_mass(single_linkage_cluster_node,
+                                                       single_linkage_cluster_node,
+                                                       lambda_value);
             // make the new left condensed cluster node
             {
                 // create a new left cluster node split
@@ -194,8 +187,11 @@ void CondensedClusterTree<IndexType, ValueType>::preorder_traversal_build(
         // if only the left child is a split candidate, it persists in the current condensed cluster node and the right
         // child is simply discarded (it "falls out of the cluster")
         else if (is_left_child_split_candidate) {
-            // update the condensed cluster node with the samples that fell out from the cluster at the current level
-            condensed_cluster_node->add_excess_of_mass(single_linkage_cluster_node->right_, lambda_value);
+            // update the condensed cluster node with the samples that fell out from the cluster at the current level.
+            // The left child is what persists, so it holds the samples that stay in the cluster.
+            condensed_cluster_node->add_excess_of_mass(single_linkage_cluster_node->right_,
+                                                       single_linkage_cluster_node->left_,
+                                                       lambda_value);
             // continue to traverse the tree with the left single linkage node that didn't fall out of the cluster
             // in the same condensed cluster node
             preorder_traversal_build(condensed_cluster_node, single_linkage_cluster_node->left_);
@@ -203,16 +199,22 @@ void CondensedClusterTree<IndexType, ValueType>::preorder_traversal_build(
         // if only the right child is a split candidate, it persists in the current condensed cluster node and the left
         // child is simply discarded (it "falls out of the cluster")
         else if (is_right_child_split_candidate) {
-            // update the condensed cluster node with the samples that fell out from the cluster at the current level
-            condensed_cluster_node->add_excess_of_mass(single_linkage_cluster_node->left_, lambda_value);
+            // update the condensed cluster node with the samples that fell out from the cluster at the current level.
+            // The right child is what persists, so it holds the samples that stay in the cluster.
+            condensed_cluster_node->add_excess_of_mass(single_linkage_cluster_node->left_,
+                                                       single_linkage_cluster_node->right_,
+                                                       lambda_value);
             // continue to traverse the tree with the right single linkage node that didn't fall out of the cluster
             // in the same condensed cluster node
             preorder_traversal_build(condensed_cluster_node, single_linkage_cluster_node->right_);
         }
         // if none of the children are split candidates, then the tree branch is terminated
         else {
-            // update the condensed cluster node with the samples that fell out from the cluster at the current level
-            condensed_cluster_node->add_excess_of_mass(single_linkage_cluster_node, lambda_value);
+            // update the condensed cluster node with the samples that fell out from the cluster at the current level.
+            // The whole node falls out here, so it is also the last one the branch reaches.
+            condensed_cluster_node->add_excess_of_mass(single_linkage_cluster_node,
+                                                       single_linkage_cluster_node,
+                                                       lambda_value);
             // The condensed cluster node can finally be considered a leaf node if no children are splitting
             // candidates. All the samples descendant to the node split fall out of the cluster and thus terminate
             // the tree build.
@@ -234,13 +236,35 @@ auto CondensedClusterTree<IndexType, ValueType>::extract_flat_clusters() const {
     auto flat_cluster = std::vector<ClusterIndexType>(root_->size());
     // The cluster hierarchy for each condensed cluster node will be assigned consecutive cluster labels beginning from
     // 1, with 0 denoting noise.
+    //
+    // A selected root is the only cluster and holds the samples that are still in it at its last lambda value. The
+    // runts that fell out of the root before that are noise. Every other selected node keeps all of its descendants.
+    const auto labelled_node_of = [this](const CondensedClusterNodePtr& condensed_cluster_node) {
+        return condensed_cluster_node == root_ && options_.allow_single_cluster_
+                   ? condensed_cluster_node->single_linkage_cluster_node_tip_
+                   : condensed_cluster_node->single_linkage_cluster_node_root_;
+    };
+
     ClusterIndexType cluster_label = 1;
     for (const auto& condensed_cluster_node : return_shallowest_cluster_selection()) {
         // assign all descendant samples in the node hierarchy with the same cluster label
         // then increment the cluster label for the next non-overlapping cluster
         preorder_traversal_single_linkage_clustering(cluster_label++,
-                                                     condensed_cluster_node->single_linkage_cluster_node_root_,
+                                                     labelled_node_of(condensed_cluster_node),
                                                      flat_cluster);
+    }
+    // The selection order follows the orientation of the tree, which depends on how the MST was built. Renumber
+    // the clusters by their smallest sample index, so the same partition always gets the same labels.
+    auto canonical_label = std::vector<ClusterIndexType>(static_cast<std::size_t>(cluster_label), ClusterIndexType{0});
+    ClusterIndexType next_label = 1;
+    for (auto& label : flat_cluster) {
+        if (label != ClusterIndexType{0}) {
+            auto& renumbered = canonical_label[static_cast<std::size_t>(label)];
+            if (renumbered == ClusterIndexType{0}) {
+                renumbered = next_label++;
+            }
+            label = renumbered;
+        }
     }
     return flat_cluster;
 }
@@ -308,8 +332,9 @@ void CondensedClusterTree<IndexType, ValueType>::preorder_traversal_fill_shallow
     if (condensed_cluster_node->is_selected()) {
         selected_condensed_cluster_nodes.emplace_back(condensed_cluster_node);
     }
-    // else we still need to recurse the tree until we end up finding the first selected node of the branch
-    else {
+    // else we still need to recurse the tree until we end up finding the first selected node of the branch. An
+    // unselected leaf (the root, without allow_single_cluster) holds no cluster.
+    else if (!condensed_cluster_node->is_leaf()) {
         preorder_traversal_fill_shallowest_selected_nodes(condensed_cluster_node->left_,
                                                           selected_condensed_cluster_nodes);
 

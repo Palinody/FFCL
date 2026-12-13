@@ -28,6 +28,10 @@ enum class DescendSide { query, reference };
 template <typename ReferenceIndexer>
 class TreeTraverser {
   public:
+    static_assert(common::is_tree_index_v<ReferenceIndexer>,
+                  "ReferenceIndexer must provide IndexType, DataType, the iterator types, NodePtr, n_samples(), "
+                  "n_features(), root() and features_range_first()/last()");
+
     using IndexType = typename ReferenceIndexer::IndexType;
     using DataType  = typename ReferenceIndexer::DataType;
 
@@ -62,7 +66,7 @@ class TreeTraverser {
 
     constexpr auto root() const;
 
-    constexpr auto indexer() const {
+    constexpr auto indexer() const -> const ReferenceIndexer& {
         return reference_indexer_;
     }
 
@@ -258,20 +262,21 @@ void TreeTraverser<ReferenceIndexer>::dual_tree_traversal_with_core_distances(co
     // reference dual-tree Boruvka implementations: it reaches every leaf/leaf combination exactly once, so no
     // visited-combination bookkeeping is needed and the recursion depth stays logarithmic.
     if (query_node->is_leaf() || (!reference_node->is_leaf() && reference_node->diameter() > query_node->diameter())) {
-        this->descend_children<DescendSide::reference>(
-            query_node, reference_node, edge_buffer, std::forward<BufferArgs>(buffer_args)...);
+        this->descend_children<DescendSide::reference>(query_node,
+                                                       reference_node,
+                                                       edge_buffer,
+                                                       std::forward<BufferArgs>(buffer_args)...);
 
     } else {
-        this->descend_children<DescendSide::query>(
-            query_node, reference_node, edge_buffer, std::forward<BufferArgs>(buffer_args)...);
+        this->descend_children<DescendSide::query>(query_node,
+                                                   reference_node,
+                                                   edge_buffer,
+                                                   std::forward<BufferArgs>(buffer_args)...);
     }
 }
 
 template <typename ReferenceIndexer>
-template <DescendSide Side,
-          typename QueryNodePtr,
-          typename EdgesBuffer,
-          typename... BufferArgs>
+template <DescendSide Side, typename QueryNodePtr, typename EdgesBuffer, typename... BufferArgs>
 void TreeTraverser<ReferenceIndexer>::descend_children(const QueryNodePtr&     query_node,
                                                        const ReferenceNodePtr& reference_node,
                                                        EdgesBuffer&            edge_buffer,
@@ -294,14 +299,15 @@ void TreeTraverser<ReferenceIndexer>::descend_children(const QueryNodePtr&     q
     for (std::size_t child_index = 0; child_index < 2; ++child_index) {
         const auto& child_node = (child_index == 0) ? split_node->left_ : split_node->right_;
 
-        const auto child_cost = [&] {
-            if constexpr (Side == DescendSide::query) {
-                return edge_buffer.cost(child_node, reference_node);
-            } else {
-                return edge_buffer.cost(query_node, child_node);
-            }
-        }()
-                                    .value_or(common::infinity<DataType>());
+        const auto child_cost =
+            [&] {
+                if constexpr (Side == DescendSide::query) {
+                    return edge_buffer.cost(child_node, reference_node);
+                } else {
+                    return edge_buffer.cost(query_node, child_node);
+                }
+            }()
+                .value_or(common::infinity<DataType>());
 
         children[child_index] = std::make_tuple(child_node, child_cost);
     }

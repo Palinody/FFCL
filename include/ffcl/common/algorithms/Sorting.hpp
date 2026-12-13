@@ -70,7 +70,7 @@ void stable_radix_sort_by_key(const std::vector<Key>& keys, std::vector<Index>& 
     buffer.resize(order.size());
 
     constexpr std::size_t kBitsPerPass = 8;
-    constexpr std::size_t kBuckets      = std::size_t{1} << kBitsPerPass;
+    constexpr std::size_t kBuckets     = std::size_t{1} << kBitsPerPass;
 
     for (std::size_t shift = 0; shift < std::numeric_limits<Key>::digits; shift += kBitsPerPass) {
         if (shift != 0 && (max_key >> shift) == 0) {

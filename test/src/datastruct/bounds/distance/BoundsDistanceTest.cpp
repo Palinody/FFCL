@@ -10,8 +10,8 @@
 
 #include <array>
 #include <cmath>
-#include <vector>
 #include <limits>
+#include <vector>
 
 TEST(AABBWithCentroidTest, MinDistanceTest) {
     using ValueType = double;

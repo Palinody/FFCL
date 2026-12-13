@@ -66,10 +66,11 @@ template <typename SamplesIterator>
 Lloyd<SamplesIterator>::Lloyd(const DatasetDescriptorType& dataset_descriptor, const std::vector<DataType>& centroids)
   : dataset_descriptor_{dataset_descriptor}
   , centroids_{centroids}
-  , buffers_ptr_{std::make_unique<Buffers>(
-        common::get_n_samples(std::get<0>(dataset_descriptor), std::get<1>(dataset_descriptor), std::get<2>(dataset_descriptor)),
-        centroids.size() / std::get<2>(dataset_descriptor),
-        std::get<2>(dataset_descriptor))}
+  , buffers_ptr_{std::make_unique<Buffers>(common::get_n_samples(std::get<0>(dataset_descriptor),
+                                                                 std::get<1>(dataset_descriptor),
+                                                                 std::get<2>(dataset_descriptor)),
+                                           centroids.size() / std::get<2>(dataset_descriptor),
+                                           std::get<2>(dataset_descriptor))}
   , loss_{} {
     // the assignment of the initial centroids, and the loss that comes with it
     assign();
@@ -110,8 +111,8 @@ void Lloyd<SamplesIterator>::assign() {
                                   buffers_ptr_->samples_to_nearest_centroid_distances_,
                                   cluster_sums);
 
-    auto& cluster_sizes   = buffers_ptr_->cluster_sizes_;
-    auto& position_sums   = buffers_ptr_->cluster_position_sums_;
+    auto& cluster_sizes = buffers_ptr_->cluster_sizes_;
+    auto& position_sums = buffers_ptr_->cluster_position_sums_;
 
     const auto& merged_sizes = cluster_sums.sizes();
 

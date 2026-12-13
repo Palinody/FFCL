@@ -33,11 +33,17 @@ struct CondensedClusterNode {
 
     std::size_t size() const;
 
-    void add_excess_of_mass(const SingleLinkageClusterNodePtr& single_linkage_cluster_node,
+    void add_excess_of_mass(const SingleLinkageClusterNodePtr& falling_out_single_linkage_cluster_node,
+                            const SingleLinkageClusterNodePtr& surviving_single_linkage_cluster_node,
                             const ValueType&                   lambda_value);
 
     // the single linkage cluster node pointer that led to a split of the single linkage tree.
     SingleLinkageClusterNodePtr single_linkage_cluster_node_root_;
+    // the single linkage cluster node the branch had reached at its last lambda value. Its leaves are the samples
+    // still in the cluster then, so they are the cluster's own samples: the ones that fell out of the branch earlier
+    // are the runts `min_cluster_size` pruned. The two differ only for the root, which starts at lambda zero and
+    // loses samples before it splits.
+    SingleLinkageClusterNodePtr single_linkage_cluster_node_tip_;
     // the initial lambda value: 1 / distance. It results from the creation of the current node after a split.
     ValueType lambda_min_;
     // the total accumulated lambda values for each points persisting in the same cluster.
@@ -54,6 +60,7 @@ template <typename IndexType, typename ValueType>
 CondensedClusterNode<IndexType, ValueType>::CondensedClusterNode(
     SingleLinkageClusterNodePtr single_linkage_cluster_node)
   : single_linkage_cluster_node_root_{single_linkage_cluster_node}
+  , single_linkage_cluster_node_tip_{single_linkage_cluster_node}
   , lambda_min_{single_linkage_cluster_node_root_->has_parent()
                     ? common::division(1, single_linkage_cluster_node_root_->parent_->level_)
                     : 0}
@@ -83,9 +90,13 @@ std::size_t CondensedClusterNode<IndexType, ValueType>::size() const {
 
 template <typename IndexType, typename ValueType>
 void CondensedClusterNode<IndexType, ValueType>::add_excess_of_mass(
-    const SingleLinkageClusterNodePtr& single_linkage_cluster_node,
+    const SingleLinkageClusterNodePtr& falling_out_single_linkage_cluster_node,
+    const SingleLinkageClusterNodePtr& surviving_single_linkage_cluster_node,
     const ValueType&                   lambda_value) {
-    stability_ += single_linkage_cluster_node->size() * (lambda_value - lambda_min_);
+    stability_ += falling_out_single_linkage_cluster_node->size() * (lambda_value - lambda_min_);
+    // the single linkage tree is walked from its root downwards, so the lambda values of one branch only grow:
+    // the last event of a branch is the one that leaves the fewest samples in it.
+    single_linkage_cluster_node_tip_ = surviving_single_linkage_cluster_node;
 }
 
 }  // namespace ffcl::datastruct
