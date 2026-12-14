@@ -7,7 +7,7 @@
 
 #include "ffcl/common/Views.hpp"
 #include "ffcl/datastruct/tree/kdtree/KDTree.hpp"
-#include "ffcl/search/Search.hpp"
+#include "ffcl/search/SingleTreeTraverser.hpp"
 #include "ffcl/search/buffer/Unsorted.hpp"
 
 #include <gtest/gtest.h>
@@ -82,7 +82,7 @@ auto knn_flat(const Samples& samples, std::size_t k) {
         indices[index] = index;
     }
     auto tree     = ffcl::datastruct::KDTree(std::span<std::size_t>(indices), samples);
-    auto searcher = ffcl::search::Searcher(tree);
+    auto searcher = ffcl::search::SingleTreeTraverser(tree);
 
     auto flat = std::vector<float>{};
     flat.reserve(ffcl::n_samples(samples) * k * 2);

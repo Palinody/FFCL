@@ -4,7 +4,7 @@
 //
 // This is the hot path of HDBSCAN*, so it is not polymorphic: everything lives in flat arrays indexed by
 // sample index, component representative or dense node id. The generic `StaticBuffer` strategies remain
-// available for the kNN / radius queries of `Searcher::operator()`, which is where a client selects a buffer
+// available for the kNN / radius queries of `SingleTreeTraverser::operator()`, which is where a client selects a buffer
 // strategy.
 //
 // All distances handled here are **squared** mutual reachability distances. The caller squares the core

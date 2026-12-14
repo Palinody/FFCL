@@ -4,7 +4,7 @@
 #include "ffcl/benchmark/Indexer.hpp"
 #include "ffcl/benchmark/Params.hpp"
 
-#include "ffcl/search/Search.hpp"
+#include "ffcl/search/SingleTreeTraverser.hpp"
 #include "ffcl/search/buffer/Unsorted.hpp"
 
 #include <algorithm>
@@ -50,7 +50,7 @@ void run_knn_cell(const Cell& cell, std::ostream& results) {
                 "queries=" + std::to_string(n_queries) + " k=" + std::to_string(k_knn) + " from_built_tree=1");
 
             measure_and_emit(results, measurement, [&] {
-                auto searcher = search::Searcher<IndexerType>(indexer);
+                auto searcher = search::SingleTreeTraverser<IndexerType>(indexer);
 
                 // One slot per query, so the queries can be spread over the threads without a lock.
                 auto furthest_distances = std::vector<float>(n_queries);

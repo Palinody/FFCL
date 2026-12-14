@@ -73,7 +73,7 @@ another library appears.
 | Component | What you get |
 | --- | --- |
 | KD-tree | `datastruct::KDTree` built over an index range only; the sample buffer is never copied. Axis selection `HighestVarianceBuild` (default), `MaximumSpreadBuild`, `CycleThroughAxesBuild`; splitting `QuickselectMedianRange` (default), `MidpointRange`. Both are policy classes you can replace, and an optional feature mask restricts the axes considered. |
-| Search | `search::Searcher` over an indexer: k-NN, radius and dual-tree edge queries. The CRTP buffers (`Unsorted`, `WithMemory`, `WithUnionFind`, `EdgesBuffer`) carry the bound and the pruning rule. |
+| Search | `search::SingleTreeTraverser` and `search::DualTreeTraverser` over an indexer: k-NN, radius and dual-tree edge queries. A traverser owns the indexer and the tree walk, and validates the queries; the dual-tree one adds the shortest-edge step. The CRTP buffers (`Unsorted`, `WithMemory`, `WithUnionFind`, `EdgesBuffer`) carry the bound and the pruning rule. |
 | Indexers | `datastruct::KDTree` models `radius_index` and `knn_index`; `datastruct::GridIndexer` models `radius_index`. An algorithm constrains on the capability it needs, so a new indexer needs no algorithm rewritten. |
 | DBSCAN | `DBSCAN<Indexer>` dispatches at compile time to `TreeDBSCAN` or `GridDBSCAN`; `DBSCAN<>` erases the index type and picks one at run time from the feature count and thread count. |
 | HDBSCAN | `HDBSCAN<Indexer, Traverser>`: Borůvka MST over mutual reachability → single linkage tree → condensed tree → flat labels. |
@@ -84,6 +84,19 @@ another library appears.
 | Segmentation | `RangeSegmentation`: the Bogoslavskyi-Stachniss ground removal and connected-component labelling, four `predict` overloads. |
 | Silhouette | Per-sample scores and their mean, for choosing k. |
 | Containers and bounds | `UnionFind`, `ConcurrentUnionFind`, `FeaturesVector`, `FeaturesMask`, `PairwiseDistanceMatrix`, `SmallVector`, `SparseGrid`; `AABB`, `AABBWithCentroid`, `Ball`, `UnboundedBall`. |
+
+**Breaking:** `search::Searcher` and `search::TreeTraverser` are removed. Both were layers over the same
+indexer: `Searcher` forwarded to `TreeTraverser`, which held the walks but only reached them through a
+traverser that already owned it. There are two types now, and they are the whole search layer:
+
+- `search::SingleTreeTraverser<Indexer>` owns the indexer and the single-tree descent.
+- `search::DualTreeTraverser<Indexer>` derives from it and adds the dual descent and
+  `dtt_shortest_edge`.
+
+An algorithm that searches a tree takes one of them and constrains on the `traverser` concept; one that
+needs the shortest-edge step constrains on `dual_traverser`. `DualTreeTraverser::dtt_shortest_edge` no
+longer takes a query indexer alongside the query nodes: the per-subtree form takes the nodes and the
+buffer, and the query tree is the one the traverser owns.
 
 ## Architecture
 
@@ -97,9 +110,8 @@ flowchart TB
         SEG["RangeSegmentation"]
     end
 
-    subgraph SEARCH["ffcl::search - traversal and pruning"]
-        SEA["Searcher"]
-        TT["TreeTraverser"]
+    subgraph SEARCH["ffcl::search - traversers and buffers"]
+        SEA["SingleTreeTraverser<br/>DualTreeTraverser"]
         BUF["buffers<br/>Unsorted · WithMemory<br/>WithUnionFind · EdgesBuffer"]
     end
 
@@ -125,7 +137,6 @@ flowchart TB
     HDB --> GR
     HDB --> CT
     SEG --> RI
-    SEA -.-> TT
     SEA -.-> BUF
     IDX -.-> POL
     IDX -.-> BND
@@ -135,8 +146,8 @@ flowchart TB
 - **`datastruct`** - the indexers (a KD-tree and a sparse grid, both `radius_index`; the tree is also
   `knn_index`), their policies and bounds, spanning trees, cluster trees, containers, and the range
   image views.
-- **`search`** - one facade plus the traversals and buffers that decide which nodes a query visits.
-- **`ffcl`** - the clustering algorithms, each a thin layer over a searcher, and the segmentation,
+- **`search`** - the traversals and the buffers that decide which nodes a query visits.
+- **`ffcl`** - the clustering algorithms, each a thin layer over a traverser, and the segmentation,
   which is a layer over a range image.
 
 ### HDBSCAN, the most involved path
@@ -156,14 +167,19 @@ flowchart LR
 The root `CMakeLists.txt` drives every build through `-DMODE`; only the reference suite is a separate
 project.
 
+This branch needs **g++ 16 or later** for `<mdspan>`; `CXX` has to name it, because the default `c++`
+on a current distribution is older and will not compile the headers.
+
 ```sh
+export CXX=g++-16
 # the library -> build/libffcl.so
-cmake -B build . && cmake --build build -j
+cmake -B build -DCMAKE_BUILD_TYPE=Release . && cmake --build build -j
 # the unit tests -> test/build/
-cmake -B test/build -DMODE=gtest . && cmake --build test/build -j
+cmake -B test/build -DMODE=gtest -DCMAKE_BUILD_TYPE=Release . && cmake --build test/build -j
 ctest --test-dir test/build
 # the FFCL benchmark, with OpenMP for the threaded rows -> benchmark/build/
-cmake -B benchmark/build -DMODE=benchmark -DTHREADS_ENABLED=true . && cmake --build benchmark/build -j
+cmake -B benchmark/build -DMODE=benchmark -DCMAKE_BUILD_TYPE=Release -DTHREADS_ENABLED=true . \
+  && cmake --build benchmark/build -j
 # the reference suite -> benchmark_references/build/
 cmake -S benchmark_references -B benchmark_references/build
 cmake --build benchmark_references/build -j
@@ -200,7 +216,7 @@ link.
 
 ```sh
 git clone <repo> ffcl
-g++ -std=c++23 -O3 -Iffcl/include my_program.cpp
+g++-16 -std=c++23 -O3 -Iffcl/include my_program.cpp
 ```
 
 `-Iffcl/include` is the whole integration. `src/ffcl.cpp` only gives the shared-library target a
@@ -589,7 +605,7 @@ loop never merges a component and HDBSCAN does not terminate.
 turns a UBSan report into an abort, so a finding fails a test instead of scrolling past in the log.
 
 ```sh
-cmake -B test/build-asan -DMODE=gtest -DCMAKE_BUILD_TYPE=Release -DFFCL_SANITIZE=address,undefined .
+CXX=g++-16 cmake -B test/build-asan -DMODE=gtest -DCMAKE_BUILD_TYPE=Release -DFFCL_SANITIZE=address,undefined .
 cmake --build test/build-asan -j
 ASAN_OPTIONS=detect_leaks=1 ctest --test-dir test/build-asan --output-on-failure
 ```
@@ -612,7 +628,7 @@ meaningful: without it UBSan prints and continues.
 clang-only, so a normal build never pays for it:
 
 ```sh
-cmake -B fuzz/build -DFFCL_FUZZ=ON -DCMAKE_CXX_COMPILER=clang++ .
+cmake -B fuzz/build -DFFCL_FUZZ=ON -DCMAKE_CXX_COMPILER=clang++-21 .
 cmake --build fuzz/build -j
 ./fuzz/build/ffcl_fuzz_clustering -max_total_time=300 fuzz/corpus fuzz/seeds
 ```

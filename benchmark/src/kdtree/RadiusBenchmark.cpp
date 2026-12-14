@@ -5,7 +5,7 @@
 #include "ffcl/benchmark/Params.hpp"
 
 #include "ffcl/datastruct/bounds/Ball.hpp"
-#include "ffcl/search/Search.hpp"
+#include "ffcl/search/SingleTreeTraverser.hpp"
 #include "ffcl/search/buffer/Unsorted.hpp"
 
 #include <algorithm>
@@ -29,7 +29,7 @@ void run_radius_cell(const Cell& cell, std::ostream& results) {
             auto samples = dataset.data;
             auto indexer = make_indexer<Samples>(indices, samples, dataset.n_features, cell.leaf);
 
-            const auto searcher = search::Searcher<IndexerType>(indexer);
+            const auto searcher = search::SingleTreeTraverser<IndexerType>(indexer);
 
             // An untimed pass for the hit counts that make the row interpretable.
             auto hits = std::vector<std::size_t>(n_queries);

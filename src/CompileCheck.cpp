@@ -100,7 +100,7 @@ void clustering(const Samples& samples) {
     auto search_indices = make_indices(samples);
     auto tree           = Indexer(std::span{search_indices}, samples);
     tree.serialize(std::filesystem::path("tree.json"));
-    auto searcher = ffcl::search::Searcher<Indexer>(std::move(tree));
+    auto searcher = ffcl::search::SingleTreeTraverser<Indexer>(std::move(tree));
     searcher(ffcl::search::buffer::Unsorted(searcher.features(0), std::size_t{2}));
     searcher(ffcl::search::buffer::Unsorted(ffcl::datastruct::bounds::Ball(searcher.features(0), Value{1})));
 }

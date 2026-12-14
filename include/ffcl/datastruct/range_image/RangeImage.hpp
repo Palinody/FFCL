@@ -338,7 +338,10 @@ auto make_range_image_view(IteratorType first, IteratorType last, std::type_iden
 
 // Quantized values need their scale, so it has no default here.
 template <typename Index = std::size_t, typename IteratorType>
-auto make_range_image_view(IteratorType first, IteratorType last, std::type_identity_t<Index> n_columns, const double& scale)
+auto make_range_image_view(IteratorType                first,
+                           IteratorType                last,
+                           std::type_identity_t<Index> n_columns,
+                           const double&               scale)
     -> RangeImageView<typename std::iterator_traits<IteratorType>::value_type, Index> {
     return RangeImageView<typename std::iterator_traits<IteratorType>::value_type, Index>{first,
                                                                                           last,

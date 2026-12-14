@@ -17,7 +17,7 @@
 #include "ffcl/datastruct/tree/kdtree/KDTree.hpp"
 #include "ffcl/datastruct/tree/kdtree/policy/AxisSelectionPolicy.hpp"
 #include "ffcl/datastruct/tree/kdtree/policy/SplittingRulePolicy.hpp"
-#include "ffcl/search/Search.hpp"
+#include "ffcl/search/SingleTreeTraverser.hpp"
 #include "ffcl/search/buffer/Unsorted.hpp"
 #include "ffcl/search/buffer/WithMemory.hpp"
 
@@ -153,7 +153,8 @@ void expect_searches_match(const Samples&                           samples,
 
     auto indices = std::vector<std::size_t>(n_samples);
     std::iota(indices.begin(), indices.end(), std::size_t{0});
-    const auto searcher = ffcl::search::Searcher(TreeOf<Samples>(std::span<std::size_t>(indices), samples, options));
+    const auto searcher =
+        ffcl::search::SingleTreeTraverser(TreeOf<Samples>(std::span<std::size_t>(indices), samples, options));
 
     for (std::size_t query = 0; query < n_samples; query += kQueryStride) {
         for (const std::size_t k : {std::size_t{1}, std::size_t{2}, std::size_t{5}, std::size_t{17}, n_samples + 3}) {
@@ -293,10 +294,10 @@ TEST(TreeTraverserTest, QueriesOutsideTheDatasetMatchTheBruteForce) {
 
     auto indices = std::vector<std::size_t>(kSamples);
     std::iota(indices.begin(), indices.end(), std::size_t{0});
-    const auto searcher =
-        ffcl::search::Searcher(TreeOf<decltype(samples)>(std::span<std::size_t>(indices),
-                                                         samples,
-                                                         TreeOf<decltype(samples)>::Options().bucket_size(5)));
+    const auto searcher = ffcl::search::SingleTreeTraverser(
+        TreeOf<decltype(samples)>(std::span<std::size_t>(indices),
+                                  samples,
+                                  TreeOf<decltype(samples)>::Options().bucket_size(5)));
 
     auto generator = oracles::SplitMix64(77);
     for (std::size_t trial = 0; trial < 50; ++trial) {
@@ -346,10 +347,10 @@ TEST(TreeTraverserTest, WithMemoryReturnsTheNearestUnvisitedSamples) {
 
     auto indices = std::vector<std::size_t>(kSamples);
     std::iota(indices.begin(), indices.end(), std::size_t{0});
-    const auto searcher =
-        ffcl::search::Searcher(TreeOf<decltype(samples)>(std::span<std::size_t>(indices),
-                                                         samples,
-                                                         TreeOf<decltype(samples)>::Options().bucket_size(4)));
+    const auto searcher = ffcl::search::SingleTreeTraverser(
+        TreeOf<decltype(samples)>(std::span<std::size_t>(indices),
+                                  samples,
+                                  TreeOf<decltype(samples)>::Options().bucket_size(4)));
 
     auto visited = std::unordered_set<std::size_t>{};
     for (std::size_t index = 0; index < kSamples; index += 3) {
@@ -390,7 +391,8 @@ TEST(TreeTraverserTest, BatchSearchEqualsSearchingEachBuffer) {
 
     auto indices = std::vector<std::size_t>(kSamples);
     std::iota(indices.begin(), indices.end(), std::size_t{0});
-    const auto searcher = ffcl::search::Searcher(TreeOf<decltype(samples)>(std::span<std::size_t>(indices), samples));
+    const auto searcher =
+        ffcl::search::SingleTreeTraverser(TreeOf<decltype(samples)>(std::span<std::size_t>(indices), samples));
 
     using BufferType = decltype(ffcl::search::buffer::Unsorted(searcher.features(0), std::size_t{4}));
 
@@ -437,7 +439,7 @@ TEST(TreeTraverserTest, IntegralFeaturesMatchTheManhattanBruteForce) {
     for (const auto& shape : every_shape(kSamples)) {
         auto indices = std::vector<std::size_t>(kSamples);
         std::iota(indices.begin(), indices.end(), std::size_t{0});
-        const auto searcher = ffcl::search::Searcher(
+        const auto searcher = ffcl::search::SingleTreeTraverser(
             TreeOf<Samples>(std::span<std::size_t>(indices), samples, make_options<Samples>(shape)));
 
         for (std::size_t query = 0; query < kSamples; query += kQueryStride) {

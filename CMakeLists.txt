@@ -177,9 +177,10 @@ set(HEADER_FILES
     include/ffcl/dbscan/Options.hpp
     include/ffcl/hdbscan/HDBSCAN.hpp
 
-    include/ffcl/search/Search.hpp
     include/ffcl/search/Indexer.hpp
-    include/ffcl/search/TreeTraverser.hpp
+    include/ffcl/search/SingleTreeTraverser.hpp
+    include/ffcl/search/DualTreeTraverser.hpp
+    include/ffcl/search/Traverser.hpp
     include/ffcl/search/ClosestPairOfSamples.hpp
     include/ffcl/search/buffer/StaticBuffer.hpp
     include/ffcl/search/buffer/Unsorted.hpp
@@ -356,7 +357,7 @@ if(MODE STREQUAL "gtest")
 
     test/src/search/IndexerTest.cpp
     test/src/search/SearchTest.cpp
-    test/src/search/TreeTraverserTest.cpp
+    test/src/search/SingleTreeTraverserTest.cpp
     test/src/search/buffer/UnsortedTest.cpp
     test/src/search/buffer/WithMemoryTest.cpp
     test/src/search/buffer/WithUnionFindTest.cpp

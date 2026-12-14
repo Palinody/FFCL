@@ -16,7 +16,7 @@
 #include "ffcl/hdbscan/HDBSCAN.hpp"
 #include "ffcl/kmeans/KMeans.hpp"
 #include "ffcl/kmedoids/KMedoids.hpp"
-#include "ffcl/search/Search.hpp"
+#include "ffcl/search/SingleTreeTraverser.hpp"
 #include "ffcl/search/buffer/Unsorted.hpp"
 
 #include "base_fixtures/ClusteringFixtures.hpp"
@@ -78,7 +78,7 @@ auto run_hdbscan(std::vector<dType>& data, std::size_t min_cluster_size) -> std:
 auto run_knn(std::vector<dType>& data, std::size_t query_index, std::size_t k) -> std::size_t {
     auto indices  = make_indices(data.size() / kFeatures);
     auto tree     = build_tree(data, indices);
-    auto searcher = ffcl::search::Searcher<IndexerType>(std::move(tree));
+    auto searcher = ffcl::search::SingleTreeTraverser<IndexerType>(std::move(tree));
 
     auto buffer = searcher(ffcl::search::buffer::Unsorted(searcher.features(query_index), k));
     return buffer.size();
@@ -87,7 +87,7 @@ auto run_knn(std::vector<dType>& data, std::size_t query_index, std::size_t k) -
 auto run_radius(std::vector<dType>& data, std::size_t query_index, dType radius) -> std::size_t {
     auto indices  = make_indices(data.size() / kFeatures);
     auto tree     = build_tree(data, indices);
-    auto searcher = ffcl::search::Searcher<IndexerType>(std::move(tree));
+    auto searcher = ffcl::search::SingleTreeTraverser<IndexerType>(std::move(tree));
 
     auto buffer = searcher(
         ffcl::search::buffer::Unsorted(ffcl::datastruct::bounds::Ball(searcher.features(query_index), radius)));
@@ -325,7 +325,7 @@ TEST(DegenerateInputTest, NonFiniteMatricesAndQueriesAreRejected) {
     }
     auto data     = std::vector<dType>{0.0f, 0.0f, 1.0f, 0.0f, 5.0f, 5.0f};
     auto indices  = make_indices(data.size() / kFeatures);
-    auto searcher = ffcl::search::Searcher(build_tree(data, indices));
+    auto searcher = ffcl::search::SingleTreeTraverser(build_tree(data, indices));
 
     for (const auto bad : {std::numeric_limits<dType>::quiet_NaN(), std::numeric_limits<dType>::infinity()}) {
         const auto query = std::vector<dType>{0.0f, bad};

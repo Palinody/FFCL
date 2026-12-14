@@ -213,7 +213,7 @@ extern "C" auto LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t siz
 
         // --- kNN and radius ---------------------------------------------------------------------
         if (n_samples != 0) {
-            auto searcher = ffcl::search::Searcher<IndexerType>(make_tree());
+            auto searcher = ffcl::search::SingleTreeTraverser<IndexerType>(make_tree());
 
             const auto query_index = static_cast<std::size_t>(reader.byte()) % n_samples;
 
