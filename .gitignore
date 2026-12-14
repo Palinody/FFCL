@@ -23,6 +23,8 @@ benchmark_references/bin
 benchmark_references/*
 !benchmark_references/CMakeLists.txt
 !benchmark_references/README.md
+!benchmark_references/apple_m3_pro_macos.md
+!benchmark_references/snapshots/
 !benchmark_references/src/
 !benchmark_references/scripts/
 

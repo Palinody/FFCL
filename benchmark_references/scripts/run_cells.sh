@@ -42,6 +42,16 @@ for key in $keys; do
     fi
 
     library="${key%%__*}"
+    case "$library" in
+        sklearn | scipy | hdbscan | sklearn_extra) ;;
+        *)
+            if [ ! -x "$BUILD/refbench_$library" ]; then
+                echo "  $key (skipped: refbench_$library not built)"
+                continue
+            fi
+            ;;
+    esac
+
     threads="$(printf '%s' "$key" | sed -E 's/.*__t([0-9]+)__.*/\1/')"
     runs=1
     [ "$threads" -gt 1 ] && runs="$MULTI_THREAD_RUNS"
@@ -58,7 +68,7 @@ for key in $keys; do
                     --cell "$key" --cells-dir "$tmpdir/run_${run_index}" >> "$LOG" 2>&1
                 ;;
             *)
-                taskset -c "$(ffcl_cpus "$threads")" "$BUILD/refbench_$library" \
+                ffcl_pin "$threads" "$BUILD/refbench_$library" \
                     --cell "$key" --cells-dir "$tmpdir/run_${run_index}" >> "$LOG" 2>&1
                 ;;
         esac

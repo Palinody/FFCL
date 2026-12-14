@@ -19,7 +19,7 @@ if [ ${#types[@]} -eq 0 ]; then
     types=(Debug Release RelWithDebInfo MinSizeRel)
 fi
 
-jobs=$(nproc 2>/dev/null || echo 4)
+jobs=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 
 for type in "${types[@]}"; do
     dir="build-check-$type"
