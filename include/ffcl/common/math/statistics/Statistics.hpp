@@ -97,7 +97,7 @@ auto get_second_max_index_value_pair(const Iterator& first, const Iterator& last
 
     // Get the index of the maximum element
     auto           max_it    = std::max_element(first, last);
-    std::size_t    max_index   = std::distance(first, max_it);
+    std::size_t    max_index = std::distance(first, max_it);
     const DataType max_value = *max_it;
 
     if (std::distance(first, last) < 2) {
@@ -108,7 +108,7 @@ auto get_second_max_index_value_pair(const Iterator& first, const Iterator& last
 
     // Get the index of the second maximum element
     const auto     second_max_it    = std::max_element(first, last);
-    std::size_t    second_max_index   = std::distance(first, second_max_it);
+    std::size_t    second_max_index = std::distance(first, second_max_it);
     const DataType second_max_value = *second_max_it;
 
     // Restore the original maximum value

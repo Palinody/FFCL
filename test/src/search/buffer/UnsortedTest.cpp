@@ -1,5 +1,5 @@
 // The Unsorted buffer on its own: capacity, admission, pruning, iteration and the closest/furthest
-// bookkeeping. The Searcher oracle tests cover the same buffer through a tree; these pin the buffer's own
+// bookkeeping. The SingleTreeTraverser oracle tests cover the same buffer through a tree; these pin the buffer's own
 // contract.
 
 #include <gtest/gtest.h>

@@ -262,8 +262,6 @@ TEST(BoruvkasAlgorithmTest, TraverserCapabilitiesAreDetected) {
 
     static_assert(ffcl::search::is_dual_traverser_v<ffcl::search::DualTreeTraverser<TreeType>>);
     static_assert(!ffcl::search::is_dual_traverser_v<ffcl::search::SingleTreeTraverser<TreeType>>);
-    // a bare Searcher answers both shortest-edge forms, so it is a dual traverser too
-    static_assert(ffcl::search::is_dual_traverser_v<ffcl::search::Searcher<TreeType>>);
 
     // the traverser names the indexer it carries, which is what BoruvkasAlgorithm is templated on
     static_assert(std::is_same_v<typename ffcl::search::DualTreeTraverser<TreeType>::IndexerType, TreeType>);

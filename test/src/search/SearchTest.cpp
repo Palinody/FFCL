@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
 
+#include "ffcl/datastruct/bounds/Ball.hpp"
+
 #include "ffcl/search/ClosestPairOfSamples.hpp"
-#include "ffcl/search/Search.hpp"
+#include "ffcl/search/SingleTreeTraverser.hpp"
 #include "ffcl/search/buffer/Unsorted.hpp"
 #include "ffcl/search/buffer/WithMemory.hpp"
 #include "ffcl/search/buffer/WithUnionFind.hpp"
@@ -33,7 +35,7 @@ TEST(SearchTest, UniTreeKnnFindsTheNearestNeighbour) {
     auto indices = Fixture::make_indices(data.size() / n_features);
     auto tree    = Fixture::make_kdtree(data, indices, n_features);
 
-    auto searcher = ffcl::search::Searcher<decltype(tree)>(std::move(tree));
+    auto searcher = ffcl::search::SingleTreeTraverser<decltype(tree)>(std::move(tree));
 
     constexpr std::size_t kQueryIndex = 0;
 
@@ -57,7 +59,7 @@ TEST(SearchTest, RadiusSearchOnlyReturnsSamplesInsideTheBall) {
     auto indices = Fixture::make_indices(data.size() / n_features);
     auto tree    = Fixture::make_kdtree(data, indices, n_features);
 
-    auto searcher = ffcl::search::Searcher<decltype(tree)>(std::move(tree));
+    auto searcher = ffcl::search::SingleTreeTraverser<decltype(tree)>(std::move(tree));
 
     constexpr std::size_t kQueryIndex = 0;
     constexpr auto        kRadius     = dType{1.5f};
@@ -89,7 +91,7 @@ TEST(SearchTest, WithMemoryBufferSkipsVisitedSamples) {
     auto indices = Fixture::make_indices(data.size() / n_features);
     auto tree    = Fixture::make_kdtree(data, indices, n_features);
 
-    auto searcher = ffcl::search::Searcher<decltype(tree)>(std::move(tree));
+    auto searcher = ffcl::search::SingleTreeTraverser<decltype(tree)>(std::move(tree));
 
     constexpr std::size_t kQueryIndex = 0;
 
@@ -116,7 +118,7 @@ TEST(SearchTest, WithUnionFindBufferSkipsSameComponentSamples) {
     auto indices = Fixture::make_indices(n_samples);
     auto tree    = Fixture::make_kdtree(data, indices, n_features);
 
-    auto searcher = ffcl::search::Searcher<decltype(tree)>(std::move(tree));
+    auto searcher = ffcl::search::SingleTreeTraverser<decltype(tree)>(std::move(tree));
 
     // put the whole first square in one component
     auto union_find = ffcl::datastruct::UnionFind<std::size_t>(n_samples);
@@ -177,7 +179,7 @@ TEST(SearchTest, IntegerFeaturesAreRankedByTheSquaredManhattanDistance) {
 
     auto tree = Fixture::make_kdtree(data, indices, std::size_t{1});
 
-    auto searcher = ffcl::search::Searcher<decltype(tree)>(std::move(tree));
+    auto searcher = ffcl::search::SingleTreeTraverser<decltype(tree)>(std::move(tree));
 
     auto buffer = searcher(ffcl::search::buffer::Unsorted<IntegerIterator>(searcher.features_range_first(0),
                                                                            searcher.features_range_last(0),
@@ -215,7 +217,7 @@ TEST(SearchTest, IntegerFeaturesRadiusSearchKeepsEverySampleInsideTheBall) {
 
     auto tree = Fixture::make_kdtree(data, indices, n_features);
 
-    auto searcher = ffcl::search::Searcher<decltype(tree)>(std::move(tree));
+    auto searcher = ffcl::search::SingleTreeTraverser<decltype(tree)>(std::move(tree));
 
     // the radius is an integer like the features, so it is the Manhattan radius: (0,0), (1,0) and (0,1)
     constexpr auto kRadius = IntegerType{2};
@@ -280,9 +282,9 @@ auto make_search_case(std::size_t n_features, std::uint32_t seed) -> SearchCase<
     return search_case;
 }
 
-template <typename T, typename Searcher, typename Buffer>
+template <typename T, typename Traverser, typename Buffer>
 void expect_knn_matches_oracle(const SearchCase<T>& search_case,
-                               const Searcher&      searcher,
+                               const Traverser&     searcher,
                                std::size_t          query_index,
                                std::size_t          k,
                                const Buffer&        buffer,
@@ -342,7 +344,7 @@ void expect_knn_matches_brute_force() {
                                                       indices,
                                                       n_features,
                                                       Oracle::tree_options<T>(axis, split, bucket_size));
-                    auto searcher = ffcl::search::Searcher<decltype(tree)>(std::move(tree));
+                    auto searcher = ffcl::search::SingleTreeTraverser<decltype(tree)>(std::move(tree));
 
                     // four indexed samples and the query point that is not in the tree
                     for (const auto query_index :
@@ -418,7 +420,7 @@ void expect_radius_search_matches_brute_force() {
                                                       indices,
                                                       n_features,
                                                       Oracle::tree_options<T>(axis, split, bucket_size));
-                    auto searcher = ffcl::search::Searcher<decltype(tree)>(std::move(tree));
+                    auto searcher = ffcl::search::SingleTreeTraverser<decltype(tree)>(std::move(tree));
 
                     for (const auto query_index : {std::size_t{0}, std::size_t{77}, search_case.n_indexed}) {
                         for (const auto radius : radii_for<T>()) {
@@ -474,7 +476,7 @@ TEST(SearchTest, KnnWithKZeroReturnsNothing) {
 
     auto indices  = Fixture::make_indices(data.size() / n_features);
     auto tree     = Fixture::make_kdtree(data, indices, n_features);
-    auto searcher = ffcl::search::Searcher<decltype(tree)>(std::move(tree));
+    auto searcher = ffcl::search::SingleTreeTraverser<decltype(tree)>(std::move(tree));
 
     auto buffer = searcher(ffcl::search::buffer::Unsorted<SamplesIterator>(searcher.features_range_first(0),
                                                                            searcher.features_range_last(0),
@@ -496,7 +498,7 @@ TEST(SearchTest, KnnOverDuplicatesReturnsKSamplesAtDistanceZero) {
                 indices,
                 n_features,
                 Oracle::tree_options<dType>(Oracle::AxisPolicy::highest_variance, split, bucket_size));
-            auto searcher = ffcl::search::Searcher<decltype(tree)>(std::move(tree));
+            auto searcher = ffcl::search::SingleTreeTraverser<decltype(tree)>(std::move(tree));
 
             auto buffer = searcher(ffcl::search::buffer::Unsorted<SamplesIterator>(searcher.features_range_first(5),
                                                                                    searcher.features_range_last(5),
@@ -543,7 +545,7 @@ TEST(SearchTest, WithMemoryAndWithUnionFindMatchBruteForce) {
                                               Oracle::tree_options<T>(Oracle::AxisPolicy::maximum_spread,
                                                                       Oracle::SplitPolicy::quickselect_median,
                                                                       bucket_size));
-            auto searcher = ffcl::search::Searcher<decltype(tree)>(std::move(tree));
+            auto searcher = ffcl::search::SingleTreeTraverser<decltype(tree)>(std::move(tree));
 
             for (const auto query_index : {std::size_t{1}, std::size_t{50}, std::size_t{119}}) {
                 for (const auto k : {std::size_t{1}, std::size_t{5}, std::size_t{30}}) {

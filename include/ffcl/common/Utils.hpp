@@ -152,8 +152,8 @@ static_assert(is_iterable_v<std::vector<int*>>, "std::vector<int*> should be ite
 // trait plus a `static_assert` at the entry point; the C++23 branch spells the same signatures as
 // concepts.
 
-// A tree index: what the Searcher and the TreeTraverser traverse. It names its index, data and iterator
-// types and offers the sample count, the feature count, the root and the feature ranges.
+// A tree index: what the traversers traverse. It names its index, data and iterator types and offers the
+// sample count, the feature count, the root and the feature ranges.
 template <typename Indexer, typename = void>
 struct is_tree_index : std::false_type {};
 

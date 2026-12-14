@@ -5,7 +5,7 @@
 #include "ffcl/benchmark/Params.hpp"
 
 #include "ffcl/datastruct/bounds/Ball.hpp"
-#include "ffcl/search/Search.hpp"
+#include "ffcl/search/SingleTreeTraverser.hpp"
 #include "ffcl/search/buffer/Unsorted.hpp"
 
 #include <algorithm>
@@ -30,7 +30,7 @@ void run_radius_cell(const Cell& cell, std::ostream& results) {
         auto samples = dataset.data;
         auto indexer = make_indexer(indices, samples, dataset.n_features, cell.leaf);
 
-        auto searcher = search::Searcher<IndexerType>(indexer);
+        auto searcher = search::SingleTreeTraverser<IndexerType>(indexer);
 
         // An untimed pass for the hit counts that make the row interpretable. The buffer includes the
         // query sample itself (distance zero is inside the ball), which is also what the references

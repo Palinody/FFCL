@@ -55,8 +55,9 @@ auto build(std::size_t             n_samples,
             auto total_deviation = 0.0;
 
             for (std::size_t other_sample_index = 0; other_sample_index < n_samples; ++other_sample_index) {
-                total_deviation += static_cast<double>(std::min(sample_to_nearest_medoid_distances[other_sample_index],
-                                                                distance_of(medoid_candidate_index, other_sample_index)));
+                total_deviation +=
+                    static_cast<double>(std::min(sample_to_nearest_medoid_distances[other_sample_index],
+                                                 distance_of(medoid_candidate_index, other_sample_index)));
             }
             if (total_deviation < selected_total_deviation) {
                 selected_total_deviation = total_deviation;

@@ -173,8 +173,9 @@ set(HEADER_FILES
     include/ffcl/dbscan/TreeDBSCAN.hpp
     include/ffcl/hdbscan/HDBSCAN.hpp
 
-    include/ffcl/search/Search.hpp
-    include/ffcl/search/TreeTraverser.hpp
+    include/ffcl/search/SingleTreeTraverser.hpp
+    include/ffcl/search/DualTreeTraverser.hpp
+    include/ffcl/search/Traverser.hpp
     include/ffcl/search/ClosestPairOfSamples.hpp
     include/ffcl/search/buffer/StaticBuffer.hpp
     include/ffcl/search/buffer/Unsorted.hpp

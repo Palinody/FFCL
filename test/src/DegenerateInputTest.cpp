@@ -15,7 +15,7 @@
 #include "ffcl/hdbscan/HDBSCAN.hpp"
 #include "ffcl/kmeans/KMeans.hpp"
 #include "ffcl/kmedoids/KMedoids.hpp"
-#include "ffcl/search/Search.hpp"
+#include "ffcl/search/SingleTreeTraverser.hpp"
 #include "ffcl/search/buffer/Unsorted.hpp"
 
 #include "base_fixtures/ClusteringFixtures.hpp"
@@ -78,7 +78,7 @@ auto run_hdbscan(std::vector<dType>& data, std::size_t min_cluster_size) -> std:
 auto run_knn(std::vector<dType>& data, std::size_t query_index, std::size_t k) -> std::size_t {
     auto indices  = make_indices(data.size() / kFeatures);
     auto tree     = build_tree(data, indices);
-    auto searcher = ffcl::search::Searcher<IndexerType>(std::move(tree));
+    auto searcher = ffcl::search::SingleTreeTraverser<IndexerType>(std::move(tree));
 
     auto buffer = searcher(ffcl::search::buffer::Unsorted<SamplesIterator>(searcher.features_range_first(query_index),
                                                                            searcher.features_range_last(query_index),
@@ -89,7 +89,7 @@ auto run_knn(std::vector<dType>& data, std::size_t query_index, std::size_t k) -
 auto run_radius(std::vector<dType>& data, std::size_t query_index, dType radius) -> std::size_t {
     auto indices  = make_indices(data.size() / kFeatures);
     auto tree     = build_tree(data, indices);
-    auto searcher = ffcl::search::Searcher<IndexerType>(std::move(tree));
+    auto searcher = ffcl::search::SingleTreeTraverser<IndexerType>(std::move(tree));
 
     auto ball_view = ffcl::datastruct::bounds::BallView(searcher.features_range_first(query_index),
                                                         searcher.features_range_last(query_index),
@@ -375,7 +375,7 @@ TEST(DegenerateInputTest, NonFiniteMatricesAndQueriesAreRejected) {
     }
     auto clean    = std::vector<dType>{0.0f, 0.0f, 1.0f, 0.0f, 10.0f, 10.0f, 11.0f, 10.0f};
     auto indices  = make_indices(clean.size() / kFeatures);
-    auto searcher = ffcl::search::Searcher<IndexerType>(build_tree(clean, indices));
+    auto searcher = ffcl::search::SingleTreeTraverser<IndexerType>(build_tree(clean, indices));
 
     for (const auto bad : {std::numeric_limits<dType>::quiet_NaN(), std::numeric_limits<dType>::infinity()}) {
         auto query = std::vector<dType>{0.5f, bad};
@@ -429,7 +429,7 @@ TEST(DegenerateInputTest, IntegralTreesRejectSamplesWhoseSquaredDistancesOverflo
     // Manhattan diameter 20000 + 26340 = 46340, the largest whose square fits in an int
     auto inside   = std::vector<int>{0, 0, 20000, 26340, 1, 1, 10000, 10000};
     auto indices  = make_indices(inside.size() / kFeatures);
-    auto searcher = ffcl::search::Searcher<IntTree>(
+    auto searcher = ffcl::search::SingleTreeTraverser<IntTree>(
         IntTree(indices.begin(), indices.end(), inside.begin(), inside.end(), kFeatures));
     const auto buffer = searcher(ffcl::search::buffer::Unsorted<IntSamplesIterator>(searcher.features_range_first(0),
                                                                                     searcher.features_range_last(0),

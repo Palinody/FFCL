@@ -6,8 +6,6 @@
 
 #include "ffcl/datastruct/tree/kdtree/KDTree.hpp"
 
-#include "ffcl/search/Search.hpp"
-
 #include "ffcl/datastruct/graph/spanning_tree/MinimumSpanningTree.hpp"  // for Edge, make_edge
 
 #include <iterator>

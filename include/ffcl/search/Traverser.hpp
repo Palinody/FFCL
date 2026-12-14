@@ -2,14 +2,14 @@
 
 // The traversal strategies over a reference tree, as types.
 //
-// A traverser is what an algorithm takes when it needs to search a tree: it holds the indexer, answers the
-// single-tree buffer query, and, for the dual-tree strategy, the dual-tree Boruvka step. The strategy is a
-// template argument, so switching it costs nothing at run time and does not change the rest of the call site:
+// A traverser is what an algorithm takes when it needs to search a tree. The strategy is a template argument,
+// so switching it costs nothing at run time and does not change the rest of the call site:
 //
 //     DualTreeTraverser<Indexer>    single-tree queries and the dual-tree shortest-edge step (the default)
 //     SingleTreeTraverser<Indexer>  single-tree queries only
 //
-// Both are thin fronts over `search::Searcher`, which owns the `TreeTraverser` and validates the queries.
+// This header carries the traits the strategies satisfy and pulls in both. Include
+// `SingleTreeTraverser.hpp` or `DualTreeTraverser.hpp` directly to get only the one you need.
 //
 // C++17 has no concepts, so the `traverser` requirement is a `void_t` detection trait plus a `static_assert`
 // at the entry point, the same way `is_tree_index_v` and `is_knn_index_v` spell the C++23 capabilities.
@@ -18,14 +18,11 @@
 
 #include "ffcl/datastruct/UnionFind.hpp"
 
-#include "ffcl/search/Search.hpp"
-#include "ffcl/search/TreeTraverser.hpp"
-#include "ffcl/search/buffer/EdgesBuffer.hpp"
-#include "ffcl/search/buffer/StaticBuffer.hpp"
+#include "ffcl/search/DualTreeTraverser.hpp"
+#include "ffcl/search/SingleTreeTraverser.hpp"
 
 #include <cstddef>
 #include <type_traits>
-#include <utility>
 #include <vector>
 
 namespace ffcl::search {
@@ -77,158 +74,5 @@ struct is_dual_traverser<
 
 template <typename T>
 inline constexpr bool is_dual_traverser_v = is_dual_traverser<T>::value;
-
-// The single-tree strategy: one search at a time, descending the reference tree against the buffer's bound.
-template <typename Indexer>
-class SingleTreeTraverser {
-  public:
-    // The indexer this traverser carries. An algorithm templated on the traverser alone pulls the indexer,
-    // and the types derived from it, out through this alias.
-    using IndexerType = Indexer;
-
-    static_assert(common::is_tree_index_v<Indexer>,
-                  "SingleTreeTraverser: Indexer must be a tree index (IndexType, DataType, the iterator types, "
-                  "NodePtr, n_samples(), n_features(), root() and features_range_first()/last())");
-
-    using IndexType = typename Indexer::IndexType;
-    using DataType  = typename Indexer::DataType;
-    using NodePtr   = typename Indexer::NodePtr;
-
-    static_assert(std::is_trivial_v<IndexType>, "SingleTreeTraverser: IndexType must be trivial.");
-    static_assert(std::is_trivial_v<DataType>, "SingleTreeTraverser: DataType must be trivial.");
-
-    explicit SingleTreeTraverser(const Indexer& indexer);
-
-    explicit SingleTreeTraverser(Indexer&& indexer) noexcept;
-
-    std::size_t n_samples() const;
-
-    std::size_t n_features() const;
-
-    auto root() const;
-
-    auto indexer() const -> const IndexerType&;
-
-    auto features_range_first(std::size_t sample_index) const;
-
-    auto features_range_last(std::size_t sample_index) const;
-
-    template <typename ForwardedBuffer,
-              typename std::enable_if_t<!common::is_iterable_v<ForwardedBuffer> &&
-                                            common::is_crtp_of<ForwardedBuffer, buffer::StaticBuffer>::value,
-                                        bool> = true>
-    ForwardedBuffer operator()(ForwardedBuffer&& forwarded_buffer) const;
-
-    template <
-        typename ForwardedBufferBatch,
-        typename std::enable_if_t<common::is_iterable_of_static_base<ForwardedBufferBatch, buffer::StaticBuffer>::value,
-                                  bool> = true>
-    ForwardedBufferBatch operator()(ForwardedBufferBatch&& forwarded_buffer_batch) const;
-
-  protected:
-    Searcher<Indexer> searcher_;
-};
-
-// The dual-tree strategy: the same queries, plus the shortest-edge step that descends a query subtree against
-// the reference subtree. It is a `SingleTreeTraverser` with one operation added, so it derives from it rather
-// than repeating the accessors.
-template <typename Indexer>
-class DualTreeTraverser : public SingleTreeTraverser<Indexer> {
-  public:
-    using IndexerType = Indexer;
-    using IndexType   = typename Indexer::IndexType;
-    using DataType    = typename Indexer::DataType;
-    using NodePtr     = typename Indexer::NodePtr;
-
-    using SingleTreeTraverser<Indexer>::SingleTreeTraverser;
-
-    template <typename QueryIndexer>
-    auto dtt_shortest_edge(const QueryIndexer&                     query_indexer,
-                           const datastruct::UnionFind<IndexType>& union_find_const_ref,
-                           const DataType*                         squared_core_distances_ptr) const;
-
-    template <typename EdgesBuffer>
-    void dtt_shortest_edge(const std::vector<NodePtr>& query_nodes, EdgesBuffer& edge_buffer) const;
-};
-
-template <typename Indexer>
-SingleTreeTraverser(Indexer) -> SingleTreeTraverser<Indexer>;
-
-template <typename Indexer>
-DualTreeTraverser(Indexer) -> DualTreeTraverser<Indexer>;
-
-// --- single tree ------------------------------------------------------------------------------------
-
-template <typename Indexer>
-SingleTreeTraverser<Indexer>::SingleTreeTraverser(const Indexer& indexer)
-  : searcher_{indexer} {}
-
-template <typename Indexer>
-SingleTreeTraverser<Indexer>::SingleTreeTraverser(Indexer&& indexer) noexcept
-  : searcher_{std::move(indexer)} {}
-
-template <typename Indexer>
-std::size_t SingleTreeTraverser<Indexer>::n_samples() const {
-    return searcher_.n_samples();
-}
-
-template <typename Indexer>
-std::size_t SingleTreeTraverser<Indexer>::n_features() const {
-    return searcher_.n_features();
-}
-
-template <typename Indexer>
-auto SingleTreeTraverser<Indexer>::root() const {
-    return searcher_.root();
-}
-
-template <typename Indexer>
-auto SingleTreeTraverser<Indexer>::indexer() const -> const IndexerType& {
-    return searcher_.indexer();
-}
-
-template <typename Indexer>
-auto SingleTreeTraverser<Indexer>::features_range_first(std::size_t sample_index) const {
-    return searcher_.features_range_first(sample_index);
-}
-
-template <typename Indexer>
-auto SingleTreeTraverser<Indexer>::features_range_last(std::size_t sample_index) const {
-    return searcher_.features_range_last(sample_index);
-}
-
-template <typename Indexer>
-template <typename ForwardedBuffer,
-          typename std::enable_if_t<!common::is_iterable_v<ForwardedBuffer> &&
-                                        common::is_crtp_of<ForwardedBuffer, buffer::StaticBuffer>::value,
-                                    bool>>
-ForwardedBuffer SingleTreeTraverser<Indexer>::operator()(ForwardedBuffer&& forwarded_buffer) const {
-    return searcher_(std::forward<ForwardedBuffer>(forwarded_buffer));
-}
-
-template <typename Indexer>
-template <typename ForwardedBufferBatch,
-          typename std::
-              enable_if_t<common::is_iterable_of_static_base<ForwardedBufferBatch, buffer::StaticBuffer>::value, bool>>
-ForwardedBufferBatch SingleTreeTraverser<Indexer>::operator()(ForwardedBufferBatch&& forwarded_buffer_batch) const {
-    return searcher_(std::forward<ForwardedBufferBatch>(forwarded_buffer_batch));
-}
-
-// --- dual tree --------------------------------------------------------------------------------------
-
-template <typename Indexer>
-template <typename QueryIndexer>
-auto DualTreeTraverser<Indexer>::dtt_shortest_edge(const QueryIndexer&                     query_indexer,
-                                                   const datastruct::UnionFind<IndexType>& union_find_const_ref,
-                                                   const DataType* squared_core_distances_ptr) const {
-    return this->searcher_.dtt_shortest_edge(query_indexer, union_find_const_ref, squared_core_distances_ptr);
-}
-
-template <typename Indexer>
-template <typename EdgesBuffer>
-void DualTreeTraverser<Indexer>::dtt_shortest_edge(const std::vector<NodePtr>& query_nodes,
-                                                   EdgesBuffer&                edge_buffer) const {
-    this->searcher_.dtt_shortest_edge(query_nodes, edge_buffer);
-}
 
 }  // namespace ffcl::search
