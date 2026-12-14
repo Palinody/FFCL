@@ -6,10 +6,25 @@ the published header machine-specific.
 """
 
 import subprocess
+import sys
+
+
+def _sysctl_int(key):
+    try:
+        return int(subprocess.check_output(["sysctl", "-n", key], text=True, stderr=subprocess.DEVNULL).strip())
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return None
 
 
 def topology():
-    """(physical cores, hardware threads), or None when lscpu cannot be read."""
+    """(physical cores, hardware threads), or None when topology cannot be read."""
+    if sys.platform == "darwin":
+        cores = _sysctl_int("hw.physicalcpu")
+        threads = _sysctl_int("hw.logicalcpu")
+        if cores and threads:
+            return cores, threads
+        return None
+
     try:
         output = subprocess.check_output(["lscpu", "-p=CPU,CORE,SOCKET"], text=True, stderr=subprocess.DEVNULL)
     except (OSError, subprocess.CalledProcessError):
@@ -32,4 +47,9 @@ def description():
 
     cores, threads = counts
     smt = "SMT on" if threads > cores else "no SMT"
+    if sys.platform == "darwin":
+        p_cores = _sysctl_int("hw.perflevel0.physicalcpu")
+        e_cores = _sysctl_int("hw.perflevel1.physicalcpu")
+        if p_cores and e_cores and (p_cores + e_cores == cores):
+            return f"{cores} physical cores ({p_cores}P + {e_cores}E), {threads} hardware threads ({smt})"
     return f"{cores} physical cores, {threads} hardware threads ({smt})"

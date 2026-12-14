@@ -44,7 +44,7 @@ for key in $keys; do
         ffcl_spin
         ffcl_thread_env "$threads"
         FFCL_RESULTS_DIR="$tmpdir/run_${run_index}" \
-            taskset -c "$(ffcl_cpus "$threads")" "$BUILD/ffcl_benchmark" cell "$key" >/dev/null
+            ffcl_pin "$threads" "$BUILD/ffcl_benchmark" cell "$key" >/dev/null
     done
 
     if [ "$runs" -eq 1 ]; then
