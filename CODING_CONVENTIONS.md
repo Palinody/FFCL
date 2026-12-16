@@ -42,7 +42,7 @@ depends only on the class parameter therefore fails at class instantiation, outs
 error pointing at `<type_traits>` rather than at the call:
 
 ```cpp
-// Broken: `Algo<char>` alone fails to compile, even if `dual_a` is never called.
+// Broken: `Algo<char>` alone fails to compile, even if `dual_step` is never called.
 template <typename Traverser>
 struct Algo {
     template <typename ForwardedIndexer, typename = std::enable_if_t<is_dual_traverser_v<Traverser>>>
@@ -50,7 +50,9 @@ struct Algo {
 };
 ```
 
-Make the condition depend on the member's own parameter, or move it to the return type:
+Make the condition depend on the member's own parameter. Moving it to the return type does not help on
+its own: a return type that names only the class parameter is substituted when the class is
+instantiated too, and fails the same way.
 
 ```cpp
 // Works: the `is_same_v` is a dependency hook, not a real constraint.
@@ -59,18 +61,23 @@ template <typename ForwardedIndexer,
                                     std::is_same_v<std::decay_t<ForwardedIndexer>, Indexer>, bool> = true>
 auto dual_step(ForwardedIndexer&& indexer) const;
 
-// Also works, and is harder to get wrong: the return type is substituted per call.
+// Also works: the defaulted parameter makes the return type depend on the member's own parameter.
+template <typename ForwardedIndexer, typename DependentTraverser = Traverser>
+auto dual_step(ForwardedIndexer&& indexer) const
+    -> std::enable_if_t<is_dual_traverser_v<DependentTraverser>, MSTType>;
+
+// Broken as well: `Algo<char>` fails here exactly as in the first example.
 template <typename ForwardedIndexer>
 auto dual_step(ForwardedIndexer&& indexer) const -> std::enable_if_t<is_dual_traverser_v<Traverser>, MSTType>;
 ```
 
-The hook looks redundant and will be deleted by someone tidying the file. Comment it, or use the return
-type form.
+The hook looks redundant and will be deleted by someone tidying the file. Comment it.
 
 ## 3. Strategy selection
 
-- **The user switches strategy by changing one template argument**, e.g. `HDBSCAN<TreeIndexer>` versus
-  `HDBSCAN<GridIndexer>`. This must cost nothing at runtime and must not change the rest of the call site.
+- **The user switches strategy by changing one template argument**, e.g. `DBSCAN<TreeIndexer>` versus
+  `DBSCAN<GridIndexer>`, or `HDBSCAN<TreeIndexer, SingleTreeTraverser<TreeIndexer>>` versus the default
+  dual-tree traverser. This must cost nothing at runtime and must not change the rest of the call site.
 - **Constrain on the capability the algorithm needs, not on the structure's type.** Two capabilities:
   `radius_index` (radius / range search) and `knn_index` (k nearest neighbours). `DBSCAN` requires
   `radius_index` only; `HDBSCAN` requires `knn_index`. A tree models both, a grid models `radius_index`.
@@ -86,9 +93,10 @@ type form.
   rebuild) and let them differ where they must. Document in each header which capabilities the structure
   models.
 - **Dispatch at compile time when the type is known**, at runtime when it is not. `DBSCAN<Indexer>` uses
-  the indexer it is given. `DBSCAN` with no template argument inspects the dataset; feature count,
-  sample count, thread count; and picks a structure, exactly as it picks between the grid and the tree
-  today.
+  the indexer it is given. `DBSCAN` with no template argument inspects the dataset; feature type,
+  feature count, radius; and picks a structure, the grid or the tree, falling back to the tree when the
+  data's extent is too large for the grid's cell keys. The thread count then picks the algorithm inside
+  the tree strategy.
 - **Specialised classes stay usable directly.** A user who already holds a grid or a tree constructs
   `GridDBSCAN` or `TreeDBSCAN` and calls it. The dispatcher is a convenience, not a gate.
 - **One public name per operation across all strategies.** `predict` is `predict` whether the strategy is
@@ -182,10 +190,14 @@ type form.
 
 ## 11. Build
 
-- `-Wall -Wextra -Werror -Wfatal-errors -Wpedantic -Wfloat-equal -Wshadow` on every non-Debug build type.
+- `-Wall -Wextra -Werror -Wfatal-errors -Wpedantic -Wfloat-equal -Wshadow` on every build type, Debug
+  included, for this project's own targets.
 - Zero warnings under g++ and clang, with libstdc++ and libc++.
 - `FFCL_VALIDATE_INPUT`, `THREADS_ENABLED` and `VERBOSE` are PUBLIC usage requirements of the `ffcl`
   target; a consumer must not have to set them by hand.
+- Every public header compiles without those macros, under `-Wundef` and the warning set, with and
+  without OpenMP: test a macro with `defined(...)` first, or give it a default where it is defined. The
+  `ffcl_header_macro_check_serial` and `ffcl_header_macro_check_openmp` targets check it in every build.
 - Warnings are applied **per target**, never globally, so a dependency is not built with this project's
   `-Werror`.
 
