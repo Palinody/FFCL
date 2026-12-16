@@ -13,6 +13,8 @@
 #include "ffcl/common/Views.hpp"
 #include "ffcl/common/math/Finite.hpp"
 
+#include "ffcl/datastruct/bounds/Box.hpp"
+
 #include "ffcl/search/buffer/StaticBuffer.hpp"
 
 #include <concepts>
@@ -68,7 +70,7 @@ class SingleTreeTraverser {
                   "SingleTreeTraverser: the indexer's samples must be floating point or signed integral.");
 
     static_assert(tree_samples_view<SamplesViewType>,
-                  "SingleTreeTraverser: the indexer's samples must be a samples view (rank-2 row-major std::mdspan).");
+                  "SingleTreeTraverser: the indexer's samples must be a samples view (rank-2 row-major ffcl::mdspan).");
 
     explicit SingleTreeTraverser(const Indexer& indexer);
 
@@ -101,11 +103,17 @@ class SingleTreeTraverser {
     void single_tree_traversal(NodePtr node, Buffer& buffer) const;
 
   private:
-    // Throws `std::invalid_argument` when the query point has a NaN or infinite coordinate: it has no nearest
-    // neighbour, and a NaN never compares below a bound, so the search would return an arbitrary answer
-    // (O(d) per query).
+    // Throws `std::invalid_argument` when the query point cannot be searched:
+    //  - it has another feature count than the tree (always checked: it would be read past its end or
+    //    truncated);
+    //  - with FFCL_VALIDATE_INPUT, a NaN or infinite coordinate: it has no nearest neighbour, and a NaN never
+    //    compares below a bound, so the search would return an arbitrary answer;
+    //  - with FFCL_VALIDATE_INPUT and integral features, a squared Manhattan distance to the tree's samples that
+    //    overflows the feature type: the tree's own check bounds the distances between its samples, not from a
+    //    query anywhere.
+    // O(d) per query.
     template <typename Buffer>
-    static void validate_finite_query(const Buffer& buffer);
+    void validate_query(const Buffer& buffer) const;
 
     Indexer indexer_;
 };
@@ -161,7 +169,7 @@ template <search_buffer Buffer>
 auto SingleTreeTraverser<Indexer>::operator()(Buffer&& forwarded_buffer) const -> std::remove_cvref_t<Buffer> {
     auto buffer = std::forward<Buffer>(forwarded_buffer);
 
-    validate_finite_query(buffer);
+    validate_query(buffer);
 
     single_tree_traversal(indexer_.root(), buffer);
 
@@ -174,7 +182,7 @@ auto SingleTreeTraverser<Indexer>::operator()(Batch&& forwarded_buffer_batch) co
     auto buffer_batch = std::forward<Batch>(forwarded_buffer_batch);
 
     for (const auto& buffer : buffer_batch) {
-        validate_finite_query(buffer);
+        validate_query(buffer);
     }
     for (auto& buffer : buffer_batch) {
         single_tree_traversal(indexer_.root(), buffer);
@@ -206,10 +214,13 @@ void SingleTreeTraverser<Indexer>::single_tree_traversal(NodePtr reference_node,
 
 template <tree_indexer Indexer>
 template <typename Buffer>
-void SingleTreeTraverser<Indexer>::validate_finite_query(const Buffer& buffer) {
-#if FFCL_VALIDATE_INPUT == 1
+void SingleTreeTraverser<Indexer>::validate_query(const Buffer& buffer) const {
     const auto query = buffer.centroid();
 
+    if (std::ranges::size(query) != indexer_.n_features()) {
+        throw std::invalid_argument("FFCL: the query has another feature count than the tree it searches.");
+    }
+#if FFCL_VALIDATE_INPUT == 1
     for (const auto& value : query) {
         if (!common::is_finite_value(value)) {
             throw std::invalid_argument(
@@ -217,8 +228,14 @@ void SingleTreeTraverser<Indexer>::validate_finite_query(const Buffer& buffer) {
                 "the 'Non-finite input' section of the README.");
         }
     }
-#else
-    (void)buffer;
+    if constexpr (std::is_integral_v<DataType> && requires { indexer_.bound(); }) {
+        if (!indexer_.samples_in_tree_order().empty() &&
+            !datastruct::bounds::squared_manhattan_diameter_fits(indexer_.bound(), query)) {
+            throw std::invalid_argument(
+                "FFCL: the query's squared Manhattan distance to the samples overflows the feature type. Use a "
+                "wider feature type or floating point.");
+        }
+    }
 #endif
 }
 

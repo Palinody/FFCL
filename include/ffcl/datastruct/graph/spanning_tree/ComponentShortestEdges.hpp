@@ -9,6 +9,8 @@
 // scan the whole array. The list keeps insertion order, which makes the merge order reproducible.
 
 #include "ffcl/common/Constraints.hpp"
+#include "ffcl/common/math/Finite.hpp"
+#include "ffcl/common/math/Infinity.hpp"
 #include "ffcl/datastruct/graph/spanning_tree/MinimumSpanningTree.hpp"
 
 #include <algorithm>
@@ -42,8 +44,14 @@ class ComponentShortestEdges {
         components_.clear();
     }
 
-    // Keep `edge` for `component` if it is lighter than the one already stored.
+    // Keep `edge` for `component` if it is lighter than the one already stored. An infinite or NaN weight is no
+    // edge: a search that found nothing returns one with no endpoints, so it is dropped before its component index
+    // is even read. The weight is tested on its bits: under -ffast-math a comparison with infinity folds to true
+    // and the endpoint-less edge would reach the merge.
     void offer(Index component, const EdgeType& edge) {
+        if (!common::is_finite_value(std::get<2>(edge))) {
+            return;
+        }
         if (!has_edge_[component]) {
             has_edge_[component] = 1;
             components_.emplace_back(component);

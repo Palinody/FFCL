@@ -386,11 +386,22 @@ void CellAdjacency::build_cursors(const Grid& grid, const CellStencil& stencil) 
             const auto row_key_delta = row_offset_keys[offset_index];
             const auto row_gap       = row_offset_gaps[offset_index];
 
+            const auto reach = static_cast<std::ptrdiff_t>(grid.reach());
+            const auto last  = [&grid](std::size_t cell_index) {
+                return static_cast<std::ptrdiff_t>(grid.cell_last()[cell_index]);
+            };
+            const auto row = [&grid](std::size_t cell_index) {
+                return static_cast<std::ptrdiff_t>(grid.cell_row()[cell_index]);
+            };
+            // The cells of a row are sorted along the last axis, so the cells of the target row within reach of
+            // a cell are one run: it starts at the first cell not behind `centre - reach` and stops at the first
+            // one past `centre + reach`. Walking further would cost the whole row per cell.
             if (row_key_delta == 0) {
                 // the row against itself
                 for (std::size_t cell_index = 0; cell_index < n_cells; ++cell_index) {
                     for (auto other_cell_index = cell_index + 1;
-                         other_cell_index < n_cells && grid.cell_row()[other_cell_index] == grid.cell_row()[cell_index];
+                         other_cell_index < n_cells && row(other_cell_index) == row(cell_index) &&
+                         last(other_cell_index) <= last(cell_index) + reach;
                          ++other_cell_index) {
                         const auto last_axis_gap =
                             grid.last_axis_gap(grid.cell_last()[cell_index], grid.cell_last()[other_cell_index]);
@@ -412,19 +423,21 @@ void CellAdjacency::build_cursors(const Grid& grid, const CellStencil& stencil) 
                 return;
             }
 
-            // One forward-only cursor per row offset: the target row only ever moves forward
-            // while the cells are walked in key order. The inner loop stops at the end of the
-            // target row, otherwise a cell at the end of a row would list cells from the start
-            // of the next one.
+            // One forward-only cursor per row offset: the cells are walked in key order, so the target row and,
+            // within it, the start of the run within reach only ever move forward. The inner loop stops at the
+            // end of the target row, otherwise a cell at the end of a row would list cells from the start of the
+            // next one.
             std::size_t cursor = 0;
             for (std::size_t cell_index = 0; cell_index < n_cells; ++cell_index) {
-                const auto target_row_index = static_cast<std::ptrdiff_t>(grid.cell_row()[cell_index]) + row_key_delta;
-                while (cursor < n_cells && static_cast<std::ptrdiff_t>(grid.cell_row()[cursor]) < target_row_index) {
+                const auto target_row_index = row(cell_index) + row_key_delta;
+                const auto centre           = last(cell_index);
+                while (cursor < n_cells && (row(cursor) < target_row_index ||
+                                            (row(cursor) == target_row_index && last(cursor) < centre - reach))) {
                     ++cursor;
                 }
                 for (auto other_cell_index = cursor;
-                     other_cell_index < n_cells &&
-                     static_cast<std::ptrdiff_t>(grid.cell_row()[other_cell_index]) == target_row_index;
+                     other_cell_index < n_cells && row(other_cell_index) == target_row_index &&
+                     last(other_cell_index) <= centre + reach;
                      ++other_cell_index) {
                     const auto last_axis_gap =
                         grid.last_axis_gap(grid.cell_last()[cell_index], grid.cell_last()[other_cell_index]);

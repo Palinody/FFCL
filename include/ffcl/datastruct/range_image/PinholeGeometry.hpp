@@ -19,6 +19,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 
 namespace ffcl::datastruct {
@@ -51,6 +52,10 @@ class PinholeGeometry {
       , measure_{measure} {
         if (n_rows_ == 0 || n_columns_ == 0) {
             throw std::invalid_argument("PinholeGeometry: the image must have at least one row and one column.");
+        }
+        // `n_pixels()` is the product
+        if (n_rows_ > std::numeric_limits<std::size_t>::max() / n_columns_) {
+            throw std::invalid_argument("PinholeGeometry: the pixel count does not fit std::size_t.");
         }
         if (!is_finite_number(intrinsics_.fx) || !is_finite_number(intrinsics_.fy) || !(intrinsics_.fx > 0.0) ||
             !(intrinsics_.fy > 0.0)) {

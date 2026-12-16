@@ -12,8 +12,10 @@
 #include "ffcl/common/math/heuristics/Distances.hpp"
 #include "ffcl/datastruct/bounds/Segment.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <ranges>
 #include <span>
@@ -74,6 +76,42 @@ constexpr auto squared_min_distance(const FirstBox& first_box, const SecondBox& 
         squared_distance += static_cast<ValueType>(gap) * static_cast<ValueType>(gap);
     }
     return squared_distance;
+}
+
+// Whether the square of the box's Manhattan diameter fits the box's integral value type, the box grown to hold
+// `point` first when one is given. An integral tree squares the Manhattan distance in its feature type, and every
+// distance it computes between the box's samples, or from `point` to them, is at most that diameter. Measured in
+// unsigned arithmetic, O(d).
+template <box_range B, common::math::heuristics::features_range Point = std::span<const box_value_t<B>>>
+requires std::is_integral_v<box_value_t<B>> constexpr auto squared_manhattan_diameter_fits(const B&     box,
+                                                                                           const Point& point = Point{})
+    -> bool {
+    using ValueType = box_value_t<B>;
+
+    const auto  n_features = std::ranges::size(box);
+    const auto* segments   = std::ranges::data(box);
+    const bool  has_point  = std::ranges::size(point) != 0;
+
+    auto diameter = std::uintmax_t{0};
+    for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
+        auto lower_bound = static_cast<ValueType>(segments[feature_index].lower_bound());
+        auto upper_bound = static_cast<ValueType>(segments[feature_index].upper_bound());
+        if (has_point) {
+            const auto feature_value = static_cast<ValueType>(std::ranges::data(point)[feature_index]);
+            lower_bound              = std::min(lower_bound, feature_value);
+            upper_bound              = std::max(upper_bound, feature_value);
+        }
+        // the difference is exact modulo 2^N, and upper_bound >= lower_bound
+        const auto extent = static_cast<std::uintmax_t>(upper_bound) - static_cast<std::uintmax_t>(lower_bound);
+
+        if (diameter > std::numeric_limits<std::uintmax_t>::max() - extent) {
+            return false;
+        }
+        diameter += extent;
+    }
+    const auto maximum = static_cast<std::uintmax_t>(std::numeric_limits<ValueType>::max());
+
+    return diameter == 0 || diameter <= maximum / diameter;
 }
 
 // The squared distance from a point to the closest point of a box, 0 inside the box.

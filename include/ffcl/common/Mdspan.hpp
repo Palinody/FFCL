@@ -1,13 +1,15 @@
 #pragma once
 
-// `std::mdspan` and its companions, from the standard library when it has them and from the small
+// `ffcl::mdspan` and its companions: the standard library's `std::mdspan` when it has one, the small
 // implementation below otherwise.
 //
 // `<mdspan>` ships with GCC 16's libstdc++, in C++23 mode. The library still has to build with GCC 11.4,
-// whose standard library has no such header, so this header provides the subset the library uses in
-// `namespace std` when the real one is missing: `extents`, `dextents`, the two layouts, `default_accessor`
-// and `mdspan` itself, for the ranks and the layouts the library instantiates. Everything above this
-// header is written against `std::mdspan` and does not know which of the two it gets.
+// whose standard library has no such header, so this header provides the subset the library uses when the real
+// one is missing: `extents`, `dextents`, the two layouts, `default_accessor` and `mdspan` itself, for the ranks
+// and the layouts the library instantiates. The names live in `namespace ffcl`, never in `namespace std`, which
+// a program may not add declarations to. With a standard `<mdspan>` they are using-declarations of the
+// standard ones, so `ffcl::mdspan` and `std::mdspan` are then the same template and either spelling works.
+// Everything above this header is written against `ffcl::mdspan` and does not know which of the two it gets.
 //
 // The header existing is not enough: a standard library can ship `<mdspan>` and leave it empty below C++23 (as
 // libstdc++ does in C++20 mode), so the feature-test macro the header defines decides.
@@ -21,7 +23,20 @@
 #define FFCL_HAS_STD_MDSPAN 1
 #endif
 
-#ifndef FFCL_HAS_STD_MDSPAN
+#ifdef FFCL_HAS_STD_MDSPAN
+
+namespace ffcl {
+
+using std::default_accessor;
+using std::dextents;
+using std::extents;
+using std::layout_left;
+using std::layout_right;
+using std::mdspan;
+
+}  // namespace ffcl
+
+#else
 
 #include <array>
 #include <cstddef>
@@ -30,7 +45,7 @@
 #include <type_traits>
 #include <utility>
 
-namespace std {
+namespace ffcl {
 
 // ---------------------------------------------------------------------------------------------------------------
 // extents
@@ -47,7 +62,7 @@ class extents {
     }
 
     static constexpr std::size_t rank_dynamic() noexcept {
-        return ((Extents == dynamic_extent ? std::size_t{1} : std::size_t{0}) + ... + std::size_t{0});
+        return ((Extents == std::dynamic_extent ? std::size_t{1} : std::size_t{0}) + ... + std::size_t{0});
     }
 
     static constexpr std::size_t static_extent(std::size_t rank_index) noexcept {
@@ -66,12 +81,12 @@ class extents {
         // the static extents are known; the dynamic ones are stored in order
         constexpr std::size_t kStaticExtents[] = {Extents..., std::size_t{0}};
 
-        if (kStaticExtents[rank_index] != dynamic_extent) {
+        if (kStaticExtents[rank_index] != std::dynamic_extent) {
             return kStaticExtents[rank_index];
         }
         std::size_t dynamic_index = 0;
         for (std::size_t index = 0; index < rank_index; ++index) {
-            if (kStaticExtents[index] == dynamic_extent) {
+            if (kStaticExtents[index] == std::dynamic_extent) {
                 ++dynamic_index;
             }
         }
@@ -85,7 +100,8 @@ class extents {
 namespace detail {
 
 template <class IndexType, std::size_t Rank, std::size_t... Indices>
-constexpr auto make_dextents(std::index_sequence<Indices...>) -> extents<IndexType, ((void)Indices, dynamic_extent)...>;
+constexpr auto make_dextents(std::index_sequence<Indices...>)
+    -> extents<IndexType, ((void)Indices, std::dynamic_extent)...>;
 
 }  // namespace detail
 
@@ -220,6 +236,6 @@ class mdspan {
     Accessor accessor_{};
 };
 
-}  // namespace std
+}  // namespace ffcl
 
 #endif  // FFCL_HAS_STD_MDSPAN

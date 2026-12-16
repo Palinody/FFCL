@@ -11,6 +11,9 @@
 #include <limits>
 #include <numeric>
 #include <ranges>
+#include <stdexcept>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace ffcl::common::math::heuristics {
@@ -22,17 +25,37 @@ concept cluster_labels_range =
     std::ranges::random_access_range<R> && std::ranges::sized_range<R> && cluster_label<std::ranges::range_value_t<R>>;
 
 /**
+ * @brief Throws `std::invalid_argument` unless `cluster_labels` holds one label per sample and every label is in
+ * [0, n_samples]. A label indexes the per-cluster buffers, so a negative one or one past the sample count would
+ * read and write out of them: n_samples samples form at most n_samples clusters, numbered from 0 or from 1.
+ */
+template <samples_view Samples, cluster_labels_range Labels>
+void validate_cluster_labels(const Samples& samples, const Labels& cluster_labels) {
+    const auto n_samples_value = n_samples(samples);
+
+    if (std::ranges::size(cluster_labels) != n_samples_value) {
+        throw std::invalid_argument("FFCL: silhouette needs one cluster label per sample (" +
+                                    std::to_string(std::ranges::size(cluster_labels)) + " labels given for " +
+                                    std::to_string(n_samples_value) + " samples).");
+    }
+    for (const auto& label : cluster_labels) {
+        if (std::cmp_less(label, 0) || std::cmp_greater(label, n_samples_value)) {
+            throw std::invalid_argument("FFCL: a silhouette cluster label is out of range (" + std::to_string(label) +
+                                        " is not in [0, " + std::to_string(n_samples_value) + "]).");
+        }
+    }
+}
+
+/**
  * @brief The number of samples of every cluster: one bin per label up to the largest one, so a label that never
  * appears in the middle gets a zero, and the labels past the largest one are not counted at all.
  * E.g. IN: {2, 2, 1, 0, 0, 1, 0, 2, 0, 5} -> OUT: {4, 2, 3, 0, 0, 1}
  */
 template <cluster_labels_range Labels>
-auto get_cluster_sizes(const Labels& cluster_labels) {
-    using ClusterLabelType = std::ranges::range_value_t<Labels>;
-
-    const auto histogram = ffcl::common::math::statistics::label_histogram(cluster_labels);
-
-    return std::vector<ClusterLabelType>(histogram.begin(), histogram.end());
+auto get_cluster_sizes(const Labels& cluster_labels) -> std::vector<std::size_t> {
+    // The sizes are counts, not labels: held in the label type, a cluster of 256 samples with std::uint8_t labels
+    // would have size 0.
+    return ffcl::common::math::statistics::label_histogram(cluster_labels);
 }
 
 /**
@@ -47,6 +70,8 @@ auto get_cluster_sizes(const Labels& cluster_labels) {
 template <floating_samples_view Samples, cluster_labels_range Labels>
 auto cohesion(const Samples& samples, const Labels& cluster_labels) {
     using ElementType = feature_type_t<Samples>;
+
+    validate_cluster_labels(samples, cluster_labels);
 
     const auto n_samples_value = n_samples(samples);
     const auto cluster_sizes   = get_cluster_sizes(cluster_labels);
@@ -87,6 +112,8 @@ auto cohesion(const Samples& samples, const Labels& cluster_labels) {
 template <floating_samples_view Samples, cluster_labels_range Labels>
 auto separation(const Samples& samples, const Labels& cluster_labels) {
     using ElementType = feature_type_t<Samples>;
+
+    validate_cluster_labels(samples, cluster_labels);
 
     const auto n_samples_value = n_samples(samples);
     const auto cluster_sizes   = get_cluster_sizes(cluster_labels);
@@ -132,6 +159,7 @@ auto separation(const Samples& samples, const Labels& cluster_labels) {
  *            0            , if a[i] = b[i]
  *            b[i]/a[i]-1  , if a[i] > b[i]
  *      Thus: s[i] in [-1, 1]
+ * Throws `std::invalid_argument` on a non-finite coordinate and on labels `validate_cluster_labels` rejects.
  */
 template <floating_samples_view Samples, cluster_labels_range Labels>
 auto silhouette(const Samples& samples, const Labels& cluster_labels) {
@@ -140,6 +168,7 @@ auto silhouette(const Samples& samples, const Labels& cluster_labels) {
     // A NaN or infinite coordinate poisons every cohesion and separation it takes part in, so the scores
     // would be meaningless rather than merely wrong.
     validate_finite_samples(samples);
+    validate_cluster_labels(samples, cluster_labels);
 
     const auto n_samples_value   = n_samples(samples);
     const auto cohesion_values   = cohesion(samples, cluster_labels);

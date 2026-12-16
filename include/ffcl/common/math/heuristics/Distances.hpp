@@ -51,8 +51,9 @@ using value_t = std::ranges::range_value_t<R>;
 // The squared Euclidean sum of `n_features` features, unrolled for a compile-time count of one to four.
 //
 // The summation order is the one FFCL has always used, so the results are bit-identical whichever way the
-// count is known: a left fold of `std::fma` for one to three features, two independent pairs added together
-// for four (the two dependency chains overlap), and a plain reduction for any other count.
+// count is known: one squared difference for one feature, a left fold of `std::fma` for two and three, two
+// independent pairs added together for four (the two dependency chains overlap), and a plain reduction for any
+// other count.
 template <std::size_t NFeatures, typename T>
 constexpr auto squared_euclidean_kernel(const T* lhs, const T* rhs, std::size_t n_features) -> T {
     const auto squared_difference = [](const T& left, const T& right) {

@@ -14,6 +14,7 @@
 
 #include "base_fixtures/Oracles.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -126,6 +127,47 @@ TEST(LloydTest, MaxIterBoundsTheIterations) {
             EXPECT_NEAR(hamerly[position], expected[position], 1e-9) << "Hamerly, max_iter " << max_iter;
         }
         EXPECT_EQ(lloyd_labels, hamerly_labels) << "max_iter " << max_iter;
+    }
+}
+
+// The loss a restart is ranked on is the loss of the centroids it returns: the sum of the distances from every
+// sample to its nearest centroid. Hamerly summed the distances to the centroids the samples were assigned to before
+// the last update, so a restart stopped by max_iter was ranked on a stale quantity, unlike Lloyd's.
+TEST(LloydTest, TotalDeviationIsTheLossOfTheCurrentCentroids) {
+    constexpr std::size_t kFeatures = 2;
+
+    const auto data    = oracles::blobs<double>({{0.0, 0.0}, {1.0, 0.5}, {2.0, 2.0}}, 30, 2.5, 11);
+    const auto samples = ffcl::make_samples_view(data, kFeatures);
+
+    const auto loss_of = [&](const std::vector<double>& centroids) {
+        auto loss = 0.0;
+        for (std::size_t index = 0; index < data.size() / kFeatures; ++index) {
+            auto nearest = std::numeric_limits<double>::infinity();
+            for (std::size_t centroid = 0; centroid < centroids.size() / kFeatures; ++centroid) {
+                nearest = std::min(nearest,
+                                   std::hypot(data[index * kFeatures] - centroids[centroid * kFeatures],
+                                              data[index * kFeatures + 1] - centroids[centroid * kFeatures + 1]));
+            }
+            loss += nearest;
+        }
+        return loss;
+    };
+
+    for (const std::uint64_t seed : {2u, 3u, 4u}) {
+        const auto start = initial_centroids(data, kFeatures, 3, seed);
+
+        auto lloyd   = ffcl::Lloyd<decltype(samples)>(samples, start);
+        auto hamerly = ffcl::Hamerly<decltype(samples)>(samples, start);
+
+        for (std::size_t n_steps = 0; n_steps <= 3; ++n_steps) {
+            const auto label = "seed " + std::to_string(seed) + ", " + std::to_string(n_steps) + " steps";
+            if (n_steps > 0) {
+                lloyd.step();
+                hamerly.step();
+            }
+            EXPECT_NEAR(lloyd.total_deviation(), loss_of(lloyd.centroids()), 1e-9) << "Lloyd, " << label;
+            EXPECT_NEAR(hamerly.total_deviation(), loss_of(hamerly.centroids()), 1e-9) << "Hamerly, " << label;
+        }
     }
 }
 

@@ -92,7 +92,10 @@ auto run_restarts(const std::size_t     n_candidates,
 #if defined(VERBOSE) && VERBOSE == true
         std::cout << loss_of(candidate) << "\n";
 #endif
-        losses[index] = loss_of(candidate);
+        // one restart has nothing to be ranked against, so its loss is never read
+        if (n_candidates > 1) {
+            losses[index] = loss_of(candidate);
+        }
     };
 
     if (n_candidates == 1) {
@@ -109,7 +112,7 @@ auto run_restarts(const std::size_t     n_candidates,
         }
     }
 
-    const auto best_index = common::math::statistics::argmin(losses);
+    const auto best_index = n_candidates > 1 ? common::math::statistics::argmin(losses) : std::size_t{0};
 
     return {best_index, std::move(states)};
 }

@@ -87,6 +87,41 @@ auto nearest_centroid(const Sample&              sample,
     return {min_index, loss_from_comparison(min_comparison)};
 }
 
+// The k-means objective of one assignment: the sum of the Euclidean distances from every sample to the centroid
+// it is assigned to (the total deviation). The assignment buffers hold this value already, but it is accumulated
+// from bounds in the Hamerly variant, so both objectives are recomputed here from the stored assignment: one
+// distance per sample, once per restart.
+template <floating_samples_view Samples>
+auto total_deviation(const Samples&                              samples,
+                     const std::vector<feature_type_t<Samples>>& centroids,
+                     const std::vector<std::size_t>&             assignments) -> feature_type_t<Samples> {
+    const auto centroids_rows = centroids_view_for(samples, centroids);
+
+    auto deviation = feature_type_t<Samples>{};
+    for (std::size_t sample_index = 0; sample_index < assignments.size(); ++sample_index) {
+        deviation += ffcl::common::math::heuristics::auto_distance(row(samples, sample_index),
+                                                                   row(centroids_rows, assignments[sample_index]));
+    }
+    return deviation;
+}
+
+// The same for the sum of the squared distances, which is the k-means objective the rest of the field (and
+// scikit-learn's `inertia_`) ranks restarts by. It is not the square of `total_deviation`: the squared distances
+// are summed, not the distances. The value the assignment pass compared is already squared, so this recomputes
+// it rather than squaring an unsquared distance back.
+template <floating_samples_view Samples>
+auto inertia(const Samples&                              samples,
+             const std::vector<feature_type_t<Samples>>& centroids,
+             const std::vector<std::size_t>&             assignments) -> feature_type_t<Samples> {
+    const auto centroids_rows = centroids_view_for(samples, centroids);
+
+    auto squared_sum = feature_type_t<Samples>{};
+    for (std::size_t sample_index = 0; sample_index < assignments.size(); ++sample_index) {
+        squared_sum += comparison_distance(row(samples, sample_index), row(centroids_rows, assignments[sample_index]));
+    }
+    return squared_sum;
+}
+
 // Move every centroid to the mean of the samples assigned to it. An empty cluster keeps its centroid
 // where it was: its position sum is the empty sum, and moving it to the origin would be a jump the
 // assignment never asked for.

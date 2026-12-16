@@ -26,7 +26,7 @@ class PairwiseDistanceMatrix {
   public:
     using SamplesViewType = Samples;
     using ValueType       = feature_type_t<Samples>;
-    using MatrixViewType  = std::mdspan<const ValueType, std::dextents<std::size_t, 2>>;
+    using MatrixViewType  = ffcl::mdspan<const ValueType, ffcl::dextents<std::size_t, 2>>;
 
     explicit PairwiseDistanceMatrix(const Samples& samples);
 
@@ -47,7 +47,7 @@ class PairwiseDistanceMatrix {
         return data_.data() + row_index * n_samples_;
     }
 
-    // The whole matrix as a read-only `std::mdspan`.
+    // The whole matrix as a read-only `ffcl::mdspan`.
     auto view() const -> MatrixViewType {
         return MatrixViewType(data_.data(), n_samples_, n_samples_);
     }

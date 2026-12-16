@@ -74,7 +74,7 @@ TEST(AxisSelectionPolicyTest, MaximumSpreadHonoursTheMask) {
 // be drawn among the masked features only; it used to be drawn among all of them.
 TEST(AxisSelectionPolicyTest, SingleSampleAxisIsDrawnFromTheMask) {
     auto indices = std::vector<std::size_t>{0};
-    auto samples = std::vector<float>{0.0F, 0.0F, 0.0F, 0.0F};
+    auto samples = std::vector<float>{0.0F, 0.0F, 0.0F};
 
     const auto mask = std::vector<std::size_t>{2};
 

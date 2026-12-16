@@ -30,7 +30,8 @@
 
 namespace ffcl::dbscan {
 
-// `Indexer` is the structure the samples are indexed by (a `KDTree`). It models `radius_index`.
+// `Indexer` is the structure the samples are indexed by: a `KDTree`, or a `SparseGrid` at its own radius or a
+// narrower one. It models `radius_index`.
 template <radius_index Indexer>
 class TreeDBSCAN {
   public:
@@ -49,11 +50,15 @@ class TreeDBSCAN {
 
     auto set_options(const Options& options) -> TreeDBSCAN&;
 
-    // Labels every sample of an indexer that is already built.
+    // Labels every sample of an indexer that is already built. A tree must index every sample of its view.
     auto predict(const Indexer& indexer) const -> std::vector<LabelType>;
 
   private:
     enum class SampleStatus : LabelType { noise = 0 };
+
+    // `radius()` derives the squared radius every distance test compares against, but `radius_` is a public
+    // field and a caller may have set it directly, so the options are made consistent when they are applied.
+    void derive_squared_radius();
 
     // Rejects a NaN, infinite or negative radius. A zero radius is valid: only coincident samples are
     // neighbours.
@@ -77,12 +82,20 @@ class TreeDBSCAN {
 
 template <radius_index Indexer>
 TreeDBSCAN<Indexer>::TreeDBSCAN(const Options& options)
-  : options_{options} {}
+  : options_{options} {
+    derive_squared_radius();
+}
 
 template <radius_index Indexer>
 auto TreeDBSCAN<Indexer>::set_options(const Options& options) -> TreeDBSCAN& {
     options_ = options;
+    derive_squared_radius();
     return *this;
+}
+
+template <radius_index Indexer>
+void TreeDBSCAN<Indexer>::derive_squared_radius() {
+    options_.squared_radius_ = static_cast<double>(options_.radius_) * static_cast<double>(options_.radius_);
 }
 
 template <radius_index Indexer>
@@ -100,6 +113,22 @@ auto TreeDBSCAN<Indexer>::predict(const Indexer& indexer) const -> std::vector<L
 
     if (indexer.n_samples() == 0) {
         return std::vector<LabelType>{};
+    }
+    // A tree built over a subset of its samples view leaves the other samples out of every neighbourhood, and
+    // the phases walk its order as the list of samples to label, so such a tree is refused.
+    if constexpr (requires { indexer.samples_in_tree_order(); }) {
+        if (indexer.samples_in_tree_order().size() != indexer.n_samples()) {
+            throw std::invalid_argument(
+                "FFCL: DBSCAN needs a tree over every sample of its samples view, not over a subset of them.");
+        }
+    }
+    // An index that answers a radius of its own only (a grid) cannot answer a wider one. It would refuse every
+    // search, from inside the parallel phases too, so the radius is checked once here.
+    if constexpr (requires { indexer.squared_radius(); }) {
+        if (!(options_.squared_radius_ <= indexer.squared_radius())) {
+            throw std::invalid_argument(
+                "FFCL: DBSCAN over a grid needs a radius no wider than the one the grid was built with.");
+        }
     }
     if (common::thread_count() > 1) {
         return predict_phases(indexer);
@@ -211,7 +240,7 @@ template <radius_index Indexer>
 auto TreeDBSCAN<Indexer>::predict_phases(const Indexer& indexer) const -> std::vector<LabelType> {
     const std::size_t n_samples      = indexer.n_samples();
     const double      squared_radius = options_.squared_radius_;
-    const std::size_t core_threshold = options_.min_samples_ + 1;
+    const std::size_t min_samples    = options_.min_samples_;
     const std::size_t min_parallel   = options_.min_parallel_samples_;
 
     // The samples are visited in tree order, leaf after leaf: consecutive queries are spatially close and
@@ -234,11 +263,12 @@ auto TreeDBSCAN<Indexer>::predict_phases(const Indexer& indexer) const -> std::v
         const auto  sample_index = sample_at(order_index);
         std::size_t n_neighbours = 0;
 
-        indexer.radius_search(sample_index, squared_radius, [&n_neighbours, core_threshold](std::size_t) {
-            return ++n_neighbours >= core_threshold;
+        // `min_samples + 1` would wrap for the largest `min_samples`, so the count is compared as the rule says
+        indexer.radius_search(sample_index, squared_radius, [&n_neighbours, min_samples](std::size_t) {
+            return ++n_neighbours > min_samples;
         });
 
-        core[sample_index] = n_neighbours >= core_threshold ? char{1} : char{0};
+        core[sample_index] = n_neighbours > min_samples ? char{1} : char{0};
     });
 
     // --- phase 2: connectivity of the core samples --------------------------------------------------

@@ -3,7 +3,7 @@
 // The non-owning views every FFCL interface takes its data through.
 //
 // FFCL never owns the caller's data. A dataset is a row-major matrix of `n_samples` rows and `n_features`
-// columns, and it is passed as a `std::mdspan` over the caller's buffer. Either dimension can be fixed at
+// columns, and it is passed as an `ffcl::mdspan` over the caller's buffer. Either dimension can be fixed at
 // compile time through the mdspan's extents:
 //
 //     SamplesView<const float>                    both dimensions known at run time
@@ -25,6 +25,7 @@
 #include <cstddef>
 #include <ranges>
 #include <span>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -44,7 +45,7 @@ template <typename T>
 struct is_mdspan : std::false_type {};
 
 template <typename T, typename Extents, typename Layout, typename Accessor>
-struct is_mdspan<std::mdspan<T, Extents, Layout, Accessor>> : std::true_type {};
+struct is_mdspan<ffcl::mdspan<T, Extents, Layout, Accessor>> : std::true_type {};
 
 template <typename T>
 struct is_span : std::false_type {};
@@ -54,16 +55,16 @@ struct is_span<std::span<T, Extent>> : std::true_type {};
 
 }  // namespace detail
 
-// A dataset: a rank-2 `std::mdspan` with rows contiguous in memory (`std::layout_right`) over plain
-// memory (`std::default_accessor`), whose element type is a feature value and whose feature extent, when
+// A dataset: a rank-2 `ffcl::mdspan` with rows contiguous in memory (`ffcl::layout_right`) over plain
+// memory (`ffcl::default_accessor`), whose element type is a feature value and whose feature extent, when
 // static, is at least one. The row layout is what lets a sample be handed to the distance kernels as one
 // `std::span`.
 template <typename M>
 concept samples_view =
     detail::is_mdspan<std::remove_cvref_t<M>>::value && (std::remove_cvref_t<M>::rank() == 2) &&
-    std::same_as<typename std::remove_cvref_t<M>::layout_type, std::layout_right> &&
+    std::same_as<typename std::remove_cvref_t<M>::layout_type, ffcl::layout_right> &&
     std::same_as<typename std::remove_cvref_t<M>::accessor_type,
-                 std::default_accessor<typename std::remove_cvref_t<M>::element_type>> &&
+                 ffcl::default_accessor<typename std::remove_cvref_t<M>::element_type>> &&
     feature_value<typename std::remove_cvref_t<M>::element_type> &&
     (std::remove_cvref_t<M>::static_extent(1) == dynamic_extent || std::remove_cvref_t<M>::static_extent(1) > 0);
 
@@ -96,7 +97,7 @@ concept features_span =
 
 // The view types, spelled out.
 template <feature_value T, std::size_t NSamples = dynamic_extent, std::size_t NFeatures = dynamic_extent>
-using SamplesView = std::mdspan<T, std::extents<std::size_t, NSamples, NFeatures>, std::layout_right>;
+using SamplesView = ffcl::mdspan<T, ffcl::extents<std::size_t, NSamples, NFeatures>, ffcl::layout_right>;
 
 template <sample_index T, std::size_t N = dynamic_extent>
 using IndicesSpan = std::span<T, N>;
@@ -165,9 +166,9 @@ constexpr auto element(const M& samples, std::size_t sample_index, std::size_t f
 template <std::size_t NFeatures, samples_view M>
 constexpr auto with_static_n_features(const M& samples) {
     using View = std::remove_cvref_t<M>;
-    using Out  = std::mdspan<typename View::element_type,
-                             std::extents<std::size_t, View::static_extent(0), NFeatures>,
-                             std::layout_right>;
+    using Out  = ffcl::mdspan<typename View::element_type,
+                              ffcl::extents<std::size_t, View::static_extent(0), NFeatures>,
+                              ffcl::layout_right>;
     if constexpr (View::static_extent(0) == dynamic_extent) {
         return Out(samples.data_handle(), samples.extent(0));
     } else {
@@ -198,32 +199,49 @@ constexpr auto make_features_array(std::size_t n_features) -> features_array_t<T
 // Constructing views from the caller's buffers
 // ---------------------------------------------------------------------------------------------------------------
 
-// A dataset view over a contiguous buffer of `n_samples * n_features` values, both counts at run time.
+// A dataset view over a contiguous buffer of `n_samples * n_features` values, both counts at run time. The
+// buffer must be whole rows: zero features, or a feature count that does not divide the number of values, is
+// a shape error and throws `std::invalid_argument` (it would divide by zero or drop the trailing values).
 template <std::ranges::contiguous_range Range>
 requires feature_value<std::remove_reference_t<std::ranges::range_reference_t<Range>>> constexpr auto make_samples_view(
     Range&&     values,
     std::size_t n_features) {
     using T = std::remove_reference_t<std::ranges::range_reference_t<Range>>;
 
-    return SamplesView<T>(std::ranges::data(values), std::ranges::size(values) / n_features, n_features);
+    const auto n_values = static_cast<std::size_t>(std::ranges::size(values));
+    if (n_features == 0) {
+        throw std::invalid_argument("FFCL: a samples view needs at least one feature.");
+    }
+    if (n_values % n_features != 0) {
+        throw std::invalid_argument("FFCL: the buffer of a samples view must be whole rows of n_features values.");
+    }
+    return SamplesView<T>(std::ranges::data(values), n_values / n_features, n_features);
 }
 
-// The same with the feature count fixed at compile time.
+// The same with the feature count fixed at compile time. The buffer must be whole rows.
 template <std::size_t NFeatures, std::ranges::contiguous_range Range>
     requires                       feature_value<std::remove_reference_t<std::ranges::range_reference_t<Range>>> &&
     (NFeatures > 0) constexpr auto make_samples_view(Range&& values) {
     using T = std::remove_reference_t<std::ranges::range_reference_t<Range>>;
 
-    return SamplesView<T, dynamic_extent, NFeatures>(std::ranges::data(values), std::ranges::size(values) / NFeatures);
+    const auto n_values = static_cast<std::size_t>(std::ranges::size(values));
+    if (n_values % NFeatures != 0) {
+        throw std::invalid_argument("FFCL: the buffer of a samples view must be whole rows of n_features values.");
+    }
+    return SamplesView<T, dynamic_extent, NFeatures>(std::ranges::data(values), n_values / NFeatures);
 }
 
 // The same with both counts fixed at compile time. The buffer must hold exactly `NSamples * NFeatures`
-// values.
+// values: a shorter one would be read past its end, a longer one silently cut.
 template <std::size_t NSamples, std::size_t NFeatures, std::ranges::contiguous_range Range>
     requires                       feature_value<std::remove_reference_t<std::ranges::range_reference_t<Range>>> &&
     (NFeatures > 0) constexpr auto make_samples_view(Range&& values) {
     using T = std::remove_reference_t<std::ranges::range_reference_t<Range>>;
 
+    if (static_cast<std::size_t>(std::ranges::size(values)) != NSamples * NFeatures) {
+        throw std::invalid_argument("FFCL: the buffer of a fixed-size samples view must hold NSamples * NFeatures "
+                                    "values.");
+    }
     return SamplesView<T, NSamples, NFeatures>(std::ranges::data(values));
 }
 

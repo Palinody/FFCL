@@ -28,33 +28,20 @@ requires floating_feature_value<Distance> constexpr auto make_infinity_edge() {
     return make_edge(common::infinity<Index>(), common::infinity<Index>(), common::infinity<Distance>());
 }
 
-}  // namespace ffcl::datastruct::mst
-
-template <typename Index, typename Distance>
-struct std::less<ffcl::datastruct::mst::Edge<Index, Distance>> {
-    bool operator()(const ffcl::datastruct::mst::Edge<Index, Distance>& edge1,
-                    const ffcl::datastruct::mst::Edge<Index, Distance>& edge2) const {
-        // Only compare based on the third element (distance)
-        return std::get<2>(edge1) < std::get<2>(edge2);
-    }
-};
-
-namespace ffcl::datastruct::mst {
-
+// Orders the edges by weight. Edges of the same weight keep their order: the single linkage tree built from them
+// then does not depend on the standard library's sort, whose order for equal elements is unspecified.
 template <typename Index, typename Distance>
 auto sort(EdgesList<Index, Distance>&& mst) {
-    std::sort(mst.begin(), mst.end(), std::less<Edge<Index, Distance>>());
+    std::ranges::stable_sort(mst, std::ranges::less{}, [](const Edge<Index, Distance>& edge) {
+        return std::get<2>(edge);
+    });
 
     return mst;
 }
 
 template <typename Index, typename Distance>
 auto sort_copy(const EdgesList<Index, Distance>& mst) {
-    auto mst_copy = mst;
-
-    std::sort(mst_copy.begin(), mst_copy.end(), std::less<Edge<Index, Distance>>());
-
-    return mst_copy;
+    return sort(EdgesList<Index, Distance>(mst));
 }
 
 template <typename Index, typename Distance>

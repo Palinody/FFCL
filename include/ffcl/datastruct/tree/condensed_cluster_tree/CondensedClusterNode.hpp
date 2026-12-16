@@ -1,7 +1,7 @@
 #pragma once
 
 #include "ffcl/common/Constraints.hpp"
-#include "ffcl/common/math/Arithmetic.hpp"
+#include "ffcl/common/math/Infinity.hpp"
 
 #include "ffcl/datastruct/tree/single_linkage_cluster_tree/SingleLinkageClusterNode.hpp"
 
@@ -27,6 +27,13 @@ struct CondensedClusterNode {
     using SingleLinkageClusterNodePtr  = typename SingleLinkageClusterNode<IndexType, ValueType>::NodePtr;
 
     CondensedClusterNode(SingleLinkageClusterNodePtr single_linkage_cluster_node);
+
+    // The lambda value of a single linkage level: 1 / level, and infinity for a level of zero (duplicate samples, or
+    // samples whose core distances are zero), which is how the reference implementation scores a merge at no
+    // distance. Every positive level keeps its own lambda value, however small it is.
+    static constexpr auto lambda_of(const ValueType& level) -> ValueType {
+        return level > static_cast<ValueType>(0) ? static_cast<ValueType>(1) / level : common::infinity<ValueType>();
+    }
 
     bool is_leaf() const;
 
@@ -65,7 +72,7 @@ CondensedClusterNode<IndexType, ValueType>::CondensedClusterNode(
   : single_linkage_cluster_node_root_{single_linkage_cluster_node}
   , single_linkage_cluster_node_tip_{single_linkage_cluster_node}
   , lambda_min_{single_linkage_cluster_node_root_->has_parent()
-                    ? common::division(1, single_linkage_cluster_node_root_->parent_->level_)
+                    ? lambda_of(single_linkage_cluster_node_root_->parent_->level_)
                     : 0}
   , stability_{0}
   , is_selected_{false} {}

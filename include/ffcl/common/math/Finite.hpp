@@ -7,9 +7,9 @@
 // invalid pixel, and a clustering run over them has no meaningful answer.
 //
 // With `FFCL_VALIDATE_INPUT` on (the default) the tree build and the fitting entry points check the samples and
-// throw `std::invalid_argument` instead of walking non-finite values through the tree, the grid or the MST. With
-// the option off the check compiles to nothing and non-finite input is the caller's precondition. Search query
-// points and an indexer the caller built are not checked.
+// throw `std::invalid_argument` instead of walking non-finite values through the tree, the grid or the MST, and
+// the traversers check every query point. With the option off the check compiles to nothing and non-finite input
+// is the caller's precondition. A grid the caller built is not checked.
 //
 // The check reads the exponent bits rather than calling `std::isfinite`. Under `-ffast-math` (which `-Ofast`
 // implies) the compiler may assume that no value is NaN or infinite and folds `std::isfinite()` and

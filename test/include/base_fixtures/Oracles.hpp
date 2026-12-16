@@ -474,4 +474,243 @@ auto silhouette(const std::vector<T>& data, std::size_t n_features, const std::v
     return scores;
 }
 
+// HDBSCAN as the reference implementation (hdbscan, scikit-learn) writes it, step by step, in double: Prim's
+// spanning tree of the mutual reachability graph, the single linkage merges in order of weight, the condensed
+// tree of `_condense_tree`, the excess-of-mass (or leaf) selection of `_get_clusters` and the labelling of
+// `_do_labelling`. Lambda is 1 / distance, infinity at distance 0. Two FFCL conventions on top: clusters are
+// numbered 1, 2, ... by their smallest sample (0 is noise), and in leaf mode a tree that never splits returns the
+// root when `allow_single_cluster` is set (scikit-learn's code means to, but then discards it).
+//
+// Tied merge weights make the single linkage tree depend on the order the ties are taken in, in the reference
+// implementation as here, so a comparison is only meaningful on data without ties.
+template <typename T>
+auto hdbscan(const std::vector<T>& data,
+             std::size_t           n_features,
+             std::size_t           k,
+             std::size_t           min_cluster_size,
+             bool                  allow_single_cluster,
+             bool                  leaf_selection) -> std::vector<std::size_t> {
+    const auto n_samples = data.size() / n_features;
+    if (n_samples < 2) {
+        return std::vector<std::size_t>(n_samples, 0);
+    }
+    const auto infinity  = std::numeric_limits<double>::infinity();
+    const auto lambda_of = [infinity](double distance) { return distance > 0.0 ? 1.0 / distance : infinity; };
+
+    // Prim, keeping the edges
+    const auto cores   = core_distances(data, n_features, k);
+    auto       in_tree = std::vector<bool>(n_samples, false);
+    auto       best    = std::vector<double>(n_samples, infinity);
+    auto       from    = std::vector<std::size_t>(n_samples, 0);
+    auto       edges   = std::vector<std::tuple<double, std::size_t, std::size_t>>{};
+    best[0]            = 0.0;
+    for (std::size_t iteration = 0; iteration < n_samples; ++iteration) {
+        std::size_t next = n_samples;
+        for (std::size_t index = 0; index < n_samples; ++index) {
+            if (!in_tree[index] && (next == n_samples || best[index] < best[next])) {
+                next = index;
+            }
+        }
+        in_tree[next] = true;
+        if (iteration != 0) {
+            edges.emplace_back(best[next], from[next], next);
+        }
+        for (std::size_t index = 0; index < n_samples; ++index) {
+            const auto weight = mutual_reachability(data, n_features, cores, next, index);
+            if (!in_tree[index] && weight < best[index]) {
+                best[index] = weight;
+                from[index] = next;
+            }
+        }
+    }
+    std::ranges::stable_sort(edges, {}, [](const auto& edge) { return std::get<0>(edge); });
+
+    // single linkage: node n_samples + i is the i-th merge
+    struct Merge {
+        std::size_t left, right;
+        double      distance;
+        std::size_t size;
+    };
+    auto merges  = std::vector<Merge>{};
+    auto parent  = std::vector<std::size_t>(2 * n_samples - 1);
+    auto size_of = [&](std::size_t node) { return node < n_samples ? std::size_t{1} : merges[node - n_samples].size; };
+    std::iota(parent.begin(), parent.end(), std::size_t{0});
+    const auto find = [&parent](std::size_t node) {
+        while (parent[node] != node) {
+            node = parent[node] = parent[parent[node]];
+        }
+        return node;
+    };
+    for (const auto& [distance, left, right] : edges) {
+        const auto left_root  = find(left);
+        const auto right_root = find(right);
+        const auto node       = n_samples + merges.size();
+        merges.push_back({left_root, right_root, distance, size_of(left_root) + size_of(right_root)});
+        parent[left_root] = parent[right_root] = node;
+    }
+    const auto root = 2 * n_samples - 2;
+
+    // the condensed tree: rows (parent cluster, child, lambda, child size), clusters numbered from n_samples
+    struct Row {
+        std::size_t parent, child;
+        double      lambda;
+        std::size_t size;
+    };
+    auto rows               = std::vector<Row>{};
+    auto relabel            = std::vector<std::size_t>(2 * n_samples - 1, 0);
+    auto next_label         = n_samples + 1;
+    relabel[root]           = n_samples;
+    const auto leaves_below = [&](std::size_t node) {
+        auto leaves  = std::vector<std::size_t>{};
+        auto pending = std::vector<std::size_t>{node};
+        while (!pending.empty()) {
+            const auto current = pending.back();
+            pending.pop_back();
+            if (current < n_samples) {
+                leaves.push_back(current);
+            } else {
+                pending.push_back(merges[current - n_samples].left);
+                pending.push_back(merges[current - n_samples].right);
+            }
+        }
+        return leaves;
+    };
+    auto pending = std::vector<std::size_t>{root};
+    while (!pending.empty()) {
+        const auto node = pending.back();
+        pending.pop_back();
+        if (node < n_samples) {
+            continue;
+        }
+        const auto& merge       = merges[node - n_samples];
+        const auto  lambda      = lambda_of(merge.distance);
+        const auto  left_large  = size_of(merge.left) >= min_cluster_size;
+        const auto  right_large = size_of(merge.right) >= min_cluster_size;
+        if (left_large && right_large) {
+            for (const auto child : {merge.left, merge.right}) {
+                relabel[child] = next_label++;
+                rows.push_back({relabel[node], relabel[child], lambda, size_of(child)});
+                pending.push_back(child);
+            }
+            continue;
+        }
+        for (const auto child : {merge.left, merge.right}) {
+            const auto large = child == merge.left ? left_large : right_large;
+            if (large) {
+                relabel[child] = relabel[node];
+                pending.push_back(child);
+            } else {
+                for (const auto leaf : leaves_below(child)) {
+                    rows.push_back({relabel[node], leaf, lambda, 1});
+                }
+            }
+        }
+    }
+    const auto n_clusters = next_label - n_samples;
+
+    // stabilities: sum over a cluster's rows of (lambda - its birth lambda) * size, the root born at 0
+    auto birth = std::vector<double>(n_clusters, 0.0);
+    for (const auto& row : rows) {
+        if (row.child >= n_samples) {
+            birth[row.child - n_samples] = row.lambda;
+        }
+    }
+    auto stability = std::vector<double>(n_clusters, 0.0);
+    for (const auto& row : rows) {
+        stability[row.parent - n_samples] +=
+            (row.lambda - birth[row.parent - n_samples]) * static_cast<double>(row.size);
+    }
+    auto children = std::vector<std::vector<std::size_t>>(n_clusters);
+    for (const auto& row : rows) {
+        if (row.child >= n_samples) {
+            children[row.parent - n_samples].push_back(row.child - n_samples);
+        }
+    }
+    // selection: a child cluster always has a larger number than its parent
+    auto is_cluster           = std::vector<bool>(n_clusters, true);
+    is_cluster[0]             = allow_single_cluster;
+    const auto unselect_below = [&](std::size_t cluster) {
+        auto below = children[cluster];
+        while (!below.empty()) {
+            const auto current = below.back();
+            below.pop_back();
+            is_cluster[current] = false;
+            below.insert(below.end(), children[current].begin(), children[current].end());
+        }
+    };
+    if (!leaf_selection) {
+        for (std::size_t cluster = n_clusters; cluster-- > (allow_single_cluster ? 0 : 1);) {
+            auto subtree = 0.0;
+            for (const auto child : children[cluster]) {
+                subtree += stability[child];
+            }
+            if (subtree > stability[cluster]) {
+                is_cluster[cluster] = false;
+                stability[cluster]  = subtree;
+            } else {
+                unselect_below(cluster);
+            }
+        }
+    } else {
+        for (std::size_t cluster = 0; cluster < n_clusters; ++cluster) {
+            is_cluster[cluster] = children[cluster].empty() && (cluster != 0 || allow_single_cluster);
+        }
+    }
+    auto selected = std::vector<std::size_t>{};
+    for (std::size_t cluster = 0; cluster < n_clusters; ++cluster) {
+        if (is_cluster[cluster]) {
+            selected.push_back(cluster);
+        }
+    }
+
+    // labelling: every row whose child is not a selected cluster joins its parent
+    auto owner = std::vector<std::size_t>(n_samples + n_clusters);
+    std::iota(owner.begin(), owner.end(), std::size_t{0});
+    const auto owner_of = [&owner](std::size_t node) {
+        while (owner[node] != node) {
+            node = owner[node] = owner[owner[node]];
+        }
+        return node;
+    };
+    for (const auto& row : rows) {
+        if (row.child < n_samples || !is_cluster[row.child - n_samples]) {
+            owner[owner_of(row.child)] = owner_of(row.parent);
+        }
+    }
+    auto root_max_lambda = 0.0;
+    auto sample_lambda   = std::vector<double>(n_samples, 0.0);
+    for (const auto& row : rows) {
+        if (row.parent == n_samples) {
+            root_max_lambda = std::max(root_max_lambda, row.lambda);
+        }
+        if (row.child < n_samples) {
+            sample_lambda[row.child] = row.lambda;
+        }
+    }
+    auto cluster_of = std::vector<std::size_t>(n_samples, n_clusters);  // n_clusters: noise
+    for (std::size_t sample = 0; sample < n_samples; ++sample) {
+        const auto cluster = owner_of(sample) - n_samples;
+        if (cluster != 0) {
+            cluster_of[sample] = cluster;
+        } else if (selected.size() == 1 && allow_single_cluster && is_cluster[0] &&
+                   sample_lambda[sample] >= root_max_lambda) {
+            cluster_of[sample] = 0;
+        }
+    }
+    // FFCL numbers the clusters by their smallest sample
+    auto number = std::vector<std::size_t>(n_clusters + 1, 0);
+    auto labels = std::vector<std::size_t>(n_samples, 0);
+    auto next   = std::size_t{1};
+    for (std::size_t sample = 0; sample < n_samples; ++sample) {
+        if (cluster_of[sample] == n_clusters) {
+            continue;
+        }
+        if (number[cluster_of[sample]] == 0) {
+            number[cluster_of[sample]] = next++;
+        }
+        labels[sample] = number[cluster_of[sample]];
+    }
+    return labels;
+}
+
 }  // namespace ffcl::oracles

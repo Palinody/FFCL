@@ -7,6 +7,7 @@
 #include "ffcl/common/math/statistics/Statistics.hpp"
 
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 template <typename DataType>
@@ -212,6 +213,30 @@ TEST(MathStatisticsTest, LabelHistogram) {
 
     // an empty range has no bins
     EXPECT_TRUE(ffcl::common::math::statistics::label_histogram(std::span(labels).first(0)).empty());
+}
+
+// A negative label, such as the -1 noise label of a density clustering, counted into a bin far past the end of the
+// histogram (AddressSanitizer: heap-buffer-overflow); so did a label at or past a given bin count. Both throw.
+TEST(MathStatisticsTest, LabelHistogramRejectsLabelsOutsideTheBins) {
+    EXPECT_THROW(ffcl::common::math::statistics::label_histogram(std::vector<int>{0, -1, 1}), std::invalid_argument);
+    EXPECT_THROW(ffcl::common::math::statistics::label_histogram(std::vector<int>{0, -1, 1}, 4), std::invalid_argument);
+    EXPECT_THROW(ffcl::common::math::statistics::label_histogram(std::vector<std::size_t>{0, 4, 1}, 4),
+                 std::invalid_argument);
+
+    EXPECT_EQ(ffcl::common::math::statistics::label_histogram(std::vector<int>{0, 3, 1}, 4),
+              (std::vector<std::size_t>{1, 1, 0, 1}));
+}
+
+// normalize_min_max read the minimum and maximum of an empty range through its end (a null dereference for an empty
+// vector), and compared the two with ==, which -Werror=float-equal rejects, so it did not compile for floating point
+// values. An empty range normalizes to an empty vector.
+TEST(MathStatisticsTest, NormalizeMinMaxOfAnEmptyRangeIsEmpty) {
+    EXPECT_TRUE(ffcl::common::math::statistics::normalize_min_max(std::vector<double>{}).empty());
+
+    EXPECT_EQ(ffcl::common::math::statistics::normalize_min_max(std::vector<double>{2.0, 4.0, 3.0}),
+              (std::vector<double>{1.0, 0.0, 0.5}));
+    EXPECT_EQ(ffcl::common::math::statistics::normalize_min_max(std::vector<double>{3.0, 3.0}),
+              (std::vector<double>{0.5, 0.5}));
 }
 
 int main(int argc, char** argv) {

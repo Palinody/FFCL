@@ -55,7 +55,7 @@ class BoruvkasAlgorithm {
     static_assert(size_indices_span<IndicesSpanType>,
                   "BoruvkasAlgorithm: the indices must be a std::span of std::size_t.");
     static_assert(floating_samples_view<SamplesViewType>,
-                  "BoruvkasAlgorithm: the samples must be a samples view (rank-2 row-major std::mdspan) of a floating "
+                  "BoruvkasAlgorithm: the samples must be a samples view (rank-2 row-major ffcl::mdspan) of a floating "
                   "point type.");
 
     using EdgeType = datastruct::mst::Edge<IndexType, ValueType>;
@@ -162,6 +162,10 @@ class BoruvkasAlgorithm {
     // Measured at 6 threads: 16 per thread is 7 to 14% faster than 4 (dual-tree MST, leaf 40).
     static constexpr std::size_t kQueryNodesPerThread = 16;
 
+    // Every sample of the view is a vertex of the spanning tree, so the tree has to index all of them: one built
+    // over a subset leaves the others out of every search and the forest never connects them.
+    static void validate_every_sample_is_indexed(const Traverser& traverser);
+
     Options options_;
 };
 
@@ -173,6 +177,14 @@ template <search::traverser Traverser>
 BoruvkasAlgorithm<Traverser>& BoruvkasAlgorithm<Traverser>::set_options(const Options& options) {
     options_ = options;
     return *this;
+}
+
+template <search::traverser Traverser>
+void BoruvkasAlgorithm<Traverser>::validate_every_sample_is_indexed(const Traverser& traverser) {
+    if (traverser.samples_in_tree_order().size() != traverser.n_samples()) {
+        throw std::invalid_argument(
+            "FFCL: HDBSCAN needs a tree over every sample of its samples view, not over a subset of them.");
+    }
 }
 
 template <search::traverser Traverser>
@@ -266,6 +278,8 @@ auto BoruvkasAlgorithm<Traverser>::make_tree(ForwardedIndexer&& indexer) const {
 
     const auto traverser = Traverser(std::forward<ForwardedIndexer>(indexer));
 
+    validate_every_sample_is_indexed(traverser);
+
     // compute the core distances only if knn > 1 -> k_nearest_reachability_distance is activated
     if (options_.k_nearest_neighbors_ > 1) {
         const auto core_distances =
@@ -273,17 +287,29 @@ auto BoruvkasAlgorithm<Traverser>::make_tree(ForwardedIndexer&& indexer) const {
 
         // A Boruvka step halves the number of components at worst, so `n_samples` steps always suffice on finite
         // input. The bound is a safety net: a non-finite edge weight would otherwise leave the component count
-        // unchanged and spin here forever.
+        // unchanged and spin here forever, which is also why a step that merges nothing ends the loop.
         for (std::size_t step = 0; step <= traverser.n_samples() && mst_builder.n_components() > 1; ++step) {
+            const auto n_components = mst_builder.n_components();
             step_sequential(traverser, &core_distances, mst_builder);
+            // a step that merged nothing found no finite edge, and the next one would not either
+            if (mst_builder.n_components() == n_components) {
+                break;
+            }
         }
     } else {
         for (std::size_t step = 0; step <= traverser.n_samples() && mst_builder.n_components() > 1; ++step) {
+            const auto n_components = mst_builder.n_components();
             step_sequential(traverser, mst_builder);
+            // a step that merged nothing found no finite edge, and the next one would not either
+            if (mst_builder.n_components() == n_components) {
+                break;
+            }
         }
     }
     if (mst_builder.n_components() > 1) {
-        throw std::runtime_error("FFCL: Boruvka did not converge; the samples are not finite.");
+        throw std::runtime_error(
+            "FFCL: Boruvka did not converge; the samples are not finite or their squared distances overflow the "
+            "feature type.");
     }
     return std::move(mst_builder).minimum_spanning_tree();
 }
@@ -359,7 +385,8 @@ auto BoruvkasAlgorithm<Traverser>::merge_first_step_from_neighborhood(
         // neighbour. An edge that reaches that bound is proven to be the sample's shortest one.
         const auto lower_bound = std::max(nearest_squared, squared_core);
 
-        if (!(best_weight <= lower_bound)) {
+        // an infinite weight is no edge: the general steps decide what to do without one
+        if (!(best_weight <= lower_bound) || !(best_weight < common::infinity<ValueType>())) {
             return false;
         }
         edges.emplace_back(ffcl::datastruct::mst::make_edge(static_cast<IndexType>(sample_index),
@@ -483,6 +510,8 @@ auto BoruvkasAlgorithm<Traverser>::make_tree_2(
 
     const auto traverser = Traverser(std::forward<ForwardedIndexer>(indexer));
 
+    validate_every_sample_is_indexed(traverser);
+
     const auto neighborhood =
         datastruct::mst::make_squared_core_distance_neighborhood(traverser, options_.k_nearest_neighbors_);
 
@@ -520,24 +549,38 @@ auto BoruvkasAlgorithm<Traverser>::make_tree_2(
         // A Boruvka step halves the number of components at worst, so `n_samples` steps always suffice on finite
         // input; the bound is a safety net against a non-finite weight that never merges.
         for (std::size_t step = 0; step <= traverser.n_samples() && forest.n_components() > 1; ++step) {
+            const auto n_components = forest.n_components();
             step_dual_tree_parallel(traverser,
                                     squared_core_distances,
                                     query_nodes,
                                     edge_buffers,
                                     component_shortest_edges,
                                     forest);
+            // a step that merged nothing found no finite edge, and the next one would not either
+            if (forest.n_components() == n_components) {
+                break;
+            }
         }
         if (forest.n_components() > 1) {
-            throw std::runtime_error("FFCL: Boruvka did not converge; the samples are not finite.");
+            throw std::runtime_error(
+                "FFCL: Boruvka did not converge; the samples are not finite or their squared distances overflow the "
+                "feature type.");
         }
         return std::move(forest).minimum_spanning_tree();
     }
 #endif
     for (std::size_t step = 0; step <= traverser.n_samples() && forest.n_components() > 1; ++step) {
+        const auto n_components = forest.n_components();
         step_dual_tree_sequential(traverser, squared_core_distances, component_shortest_edges, forest);
+        // a step that merged nothing found no finite edge, and the next one would not either
+        if (forest.n_components() == n_components) {
+            break;
+        }
     }
     if (forest.n_components() > 1) {
-        throw std::runtime_error("FFCL: Boruvka did not converge; the samples are not finite.");
+        throw std::runtime_error(
+            "FFCL: Boruvka did not converge; the samples are not finite or their squared distances overflow the "
+            "feature type.");
     }
     return std::move(forest).minimum_spanning_tree();
 }

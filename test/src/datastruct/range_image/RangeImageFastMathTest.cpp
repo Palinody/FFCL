@@ -105,4 +105,19 @@ TEST(RangeImageFastMathTest, ANaNOptionIsRejected) {
     EXPECT_NO_THROW(segmentation.predict(image));
 }
 
+TEST(RangeImageFastMathTest, ANonFiniteSensorGeometryIsRejected) {
+    const auto nan      = buffer_with<double>(UINT64_C(0x7FF8000000000000));
+    const auto infinity = buffer_with<double>(UINT64_C(0x7FF0000000000000));
+
+    // the fields of view and the resolution
+    EXPECT_THROW((SensorGeometry{nan[1], 2.0 * kPi, 2.0 * kDegree}), std::invalid_argument);
+    EXPECT_THROW((SensorGeometry{4.0 * kDegree, nan[1], 2.0 * kDegree}), std::invalid_argument);
+    EXPECT_THROW((SensorGeometry{4.0 * kDegree, infinity[1], 2.0 * kDegree}), std::invalid_argument);
+    EXPECT_THROW((SensorGeometry{4.0 * kDegree, 2.0 * kPi, nan[1]}), std::invalid_argument);
+    // an elevation, in a ring table or as the top row
+    EXPECT_THROW((SensorGeometry{std::vector<double>{2.0 * kDegree, nan[1], -2.0 * kDegree}, 2.0 * kPi, 2.0 * kDegree}),
+                 std::invalid_argument);
+    EXPECT_THROW((SensorGeometry{4.0 * kDegree, 2.0 * kPi, 2.0 * kDegree, nan[1]}), std::invalid_argument);
+}
+
 }  // namespace

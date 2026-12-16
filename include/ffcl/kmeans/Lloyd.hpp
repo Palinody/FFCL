@@ -16,8 +16,9 @@ namespace ffcl {
 template <typename Samples>
 class Lloyd {
   public:
-    static_assert(floating_samples_view<Samples>,
-                  "Lloyd: the samples must be a samples view (rank-2 row-major std::mdspan) of a floating point type.");
+    static_assert(
+        floating_samples_view<Samples>,
+        "Lloyd: the samples must be a samples view (rank-2 row-major ffcl::mdspan) of a floating point type.");
 
     using SamplesViewType = Samples;
     using DataType        = feature_type_t<Samples>;
@@ -28,7 +29,11 @@ class Lloyd {
 
     Lloyd(const Lloyd&) = delete;
 
+    // The sum of the Euclidean distances from every sample to its centroid.
     auto total_deviation() const;
+
+    // The sum of the squared distances from every sample to its centroid: the k-means objective (inertia).
+    auto inertia() const;
 
     auto centroids() const -> const std::vector<DataType>&;
 
@@ -87,6 +92,11 @@ auto Lloyd<Samples>::centroids() const -> const std::vector<DataType>& {
 template <typename Samples>
 auto Lloyd<Samples>::total_deviation() const {
     return loss_;
+}
+
+template <typename Samples>
+auto Lloyd<Samples>::inertia() const {
+    return kmeans::utils::inertia(samples_, centroids_, buffers_ptr_->samples_to_nearest_centroid_indices_);
 }
 
 template <typename Samples>

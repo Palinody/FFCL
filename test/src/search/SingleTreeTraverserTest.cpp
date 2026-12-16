@@ -474,4 +474,41 @@ TEST(TreeTraverserTest, IntegralFeaturesMatchTheManhattanBruteForce) {
     }
 }
 
+// A ball wider than the square root of the feature type's maximum still holds every sample. The node test of the
+// radius walk squared the radius in the feature type: 65536 squared is 0 in 32 bits, so the walk pruned every
+// node but the query's own (and the square is undefined behaviour in a signed type).
+TEST(TreeTraverserTest, AnIntegralBallWiderThanTheSquareRootOfTheMaximumHoldsEverySample) {
+    using IntegerType = std::int32_t;
+
+    constexpr std::size_t kFeatures = 2;
+    constexpr std::size_t kSamples  = 200;
+
+    auto data = std::vector<IntegerType>(kSamples * kFeatures);
+    for (std::size_t index = 0; index < kSamples; ++index) {
+        data[index * kFeatures]     = static_cast<IntegerType>(index % 50);
+        data[index * kFeatures + 1] = static_cast<IntegerType>(index / 50);
+    }
+    const auto samples = ffcl::make_samples_view(data, kFeatures);
+    using Samples      = std::remove_cvref_t<decltype(samples)>;
+
+    auto every_index = std::vector<std::size_t>(kSamples);
+    std::iota(every_index.begin(), every_index.end(), std::size_t{0});
+
+    for (const auto& shape : every_shape(kSamples)) {
+        auto       indices  = every_index;
+        const auto searcher = ffcl::search::SingleTreeTraverser(
+            TreeOf<Samples>(std::span<std::size_t>(indices), samples, make_options<Samples>(shape)));
+
+        for (const auto radius : {IntegerType{65536}, IntegerType{100000}, std::numeric_limits<IntegerType>::max()}) {
+            for (const std::size_t query : {std::size_t{0}, kSamples - 1}) {
+                const auto ball = searcher(
+                    ffcl::search::buffer::Unsorted(ffcl::datastruct::bounds::Ball(searcher.features(query), radius)));
+                auto inside = ball.indices();
+                std::ranges::sort(inside);
+                EXPECT_EQ(inside, every_index) << describe(shape) << " radius " << radius << " query " << query;
+            }
+        }
+    }
+}
+
 }  // namespace

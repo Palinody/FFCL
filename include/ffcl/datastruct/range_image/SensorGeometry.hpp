@@ -16,11 +16,18 @@
 //
 // The rays are computed in double precision. Neighbouring rays of a high-resolution sensor are a fraction
 // of a milliradian apart, and single precision would lose their angle.
+//
+// The angles are checked on their bits (`is_finite_number`): under -ffast-math (which -Ofast implies) a
+// comparison alone lets a NaN field of view, resolution or elevation through. A resolution so fine that the
+// row or column count cannot be represented, or the pixel count overflows `std::size_t`, is rejected too.
+
+#include "ffcl/datastruct/range_image/RangeImage.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -140,6 +147,10 @@ class SensorGeometry {
     static auto uniform_elevations(double vertical_fov, double angular_resolution, double elevation_top)
         -> std::vector<double>;
 
+    // `span / step` rounded to the nearest count, for a finite positive span and step. A step tiny next to the
+    // span gives a quotient that `std::llround` cannot represent, which is rejected with `message`.
+    static auto step_count(double span, double step, const char* message) -> std::size_t;
+
     void initialize(bool allow_single_row);
 
     std::vector<double> elevations_;
@@ -199,14 +210,18 @@ inline auto SensorGeometry::full_turn(std::vector<double> elevations, double ang
 
 inline auto SensorGeometry::uniform_elevations(double vertical_fov, double angular_resolution, double elevation_top)
     -> std::vector<double> {
-    if (!(angular_resolution > 0.0) || !(vertical_fov > 0.0)) {
+    if (!is_finite_number(angular_resolution) || !is_finite_number(vertical_fov) || !(angular_resolution > 0.0) ||
+        !(vertical_fov > 0.0)) {
         throw std::invalid_argument("SensorGeometry: the vertical field of view and the resolution must be positive.");
     }
     if (vertical_fov > kPi) {
         throw std::invalid_argument("SensorGeometry: the vertical field of view is at most pi.");
     }
 
-    const auto n_rows = static_cast<std::size_t>(std::llround(vertical_fov / angular_resolution)) + 1;
+    const auto n_rows = step_count(vertical_fov,
+                                   angular_resolution,
+                                   "SensorGeometry: the resolution is too fine for the vertical field of view.") +
+                        1;
     const auto step   = n_rows > 1 ? vertical_fov / static_cast<double>(n_rows - 1) : 0.0;
 
     auto elevations = std::vector<double>(n_rows);
@@ -216,6 +231,15 @@ inline auto SensorGeometry::uniform_elevations(double vertical_fov, double angul
     return elevations;
 }
 
+inline auto SensorGeometry::step_count(double span, double step, const char* message) -> std::size_t {
+    // `std::llround` is defined below 2^63 only
+    const double quotient = span / step;
+    if (!is_finite_number(quotient) || !(quotient < 0x1p63)) {
+        throw std::invalid_argument(message);
+    }
+    return static_cast<std::size_t>(std::llround(quotient));
+}
+
 inline void SensorGeometry::initialize(bool allow_single_row) {
     if (elevations_.empty()) {
         throw std::invalid_argument("SensorGeometry: the elevation table must not be empty.");
@@ -223,23 +247,30 @@ inline void SensorGeometry::initialize(bool allow_single_row) {
     if (!allow_single_row && elevations_.size() < 2) {
         throw std::invalid_argument("SensorGeometry: the elevation table must have at least two rows.");
     }
-    if (!(angular_resolution_ > 0.0) || !(horizontal_fov_ > 0.0) || horizontal_fov_ > 2.0 * kPi + 1e-9) {
+    if (!is_finite_number(angular_resolution_) || !is_finite_number(horizontal_fov_) || !(angular_resolution_ > 0.0) ||
+        !(horizontal_fov_ > 0.0) || horizontal_fov_ > 2.0 * kPi + 1e-9) {
         throw std::invalid_argument(
             "SensorGeometry: the horizontal field of view and the resolution must be positive, and the field of "
             "view at most two pi.");
     }
 
     n_rows_    = elevations_.size();
-    n_columns_ = static_cast<std::size_t>(std::llround(horizontal_fov_ / angular_resolution_));
+    n_columns_ = step_count(horizontal_fov_,
+                            angular_resolution_,
+                            "SensorGeometry: the resolution is too fine for the horizontal field of view.");
     if (n_columns_ == 0) {
         throw std::invalid_argument("SensorGeometry: the horizontal field of view is narrower than one column.");
+    }
+    // `n_pixels()` is the product
+    if (n_columns_ > std::numeric_limits<std::size_t>::max() / n_rows_) {
+        throw std::invalid_argument("SensorGeometry: the pixel count does not fit std::size_t.");
     }
     column_step_   = horizontal_fov_ / static_cast<double>(n_columns_);
     wraps_columns_ = std::abs(horizontal_fov_ - 2.0 * kPi) < 1e-9;
 
     // every elevation inside the sphere
     for (const auto elevation : elevations_) {
-        if (!(elevation >= -0.5 * kPi - 1e-12) || !(elevation <= 0.5 * kPi + 1e-12)) {
+        if (!is_finite_number(elevation) || !(elevation >= -0.5 * kPi - 1e-12) || !(elevation <= 0.5 * kPi + 1e-12)) {
             throw std::invalid_argument("SensorGeometry: every elevation must be between -pi / 2 and pi / 2.");
         }
     }

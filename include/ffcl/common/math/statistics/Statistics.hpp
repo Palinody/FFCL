@@ -10,6 +10,8 @@
 #include <numeric>
 #include <ranges>
 #include <span>
+#include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -21,14 +23,19 @@ namespace ffcl::common::math::statistics {
 
 template <feature_value DataType = double, std::ranges::forward_range Range>
 std::vector<DataType> normalize_min_max(const Range& values) {
+    // an empty range has no minimum to read: minmax_element returns its end for both
+    if (std::ranges::empty(values)) {
+        return {};
+    }
     const auto [min_it, max_it] = std::ranges::minmax_element(values);
 
     const auto min_value  = *min_it;
     const auto max_value  = *max_it;
     const auto n_elements = static_cast<std::size_t>(std::ranges::distance(values));
 
-    // all the values are the same: distribute the weights equally
-    if (min_value == max_value) {
+    // all the values are the same: distribute the weights equally (not written with ==, which -Wfloat-equal
+    // rejects for floating point values)
+    if (!(min_value < max_value)) {
         return std::vector<DataType>(n_elements, 1.0 / n_elements);
     }
     auto result = std::vector<DataType>(n_elements);
@@ -121,7 +128,8 @@ auto find_nth_smallest_index_and_element(const Range& values, std::size_t n)
 
 // Histogram of integral labels. `n_bins` of zero means "one bin past the largest label", which is what the
 // silhouette method needs; a positive `n_bins` keeps every bin up to that count, including the empty ones at
-// the end, which is what the k-means cluster sizes need.
+// the end, which is what the k-means cluster sizes need. Throws `std::invalid_argument` for a negative label and
+// for a label at or past a positive `n_bins`: a label is a bin position.
 template <std::ranges::forward_range Labels>
 requires cluster_label<std::ranges::range_value_t<Labels>> auto label_histogram(const Labels& labels,
                                                                                 std::size_t   n_bins = 0)
@@ -134,6 +142,11 @@ requires cluster_label<std::ranges::range_value_t<Labels>> auto label_histogram(
     }
     auto histogram = std::vector<std::size_t>(n_bins);
     for (const auto& label : labels) {
+        // a negative label (the noise label of a density clustering, say) would count into a bin far past the end
+        if (std::cmp_less(label, 0) || std::cmp_greater_equal(label, n_bins)) {
+            throw std::invalid_argument("FFCL: the label " + std::to_string(label) + " is not a bin of a " +
+                                        std::to_string(n_bins) + "-bin histogram.");
+        }
         ++histogram[static_cast<std::size_t>(label)];
     }
     return histogram;

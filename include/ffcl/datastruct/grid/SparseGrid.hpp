@@ -14,13 +14,15 @@
 // The grid models the `indexer` and `radius_index` capabilities of <ffcl/search/Indexer.hpp>: the sample
 // range, `n_features`, `features` and a radius search. It has no k-nearest search, so it models no
 // `knn_index`. `build` returns false when the grid does not apply — more than `max_features` features, a
-// zero radius, or a padded grid whose keys would not fit in 64 bits — which is the caller's signal to use
-// a tree instead.
+// zero or infinite radius, a cell neighbourhood of more than `kMaxStencilOffsets` offsets, a padded grid whose keys
+// would not fit in 64 bits, or one whose rows or last axis would not fit in 32 — which is the caller's signal to use a
+// tree instead.
 
 #include "ffcl/common/Constraints.hpp"
 #include "ffcl/common/Views.hpp"
 
 #include "ffcl/common/algorithms/Sorting.hpp"
+#include "ffcl/common/math/Finite.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 
 #include "ffcl/datastruct/grid/CellAdjacency.hpp"
@@ -37,6 +39,7 @@
 #include <numeric>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -81,6 +84,10 @@ class SparseGrid {
     // Above this many cells of the padded grid the samples are bucketed with a radix sort instead of a
     // counting pass over every cell.
     static constexpr std::size_t kMaxTableCellCount = 1 << 16;
+
+    // Above this many cell offsets the stencil is not built and `build` returns false. At the default cell size
+    // that is 8 features and more (a reach of 4 cells, 9^8 offsets); 7 features have 7^7.
+    static constexpr std::size_t kMaxStencilOffsets = 1 << 24;
 
     struct Options {
         Options() = default;
@@ -136,7 +143,9 @@ class SparseGrid {
 
     // The `radius_index` capability: calls `visitor(neighbour_index)` for every sample strictly within
     // `squared_radius` of `sample_index`, the query sample included, and stops as soon as the visitor returns
-    // true. Returns whether it stopped.
+    // true. Returns whether it stopped. The cells and their adjacency reach the grid's own radius and no further,
+    // so `squared_radius` may be at most `squared_radius()`: a wider one (or a NaN) throws std::invalid_argument
+    // instead of missing the samples beyond that reach.
     template <typename Visitor>
     auto radius_search(std::size_t sample_index, double squared_radius, Visitor&& visitor) const -> bool;
 
@@ -261,7 +270,8 @@ auto SparseGrid<Samples>::build(const Samples& samples) -> bool {
             return false;
         }
     }
-    if (!(options_.radius_ > static_cast<DataType>(0))) {
+    // an infinite radius has no cell size: the cell width and the reach would be inf / inf
+    if (!(options_.radius_ > static_cast<DataType>(0)) || !common::is_finite_value(options_.radius_)) {
         return false;
     }
     samples_    = samples;
@@ -293,14 +303,18 @@ auto SparseGrid<Samples>::build(const Samples& samples) -> bool {
     }
 
     // An axis of 2^62 cells or more already cannot be keyed in 64 bits, and a non-finite extent would make the
-    // cast below undefined. Both fall back to the tree path.
+    // cast below undefined. Both fall back to the tree path, and so does an axis whose every coordinate is NaN
+    // (FFCL_VALIDATE_INPUT off): its bounds keep their sentinels, and the extent is negative.
     constexpr auto kMaxCellsPerAxis = 4611686018427387904.0;  // 2^62
 
     cells_.assign(n_features_, 1);
     for (std::size_t axis_index = 0; axis_index < n_features_; ++axis_index) {
-        const auto extent   = static_cast<double>(max_bound[axis_index]) - static_cast<double>(min_bound_[axis_index]);
+        // without samples the bounds keep their sentinels, whose difference is negative or infinite
+        const auto extent =
+            n_samples_ == 0 ? 0.0
+                            : static_cast<double>(max_bound[axis_index]) - static_cast<double>(min_bound_[axis_index]);
         const auto quotient = std::floor(extent / cell_width_);
-        if (!(quotient < kMaxCellsPerAxis)) {
+        if (!(quotient >= 0.0 && quotient < kMaxCellsPerAxis)) {
             return false;
         }
         const auto n_cells = static_cast<std::size_t>(quotient) + 1;
@@ -310,6 +324,15 @@ auto SparseGrid<Samples>::build(const Samples& samples) -> bool {
     reach_ = static_cast<std::size_t>(std::ceil(radius_d / cell_width_ - 1e-9));
     if (reach_ < 1) {
         reach_ = 1;
+    }
+    // The stencil enumerates every offset of [-reach, reach] on every axis. A `max_features` raised far above
+    // `kMaxGridFeatures` makes that count overflow or outgrow the tree it replaces, so the grid is refused there.
+    auto n_offsets = std::size_t{1};
+    for (std::size_t axis_index = 0; axis_index < n_features_; ++axis_index) {
+        n_offsets *= 2 * reach_ + 1;
+        if (n_offsets > kMaxStencilOffsets) {
+            return false;
+        }
     }
 
     // The margin: `reach` empty cells on both sides of every axis.
@@ -329,7 +352,9 @@ auto SparseGrid<Samples>::build(const Samples& samples) -> bool {
     last_cells_ = cells_[n_features_ - 1] + 2 * reach_;
     n_rows_     = total_cells / last_cells_;
 
-    if (n_rows_ > kNoCell) {
+    // A cell's row and its coordinate on the last axis are stored in 32 bits, and the row sweeps of the
+    // adjacency rely on the last-axis coordinates of a row being sorted, so neither may wrap.
+    if (n_rows_ > kNoCell || last_cells_ > kNoCell) {
         return false;
     }
 
@@ -377,6 +402,11 @@ template <typename Visitor>
 auto SparseGrid<Samples>::radius_search(const std::size_t sample_index,
                                         const double      squared_radius,
                                         Visitor&&         visitor) const -> bool {
+    // A NaN radius is tested on its bits: under -ffast-math the comparison alone would let it through.
+    if (!common::is_finite_value(squared_radius) || !(squared_radius <= options_.squared_radius_)) {
+        throw std::invalid_argument(
+            "FFCL: a grid answers radius searches up to the radius it was built with, not a wider one.");
+    }
     auto visitor_ref = std::forward<Visitor>(visitor);
 
     // the own cell first: its samples are the closest ones the grid can offer
@@ -422,7 +452,8 @@ auto SparseGrid<Samples>::key_of(const std::size_t sample_index) const -> std::u
         const auto quotient =
             (static_cast<double>(sample_features[axis_index]) - static_cast<double>(min_bound_[axis_index])) /
             cell_width_;
-        auto coordinate_index = quotient <= 0.0 ? std::size_t{0} : static_cast<std::size_t>(quotient);
+        // written so that a NaN coordinate (FFCL_VALIDATE_INPUT off) takes cell 0 instead of being converted
+        auto coordinate_index = quotient > 0.0 ? static_cast<std::size_t>(quotient) : std::size_t{0};
         if (coordinate_index >= cells_[axis_index]) {
             coordinate_index = cells_[axis_index] - 1;
         }

@@ -243,6 +243,148 @@ TEST(FasterPAMTest, AsManyMedoidsAsSamplesMakesEverySampleAMedoid) {
     }
 }
 
+// A medoid's duplicate is at distance zero from it, so the nearest-medoid tie between the two does not tell which
+// one is the medoid. A medoid must never be put at a second position, whatever the duplicates, the medoid count
+// and the start.
+template <typename T, template <typename> class Algorithm>
+void expect_distinct_medoids_on_duplicate_samples() {
+    // samples 0 and 1 coincide and are both medoids at the start
+    const auto pair_data = std::vector<T>{1, 4, 1, 4, 1, 0, 2, 0, 3, 0};
+    for (const bool precompute : {true, false}) {
+        const auto medoids = fit_from<T, Algorithm>(pair_data, 2, {1, 0, 2, 4}, precompute);
+        expect_valid_medoids<T>(medoids, 4, 5, "coinciding medoids, precompute " + std::to_string(precompute));
+    }
+    // three levels per feature on 11 samples: every sample has duplicates
+    for (const std::size_t n_features : {1, 2}) {
+        for (const std::uint64_t seed : {1u, 2u, 3u}) {
+            constexpr std::size_t kSamples = 11;
+
+            const auto data = oracles::lattice_samples<T>(kSamples, n_features, seed * 7 + n_features, 3);
+
+            for (std::size_t n_medoids = 2; n_medoids <= kSamples; ++n_medoids) {
+                const auto start = initial_medoids(kSamples, n_medoids, seed * 131 + n_medoids);
+                for (const bool precompute : {true, false}) {
+                    const auto label = std::to_string(n_features) + " features, " + std::to_string(n_medoids) +
+                                       " medoids, seed " + std::to_string(seed) + ", precompute " +
+                                       std::to_string(precompute);
+                    expect_valid_medoids<T>(fit_from<T, Algorithm>(data, n_features, start, precompute),
+                                            n_medoids,
+                                            kSamples,
+                                            label);
+                }
+            }
+        }
+    }
+}
+
+TEST(FasterPAMTest, MedoidsStayDistinctOnDuplicateSamples) {
+    expect_distinct_medoids_on_duplicate_samples<float, ffcl::FasterPAM>();
+    expect_distinct_medoids_on_duplicate_samples<double, ffcl::FasterPAM>();
+}
+
+TEST(FasterPAMTest, FasterMSCMedoidsStayDistinctOnDuplicateSamples) {
+    expect_distinct_medoids_on_duplicate_samples<float, ffcl::FasterMSC>();
+    expect_distinct_medoids_on_duplicate_samples<double, ffcl::FasterMSC>();
+}
+
+// Every single swap of `medoids`, scored in double: none lowers the total deviation (FasterPAM) by more than a
+// relative 1e-6, or raises the mean medoid silhouette (FasterMSC) by more than 1e-6.
+template <typename T>
+void expect_strict_local_optimum(const std::vector<T>&           data,
+                                 std::size_t                     n_features,
+                                 const std::vector<std::size_t>& medoids,
+                                 bool                            silhouette,
+                                 const std::string&              label) {
+    const auto n_samples = data.size() / n_features;
+
+    if (silhouette) {
+        const auto current = oracles::medoid_silhouette(data, n_features, medoids);
+        for (const auto& swapped : oracles::single_swaps(n_samples, medoids)) {
+            ASSERT_LE(oracles::medoid_silhouette(data, n_features, swapped), current + 1e-6)
+                << label << ": a swap still raises the medoid silhouette";
+        }
+        return;
+    }
+    const auto current = oracles::medoids_total_deviation(data, n_features, medoids);
+    for (const auto& swapped : oracles::single_swaps(n_samples, medoids)) {
+        ASSERT_GE(oracles::medoids_total_deviation(data, n_features, swapped), current * (1.0 - 1e-6))
+            << label << ": a swap still lowers the total deviation";
+    }
+}
+
+struct TiedStart {
+    std::vector<double>      data;
+    std::size_t              n_features;
+    std::vector<std::size_t> start;
+};
+
+// Ties are common on small or regular data: the two samples of a two-sample cluster are equally good medoids of
+// it. A tie must not be applied as an improvement. Rounding made some ties come out as tiny gains; the passes then
+// swapped back and forth between the tied medoids, the restart driver saw the medoids it started the pass with and
+// stopped, short of a local optimum. The starts below did that in float, double or both; the sweep covers more ties.
+template <typename T, template <typename> class Algorithm>
+void expect_local_optimum_on_tied_data(bool silhouette, const std::vector<TiedStart>& tied_starts) {
+    for (std::size_t case_index = 0; case_index < tied_starts.size(); ++case_index) {
+        const auto& [values, n_features, start] = tied_starts[case_index];
+
+        const auto data = std::vector<T>(values.begin(), values.end());
+        for (const bool precompute : {true, false}) {
+            const auto label   = "case " + std::to_string(case_index) + ", precompute " + std::to_string(precompute);
+            const auto medoids = fit_from<T, Algorithm>(data, n_features, start, precompute);
+            expect_valid_medoids<T>(medoids, start.size(), data.size() / n_features, label);
+            expect_strict_local_optimum(data, n_features, medoids, silhouette, label);
+        }
+    }
+    // Lattice data with few levels per feature: many equal distances. For the medoid silhouette the rows are
+    // distinct: two medoids at the same coordinates make a 0 / 0 ratio, which FasterMSC counts as 0 and the oracle
+    // as a silhouette of 0, so the two would not agree on what a local optimum is.
+    for (std::uint64_t seed = 0; seed < 120; ++seed) {
+        const std::size_t n_samples  = 5 + seed % 5;
+        const std::size_t n_features = 1 + seed % 3;
+        const std::size_t n_medoids  = 2 + seed % (n_samples - 2);
+
+        const auto data =
+            silhouette
+                ? oracles::distinct_lattice_samples<T>(n_samples, n_features, 1000 + seed, n_features == 1 ? 12 : 4)
+                : oracles::lattice_samples<T>(n_samples, n_features, 1000 + seed, 3 + seed % 3);
+        const auto start = initial_medoids(n_samples, n_medoids, 2000 + seed);
+        const auto label = "lattice seed " + std::to_string(seed);
+
+        const auto medoids = fit_from<T, Algorithm>(data, n_features, start, true);
+        expect_valid_medoids<T>(medoids, n_medoids, n_samples, label);
+        expect_strict_local_optimum(data, n_features, medoids, silhouette, label);
+    }
+}
+
+// clang-format off
+const auto kPAMTiedStarts = std::vector<TiedStart>{
+    {{4, 3, 0, 4, 2, 4, 2, 1}, 2, {0, 1}},
+    {{3.8199080408461068, 2.0738221833846961, 4.8483956974291367, 4.6652122856248681, 1.4492072093127022,
+      4.9003522221358677, 0.13026113158532007, 0.71793942343083328, 4.4616962103060276, 3.4734993571624893,
+      3.6687088149649165, 0.11935027115781309, 1.7417496471197016, 2.3834987714174574, 1.1585382557543404,
+      1.0090829197964251, 0.49242086227501974, 2.1970291091472993}, 2, {5, 6, 8}},
+    {{1, 3, 4, 0, 2, 3, 0, 3, 4, 1, 0, 2, 2, 4, 3, 4, 3, 0}, 2, {6, 5, 2}},
+    {{0, 2, 3, 4, 4, 2, 4, 0, 2, 1, 2, 2, 1, 2}, 2, {6, 1, 0, 4}},
+};
+
+const auto kMSCTiedStarts = std::vector<TiedStart>{
+    {{4, 1, 4, 3, 2, 4, 1, 4, 2, 3, 3, 1, 3, 3}, 2, {3, 5, 6, 2, 1}},
+    {{0, 0, 0, 3, 3, 3, 3, 0, 3, 3, 0, 0, 2, 1, 0, 3, 1, 3, 0, 3, 3, 1, 1, 0, 3, 0, 1}, 3, {1, 7, 8, 3, 0}},
+    {{4, 0, 2, 0, 1, 5, 4, 0, 5, 1, 1, 1, 5, 0, 5, 4, 3, 0, 5, 1, 2}, 3, {2, 6, 3, 5, 0}},
+    {{1, 2, 2, 1, 2, 1, 2, 1, 0, 2, 2, 0, 0, 0, 0, 0, 1, 2, 0, 0, 1}, 3, {3, 2, 6, 1, 4}},
+};
+// clang-format on
+
+TEST(FasterPAMTest, TiesDoNotStopTheSwapsShortOfALocalOptimum) {
+    expect_local_optimum_on_tied_data<float, ffcl::FasterPAM>(false, kPAMTiedStarts);
+    expect_local_optimum_on_tied_data<double, ffcl::FasterPAM>(false, kPAMTiedStarts);
+}
+
+TEST(FasterPAMTest, FasterMSCTiesDoNotStopTheSwapsShortOfALocalOptimum) {
+    expect_local_optimum_on_tied_data<float, ffcl::FasterMSC>(true, kMSCTiedStarts);
+    expect_local_optimum_on_tied_data<double, ffcl::FasterMSC>(true, kMSCTiedStarts);
+}
+
 // A random start (the default) still ends in a swap-local optimum, whatever the draw, and n_init restarts keep
 // the best of theirs: never worse than what the first restart alone would give is not checkable without the
 // seed, but the result is a local optimum either way.

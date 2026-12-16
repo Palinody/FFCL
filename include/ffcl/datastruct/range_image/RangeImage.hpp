@@ -212,7 +212,12 @@ class RangeImageView {
             throw std::invalid_argument(
                 "RangeImageView: the buffer must hold a whole number of rows of `n_columns` values.");
         }
-        return static_cast<Index>(n_values / static_cast<std::size_t>(n_columns));
+        // the row count is checked before it is narrowed to the index type, which would wrap it
+        const auto n_rows = n_values / static_cast<std::size_t>(n_columns);
+        if (n_rows > static_cast<std::size_t>(std::numeric_limits<Index>::max())) {
+            throw std::invalid_argument("RangeImageView: the pixel count does not fit in the index type.");
+        }
+        return static_cast<Index>(n_rows);
     }
 
     static auto checked_scale(const double& scale) -> double {

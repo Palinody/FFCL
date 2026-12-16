@@ -14,12 +14,12 @@
 namespace ffcl::common::math::linear_algebra {
 
 // The transpose of a samples view without copying anything: the same buffer seen column-major
-// (`std::layout_left`), with the two extents (and their static values) swapped. Element (feature, sample) of the
+// (`ffcl::layout_left`), with the two extents (and their static values) swapped. Element (feature, sample) of the
 // result is element (sample, feature) of the input.
 template <samples_view Samples>
 constexpr auto transposed_view(const Samples& samples) {
-    using Extents = std::extents<std::size_t, static_n_features_v<Samples>, static_n_samples_v<Samples>>;
-    using View    = std::mdspan<typename Samples::element_type, Extents, std::layout_left>;
+    using Extents = ffcl::extents<std::size_t, static_n_features_v<Samples>, static_n_samples_v<Samples>>;
+    using View    = ffcl::mdspan<typename Samples::element_type, Extents, ffcl::layout_left>;
 
     return View(samples.data_handle(), Extents(n_features(samples), n_samples(samples)));
 }

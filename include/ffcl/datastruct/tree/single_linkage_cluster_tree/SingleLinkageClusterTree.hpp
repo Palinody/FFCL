@@ -12,6 +12,7 @@
 #include <memory>
 #include <numeric>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <cstdio>
@@ -69,7 +70,10 @@ class SingleLinkageClusterTree {
             return *this;
         }
 
-        ValueType   cut_level_        = common::infinity<ValueType>();
+        // The flat clustering keeps every merge at a distance up to and including `cut_level_` and cuts every merge
+        // above it: each node at or below the cut whose parent is above it (or which is the root) is one cluster.
+        ValueType cut_level_ = common::infinity<ValueType>();
+        // A cluster of fewer samples is noise.
         std::size_t min_cluster_size_ = 1;
     };
 
@@ -157,7 +161,24 @@ template <typename IndexType, typename ValueType>
 auto SingleLinkageClusterTree<IndexType, ValueType>::extract_flat_clusters() const {
     auto flat_cluster = std::vector<ClusterIndexType>(root_->size());
 
-    preorder_traversal_single_linkage_clustering(root_->representative_, root_, flat_cluster);
+    preorder_traversal_single_linkage_clustering(static_cast<ClusterIndexType>(root_->representative_ + 1),
+                                                 root_,
+                                                 flat_cluster);
+
+    // The traversal labels a cluster with its representative + 1, so that 0 stays the noise label even for the
+    // cluster whose representative is sample 0. The clusters are renumbered 1, 2, ... by their smallest sample
+    // index, as the condensed cluster tree does, so the labels do not depend on the union-find representatives.
+    auto canonical_label = std::vector<ClusterIndexType>(flat_cluster.size() + 1, ClusterIndexType{0});
+    auto next_label      = ClusterIndexType{1};
+    for (auto& label : flat_cluster) {
+        if (label != ClusterIndexType{0}) {
+            auto& renumbered = canonical_label[static_cast<std::size_t>(label)];
+            if (renumbered == ClusterIndexType{0}) {
+                renumbered = next_label++;
+            }
+            label = renumbered;
+        }
+    }
 
     return flat_cluster;
 }
@@ -172,14 +193,18 @@ void SingleLinkageClusterTree<IndexType, ValueType>::preorder_traversal_single_l
     ClusterIndexType                   cluster_label,
     const SingleLinkageClusterNodePtr& single_linkage_cluster_node,
     std::vector<ClusterIndexType>&     flat_cluster) const {
-    // Consider updating the cluster label for the descendant nodes only at or above the desired cut level;
-    // below it the same label is used for every descendant.
+    // A node at or below the cut level whose parent is above it, or which is the root, is the top of one flat
+    // cluster: it hands its own label to every descendant. A node above the cut belongs to no cluster, and a node
+    // below the top of its cluster keeps the label it was handed.
     const auto label_of = [this](const SingleLinkageClusterNodePtr& node, ClusterIndexType label) {
-        if (node->level_ >= options_.cut_level_) {
+        const bool is_below_the_cut    = !(node->level_ > options_.cut_level_);
+        const bool is_top_of_a_cluster = !node->has_parent() || node->parent_->level_ > options_.cut_level_;
+
+        if (is_below_the_cut && is_top_of_a_cluster) {
             // noise if the node is the parent of fewer than `min_cluster_size` leaves, else the label at
             // this level
             return node->size() < options_.min_cluster_size_ ? ClusterIndexType{0}
-                                                             : static_cast<ClusterIndexType>(node->representative_);
+                                                             : static_cast<ClusterIndexType>(node->representative_ + 1);
         }
         return label;
     };
@@ -249,12 +274,21 @@ void SingleLinkageClusterTree<IndexType, ValueType>::print() const {
 
 template <typename IndexType, typename ValueType>
 void SingleLinkageClusterTree<IndexType, ValueType>::print_node(const SingleLinkageClusterNodePtr& node) const {
-    std::cout << "representative "
-              << "(" << node->level_ << "): " << node->representative_ << "\n---\n";
+    // A pre-order walk with its own stack, the left subtree first: on chained data the tree is as deep as it has
+    // samples, and one call per level overflowed the call stack.
+    auto pending = std::vector<SingleLinkageClusterNodePtr>{node};
 
-    if (!node->is_leaf()) {
-        print_node(node->left_);
-        print_node(node->right_);
+    while (!pending.empty()) {
+        const auto current = pending.back();
+        pending.pop_back();
+
+        std::cout << "representative "
+                  << "(" << current->level_ << "): " << current->representative_ << "\n---\n";
+
+        if (!current->is_leaf()) {
+            pending.push_back(current->right_);
+            pending.push_back(current->left_);
+        }
     }
 }
 
@@ -262,20 +296,39 @@ template <typename IndexType, typename ValueType>
 void SingleLinkageClusterTree<IndexType, ValueType>::serialize(
     const SingleLinkageClusterNodePtr&          node,
     rapidjson::Writer<rapidjson::StringBuffer>& writer) const {
-    writer.StartObject();
-    {
-        node->serialize(writer);
+    // Every node is an object with its own fields and, unless it is a leaf, a "left" and a "right" object. The walk
+    // keeps the path of open nodes on its own stack, with whether their right subtree was entered, instead of one
+    // call per level, which overflowed the call stack on a tree as deep as it has samples.
+    auto open_nodes = std::vector<std::pair<SingleLinkageClusterNodePtr, bool>>{};
+    auto next       = node;
 
-        // continue the recursion if the current node is not leaf
-        if (!node->is_leaf()) {
-            writer.String("left");
-            serialize(node->left_, writer);
+    while (true) {
+        if (next) {
+            writer.StartObject();
+            next->serialize(writer);
 
+            if (!next->is_leaf()) {
+                writer.String("left");
+                open_nodes.emplace_back(next, false);
+                next = next->left_;
+                continue;
+            }
+            writer.EndObject();
+            next = nullptr;
+        }
+        if (open_nodes.empty()) {
+            break;
+        }
+        auto& [open_node, right_entered] = open_nodes.back();
+        if (!right_entered) {
+            right_entered = true;
             writer.String("right");
-            serialize(node->right_, writer);
+            next = open_node->right_;
+        } else {
+            writer.EndObject();
+            open_nodes.pop_back();
         }
     }
-    writer.EndObject();
 }
 
 template <typename IndexType, typename ValueType>

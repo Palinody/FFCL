@@ -152,10 +152,11 @@ class StaticBuffer {
         return DistanceType{};
     }
 
-    // Whether a box can still hold a candidate that improves a full buffer: the squared distance from the query to
-    // the closest point of the box, against the squared bound the buffer ranks by. This is the box-to-point lower
-    // bound the single-tree traversal prunes a sibling subtree with. It dominates the split-plane test, because
-    // the gap along the cut axis is one term of the sum and a node's box is tight.
+    // Whether a box can still hold a candidate that improves the buffer. A buffer with room left always can; a full
+    // one compares the squared distance from the query to the closest point of the box against the squared bound
+    // it ranks by. This is the box-to-point lower bound the single-tree traversal prunes a sibling subtree with.
+    // It dominates the split-plane test, because the gap along the cut axis is one term of the sum and a node's
+    // box is tight.
     //
     // Out of line on purpose: it is reached once per sibling test that survives the plane test, and inlined into the
     // recursive traversal its loop costs the 2- and 3-feature paths, which never call it, about 6% by register
@@ -164,6 +165,12 @@ class StaticBuffer {
     [[gnu::noinline]] bool can_improve(const Box& box) const {
         if (!has_capacity()) {
             return false;
+        }
+        // Not full: the ranking does not prune yet, and the furthest ranking is still the unreachable sentinel,
+        // the type's largest value, whose square in the union-find comparison below overflows an integer type.
+        // The traversal only asks a full buffer; this keeps a direct call defined.
+        if (remaining_capacity()) {
+            return true;
         }
         const auto squared_lower_bound = datastruct::bounds::squared_min_distance(centroid(), box);
 
@@ -223,12 +230,13 @@ class StaticBuffer {
 
     // Admission and insertion of one candidate. The square root is only taken for a candidate that is actually
     // kept, so a rejected candidate costs no square root.
+    //
+    // A capacity of zero is rejected by the same test as a full buffer: it has no room left and is empty, so
+    // the first candidate never enters. Testing it here rather than in a separate `has_capacity()` branch keeps
+    // the per-candidate path at the two loads it already made; the branch cost 7% on the 1-feature radius row.
     void try_update_static_buffers(const IndexType& index_candidate, const DistanceType& ranking_candidate) {
-        if (!has_capacity()) {
-            return;
-        }
         // reject on the ranking value before the square root
-        if (size() && !remaining_capacity() && !(ranking_candidate < furthest_ranking_)) {
+        if (!remaining_capacity() && (empty() || !(ranking_candidate < furthest_ranking_))) {
             return;
         }
         insert_candidate(index_candidate, ranking_candidate, ranking_to_distance(ranking_candidate));
@@ -241,8 +249,12 @@ class StaticBuffer {
     // the query) fixes it at compile time; otherwise, for the buffers that hoist the dispatch, the run-time count
     // is dispatched on once per leaf. Dispatching per candidate instead put a branch and a feature-count check in
     // the loop the searches spend most of their time in.
+    //
+    // Out of line on purpose: inlined into the recursive traversal, the unrolled kernel of every feature count
+    // becomes part of the recursion's frame and the traversal spills the leaf's span pointers around each insert
+    // call. On the 1-feature radius row that cost 1% of the row.
     template <indices_span Indices, samples_view Samples>
-    void scan_indices(const Indices& indices, const Samples& samples) {
+    [[gnu::noinline]] void scan_indices(const Indices& indices, const Samples& samples) {
         assert(bound_.n_features() == n_features(samples));
 
         constexpr auto kStaticNFeatures =
@@ -357,12 +369,11 @@ class StaticBuffer {
     }
 
   private:
+    // `try_update_static_buffers` has already rejected a buffer with no capacity, so this keeps whatever it is
+    // given.
     void insert_candidate(const IndexType&    index_candidate,
                           const DistanceType& ranking_candidate,
                           const DistanceType& distance_candidate) {
-        if (!has_capacity()) {
-            return;
-        }
         // the first candidate is always kept
         if (!size()) {
             closest_index_    = index_candidate;

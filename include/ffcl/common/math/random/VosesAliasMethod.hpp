@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstddef>  // std::size_t
+#include <functional>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -25,9 +26,10 @@ class VosesAliasMethod {
 
     VosesAliasMethod(const VosesAliasMethod&) = delete;
 
-    inline std::size_t sample();
+    // One index drawn from `engine`, the calling thread's engine by default.
+    inline std::size_t sample(EngineType& engine = thread_local_engine());
 
-    inline std::size_t operator()();
+    inline std::size_t operator()(EngineType& engine = thread_local_engine());
 
   private:
     void init(const std::vector<Weight>& weights);
@@ -104,14 +106,14 @@ void VosesAliasMethod<Weight>::init(const std::vector<Weight>& weights) {
 }
 
 template <typename Weight>
-std::size_t VosesAliasMethod<Weight>::sample() {
-    const auto random_index = static_cast<std::size_t>(n_weights_ * rand_());
-    return rand_() < probabilities_[random_index] ? random_index : alias_[random_index];
+std::size_t VosesAliasMethod<Weight>::sample(EngineType& engine) {
+    const auto random_index = static_cast<std::size_t>(n_weights_ * rand_(engine));
+    return rand_(engine) < probabilities_[random_index] ? random_index : alias_[random_index];
 }
 
 template <typename Weight>
-std::size_t VosesAliasMethod<Weight>::operator()() {
-    return sample();
+std::size_t VosesAliasMethod<Weight>::operator()(EngineType& engine) {
+    return sample(engine);
 }
 
 }  // namespace ffcl::common::math::random

@@ -44,11 +44,11 @@ static_assert(ffcl::samples_view<DynamicView> && ffcl::samples_view<FeatureView>
 static_assert(ffcl::floating_samples_view<FeatureView> && ffcl::tree_samples_view<ffcl::SamplesView<int>>);
 static_assert(!ffcl::floating_samples_view<ffcl::SamplesView<int>> &&
               !ffcl::tree_samples_view<ffcl::SamplesView<unsigned>>);
-static_assert(!ffcl::samples_view<std::mdspan<float, std::dextents<std::size_t, 2>, std::layout_left>>);  // columns
-static_assert(!ffcl::samples_view<std::mdspan<float, std::dextents<std::size_t, 3>>>);                    // rank 3
-static_assert(!ffcl::samples_view<std::mdspan<bool, std::dextents<std::size_t, 2>>>);                     // bool
+static_assert(!ffcl::samples_view<ffcl::mdspan<float, ffcl::dextents<std::size_t, 2>, ffcl::layout_left>>);  // columns
+static_assert(!ffcl::samples_view<ffcl::mdspan<float, ffcl::dextents<std::size_t, 3>>>);                     // rank 3
+static_assert(!ffcl::samples_view<ffcl::mdspan<bool, ffcl::dextents<std::size_t, 2>>>);                      // bool
 static_assert(
-    !ffcl::samples_view<std::mdspan<float, std::extents<std::size_t, std::dynamic_extent, 0>>>);  // 0 features
+    !ffcl::samples_view<ffcl::mdspan<float, ffcl::extents<std::size_t, std::dynamic_extent, 0>>>);  // 0 features
 static_assert(!ffcl::samples_view<std::span<const float>>);
 static_assert(ffcl::static_n_features_v<FeatureView> == 3 && ffcl::static_n_samples_v<StaticView> == 100);
 static_assert(ffcl::static_n_features_v<DynamicView> == ffcl::dynamic_extent);

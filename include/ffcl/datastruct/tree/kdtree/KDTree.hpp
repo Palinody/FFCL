@@ -272,22 +272,7 @@ auto KDTree<Indices, Samples>::make_validated_bound(const IndicesSpanType& indic
         if (indices.empty()) {
             return bound;
         }
-        auto diameter = std::uintmax_t{0};
-
-        for (const auto& segment : bound) {
-            const auto extent =
-                static_cast<std::uintmax_t>(segment.upper_bound()) - static_cast<std::uintmax_t>(segment.lower_bound());
-
-            if (diameter > std::numeric_limits<std::uintmax_t>::max() - extent) {
-                throw std::invalid_argument(
-                    "FFCL: the samples' Manhattan diameter is too large to square in the feature type. Use a wider "
-                    "feature type or floating point.");
-            }
-            diameter += extent;
-        }
-        const auto maximum = static_cast<std::uintmax_t>(std::numeric_limits<DataType>::max());
-
-        if (diameter != 0 && diameter > maximum / diameter) {
+        if (!bounds::squared_manhattan_diameter_fits(bound)) {
             throw std::invalid_argument(
                 "FFCL: the samples' squared Manhattan distance overflows the feature type. Use a wider feature type "
                 "or floating point.");

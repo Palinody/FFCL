@@ -4,6 +4,7 @@
 #include "ffcl/common/Views.hpp"
 #include "ffcl/common/math/heuristics/Distances.hpp"
 #include "ffcl/common/math/random/Distributions.hpp"
+#include "ffcl/common/math/random/Engine.hpp"
 #include "ffcl/common/math/random/Sampling.hpp"
 #include "ffcl/kmeans/KMeansUtils.hpp"
 
@@ -30,8 +31,12 @@ namespace ffcl::kmeansplusplus {
 // from the total the target was drawn against. A zero weight is never drawn, even when rounding leaves the
 // target at the very top of the range: the last positive weight is returned then, not the last index, which
 // may be a sample already chosen as a centroid.
+//
+// Every function of this file draws from `engine`, the calling thread's engine by default.
 template <typename DataType>
-auto draw_weighted_index(const std::vector<DataType>& weights) -> std::size_t {
+auto draw_weighted_index(const std::vector<DataType>&      weights,
+                         common::math::random::EngineType& engine = common::math::random::thread_local_engine())
+    -> std::size_t {
     static_assert(std::is_floating_point_v<DataType>, "Weights must be floating point.");
 
     if (weights.empty()) {
@@ -44,9 +49,9 @@ auto draw_weighted_index(const std::vector<DataType>& weights) -> std::size_t {
     }
     // every weight is zero: nothing to be proportional to, so draw uniformly
     if (!(total > 0.0)) {
-        return common::math::random::uniform_distribution<std::size_t>(0, weights.size() - 1)();
+        return common::math::random::uniform_distribution<std::size_t>(0, weights.size() - 1)(engine);
     }
-    const auto target = common::math::random::uniform_distribution<double>(0.0, total)();
+    const auto target = common::math::random::uniform_distribution<double>(0.0, total)(engine);
 
     auto        running_sum   = 0.0;
     std::size_t last_drawable = 0;
@@ -69,8 +74,11 @@ auto draw_weighted_index(const std::vector<DataType>& weights) -> std::size_t {
 // probability proportional to the squared distance from each sample to its nearest centroid already chosen.
 // Returns the `n_centroids` centroids one after the other, `n_features` values each.
 template <floating_samples_view Samples>
-auto make_centroids(const Samples& samples, std::size_t n_centroids) -> std::vector<feature_type_t<Samples>> {
-    auto centroids = common::math::random::select_random_sample(samples);
+auto make_centroids(const Samples&                    samples,
+                    std::size_t                       n_centroids,
+                    common::math::random::EngineType& engine = common::math::random::thread_local_engine())
+    -> std::vector<feature_type_t<Samples>> {
+    auto centroids = common::math::random::select_random_sample(samples, engine);
 
     for (std::size_t centroid_index = 1; centroid_index < n_centroids; ++centroid_index) {
         // recompute the distances from each sample to its closest centroid
@@ -84,7 +92,7 @@ auto make_centroids(const Samples& samples, std::size_t n_centroids) -> std::vec
             return distance * distance;
         });
         // draw the next centroid with probability proportional to the squared distance
-        const auto random_index = draw_weighted_index(squared_distances);
+        const auto random_index = draw_weighted_index(squared_distances, engine);
 
         const auto sample = row(samples, random_index);
         centroids.insert(centroids.end(), sample.begin(), sample.end());
@@ -96,9 +104,12 @@ auto make_centroids(const Samples& samples, std::size_t n_centroids) -> std::vec
 // faster, since it compares every sample with a single centroid, but it does not account for the overall
 // distribution of the centroids already chosen.
 template <floating_samples_view Samples>
-auto make_centroids_from_previous_centroid(const Samples& samples, std::size_t n_centroids)
+auto make_centroids_from_previous_centroid(
+    const Samples&                    samples,
+    std::size_t                       n_centroids,
+    common::math::random::EngineType& engine = common::math::random::thread_local_engine())
     -> std::vector<feature_type_t<Samples>> {
-    auto previous_centroid = common::math::random::select_random_sample(samples);
+    auto previous_centroid = common::math::random::select_random_sample(samples, engine);
 
     auto centroids = previous_centroid;
 
@@ -107,7 +118,7 @@ auto make_centroids_from_previous_centroid(const Samples& samples, std::size_t n
         auto previous_centroid_distances =
             kmeans::utils::samples_to_nearest_centroid_distances(samples, previous_centroid);
         // draw the next centroid with probability proportional to the distance
-        const auto random_index = draw_weighted_index(previous_centroid_distances);
+        const auto random_index = draw_weighted_index(previous_centroid_distances, engine);
 
         const auto sample = row(samples, random_index);
         std::ranges::copy(sample, previous_centroid.begin());

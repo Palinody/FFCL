@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "ffcl/search/ClosestPairOfSamples.hpp"
+#include "ffcl/search/DualTreeTraverser.hpp"
 #include "ffcl/search/SingleTreeTraverser.hpp"
 #include "ffcl/search/buffer/Unsorted.hpp"
 #include "ffcl/search/buffer/WithMemory.hpp"
@@ -9,6 +10,7 @@
 #include "base_fixtures/ClusteringFixtures.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <span>
 #include <type_traits>
 #include <unordered_set>
@@ -129,13 +131,15 @@ TEST(SearchTest, WithUnionFindBufferSkipsSameComponentSamples) {
     EXPECT_NEAR(buffer.closest_distance(), std::sqrt(dType{2 * 9 * 9}), 1e-3f);  // (0,0) -> (9,9)
 }
 
-// The dual-tree traversal is the accelerated path of the Boruvka step: on a fixture this small it
-// must agree with the brute-force answer.
-TEST(SearchTest, BruteForceShortestEdgeIsExact) {
+// The dual-tree traversal is the accelerated path of the Boruvka step: on a fixture this small it must agree
+// with the brute-force answer. The two squares are two components, and the shortest edge out of each is the
+// bridge between them, whatever the leaf size.
+TEST(SearchTest, DualTreeShortestEdgeMatchesTheBruteForce) {
     auto&      data       = Fixture::two_blobs();
     const auto n_features = std::size_t{2};
+    const auto n_samples  = data.size() / n_features;
 
-    // disjoint sets: over a single set the traversal legitimately pairs a sample with itself
+    // disjoint sets: over a single set the brute force would pair a sample with itself
     auto query_indices     = Fixture::make_indices(4);
     auto reference_indices = std::vector<std::size_t>{4, 5, 6, 7};
 
@@ -146,7 +150,31 @@ TEST(SearchTest, BruteForceShortestEdgeIsExact) {
                                                                 ffcl::make_samples_view(data, n_features));
 
     // the closest cross-square pair is (.5,.5) -> (9,9) at sqrt(144.5)
-    EXPECT_NEAR(std::get<2>(brute_force), 12.020815280171307, 1e-4);
+    ASSERT_NEAR(std::get<2>(brute_force), 12.020815280171307, 1e-4);
+
+    auto union_find = ffcl::datastruct::UnionFind<std::size_t>(n_samples);
+    for (std::size_t sample_index = 1; sample_index < 4; ++sample_index) {
+        union_find.merge(std::size_t{0}, sample_index);
+        union_find.merge(std::size_t{4}, sample_index + 4);
+    }
+    // zero core distances: the mutual reachability distance is the distance itself
+    const auto squared_core_distances = std::vector<dType>(n_samples, dType{0});
+
+    for (const std::size_t bucket_size : {1u, 2u, 8u}) {
+        auto indices = Fixture::make_indices(n_samples);
+        auto tree    = Fixture::make_kdtree(data, indices, n_features, bucket_size);
+
+        const auto traverser = ffcl::search::DualTreeTraverser<decltype(tree)>(std::move(tree));
+
+        // the edge weights are squared distances
+        const auto edges = traverser.dtt_shortest_edge(traverser.indexer(), union_find, squared_core_distances.data());
+
+        ASSERT_EQ(edges.size(), 2u) << "bucket size " << bucket_size;
+        for (const auto& edge : edges) {
+            EXPECT_NE(std::get<0>(edge) < 4, std::get<1>(edge) < 4) << "bucket size " << bucket_size;
+            EXPECT_NEAR(std::sqrt(std::get<2>(edge)), std::get<2>(brute_force), 1e-4) << "bucket size " << bucket_size;
+        }
+    }
 }
 
 // Integer features are ranked by the squared Manhattan distance, so the leaf scan's compile-time

@@ -96,4 +96,27 @@ TEST(EdgesBufferTest, FindsTheShortestCrossComponentEdge) {
     EXPECT_NEAR(shortest_squared_weight, 144.5f, 1e-3f);
 }
 
+// Infinite core distances make every mutual reachability weight infinite, as non-finite samples do with
+// FFCL_VALIDATE_INPUT off. No such edge may be buffered: the buffer listed the components with the infinity
+// sentinel, whose endpoints are not samples.
+TEST(EdgesBufferTest, NeverBuffersAnEdgeOfInfiniteWeight) {
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
+    const auto n_samples  = data.size() / n_features;
+
+    auto indices = Fixture::make_indices(n_samples);
+    auto tree    = Fixture::make_kdtree(data, indices, n_features, n_samples);
+
+    auto union_find = ffcl::datastruct::UnionFind<std::size_t>(n_samples);
+    auto core       = std::vector<dType>(n_samples, ffcl::common::infinity<dType>());
+
+    auto edge_buffer = ffcl::search::buffer::make_edge_buffer(tree, tree, union_find, core.data());
+
+    edge_buffer.prepare();
+    edge_buffer.base_case(tree.root(), tree.root());
+
+    EXPECT_TRUE(edge_buffer.components_with_edge().empty());
+    EXPECT_TRUE(edge_buffer.component_to_shortest_edge().empty());
+}
+
 }  // namespace

@@ -11,7 +11,8 @@
 namespace ffcl::search::algorithms {
 
 // The shortest edge between a sample `indices` lists in `samples` and a sample `other_indices` lists in
-// `other_samples`, by brute force. Pairs at distance zero (a sample with itself, duplicates) are ignored, and the
+// `other_samples`, by brute force. A sample is never paired with itself (the same row of the same storage, when
+// both sets index one dataset), but two distinct samples at the same position are an edge at distance zero. The
 // search starts from `initial_shortest_edge` (an infinite edge by default).
 template <indices_span          Indices,
           floating_samples_view Samples,
@@ -32,12 +33,17 @@ auto simple_dual_set_shortest_edge(const Indices&                               
     auto shortest_edge = initial_shortest_edge;
 
     for (const auto index : indices) {
-        for (const auto other_index : other_indices) {
-            const auto samples_distance =
-                common::math::heuristics::auto_distance(row(samples, static_cast<std::size_t>(index)),
-                                                        row(other_samples, static_cast<std::size_t>(other_index)));
+        const auto sample = row(samples, static_cast<std::size_t>(index));
 
-            if (samples_distance > 0 && samples_distance < std::get<2>(shortest_edge)) {
+        for (const auto other_index : other_indices) {
+            const auto other_sample = row(other_samples, static_cast<std::size_t>(other_index));
+
+            if (static_cast<const void*>(sample.data()) == static_cast<const void*>(other_sample.data())) {
+                continue;
+            }
+            const auto samples_distance = common::math::heuristics::auto_distance(sample, other_sample);
+
+            if (samples_distance < std::get<2>(shortest_edge)) {
                 shortest_edge = datastruct::mst::make_edge(static_cast<IndexType>(index),
                                                            static_cast<IndexType>(other_index),
                                                            samples_distance);

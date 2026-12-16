@@ -35,10 +35,14 @@ class PixelNeighbourhood {
         if (n_rows_ > std::numeric_limits<Index>::max() / n_columns_) {
             throw std::invalid_argument("PixelNeighbourhood: the pixel count does not fit in the index type.");
         }
-        // a reach that reaches around the wrapped columns would visit a pixel twice; rows do not wrap, so a
-        // reach beyond them only produces missing neighbours
-        if (stencil_.reach() >= n_columns_) {
-            throw std::invalid_argument("PixelNeighbourhood: the stencil reach must be smaller than the column count.");
+        // On wrapped columns, the forward offsets d and n_columns - d reach the same pair from either side, so a
+        // pair would be two (pixel, forward offset) pairs unless twice the reach stays below the column count.
+        // Columns that do not wrap are like the rows, and a reach beyond them only produces missing neighbours (a
+        // single column keeps its vertical neighbours).
+        if (wraps_columns_ && 2 * stencil_.reach() >= static_cast<std::size_t>(n_columns_)) {
+            throw std::invalid_argument(
+                "PixelNeighbourhood: on wrapped columns, twice the stencil reach must be smaller than the column "
+                "count.");
         }
     }
 

@@ -38,11 +38,16 @@ class Segment {
 
     // Exact equality is what is meant here: two segments are equal when their bounds are the same numbers. The
     // defaulted comparison uses == on the bounds, which clang's -Wfloat-equal reports at every use (g++ does
-    // not look inside a defaulted comparison).
+    // not look inside a defaulted comparison). The pragma is GCC and clang only: MSVC warns C4068 on an unknown
+    // pragma, which /WX turns into an error.
+#if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
+#endif
     constexpr bool operator==(const Segment&) const = default;
+#if defined(__GNUC__)
 #pragma GCC diagnostic pop
+#endif
 
   private:
     ValueType lower_bound_{};

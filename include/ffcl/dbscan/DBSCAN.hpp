@@ -10,9 +10,11 @@
 // does not change: both indexers model `radius_index`, and `predict` is `predict` either way. The specialised
 // classes (`TreeDBSCAN`, `GridDBSCAN`) stay usable directly for a caller that already holds a structure.
 //
-// `DBSCAN<>` inspects the dataset — the feature count against the grid's limit, the sample count against the
-// parallel threshold, the thread count — and builds a grid or a tree accordingly. A grid that cannot be built
-// (a zero radius, keys that would not fit in 64 bits) falls back to the tree.
+// `DBSCAN<>` builds a grid when the feature count is within `max_features` (the grid's limit) and the radius
+// is positive, and a tree otherwise. A grid that cannot be built (a cell neighbourhood of more than 2^24
+// offsets, more cells than its 64-bit keys address, or more than 2^32 rows or last-axis cells) falls back to
+// the tree. The sample count and the thread count do not take part in the choice. The radius is converted to
+// the feature type and kept within its range, so a positive radius never rounds to zero.
 
 #include "ffcl/common/Constraints.hpp"
 #include "ffcl/common/Parallel.hpp"
@@ -30,8 +32,10 @@
 
 #include "ffcl/search/Indexer.hpp"
 
+#include <algorithm>
 #include <concepts>
 #include <cstddef>
+#include <limits>
 #include <numeric>
 #include <span>
 #include <stdexcept>
@@ -245,8 +249,14 @@ auto DBSCAN<void>::predict(const Samples&                                       
     using TreeType     = datastruct::KDTree<std::span<std::size_t>, Samples>;
     using TreeOptionsT = dbscan::TreeOptions<DataType>;
 
-    // the radius the structures are built for, in the samples' own feature type
-    const auto radius = static_cast<DataType>(options_.radius_);
+    // The radius the structures are built for, in the samples' own feature type. A radius above that type's
+    // range would not convert (and would make the grid's cells infinite), and a positive one below its smallest
+    // value would round to zero and stop duplicates from being neighbours, so both are kept within the range.
+    const auto radius =
+        options_.radius_ >= static_cast<double>(std::numeric_limits<DataType>::max())
+            ? std::numeric_limits<DataType>::max()
+            : std::max(static_cast<DataType>(options_.radius_),
+                       options_.radius_ > 0.0 ? std::numeric_limits<DataType>::denorm_min() : static_cast<DataType>(0));
 
     // The grid is only built when it can apply: a positive radius and no more features than it handles. A
     // static feature extent above the limit discards the grid path at compile time, so the grid is not even

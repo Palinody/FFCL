@@ -214,8 +214,8 @@ inline auto staircase_mst() -> MSTType {
 
 // Two pairs merged at 1.0, bridged at 8.0, so a cut level between the two separates the pairs.
 //
-// The merge order is {1,0} rather than {0,1} so that the union-find representatives, which the
-// single linkage tree stores as its cluster labels, differ between the two sides.
+// The merge order is {1,0} rather than {0,1} so that the union-find representatives, from which the
+// single linkage tree derives its cluster labels, differ between the two sides.
 inline auto two_pairs_mst() -> MSTType {
     return make_mst({{1, 0, 1.0F}, {2, 3, 1.0F}, {1, 2, 8.0F}});
 }

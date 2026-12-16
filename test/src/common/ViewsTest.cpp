@@ -15,6 +15,7 @@
 #include <array>
 #include <cstddef>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 namespace {
@@ -61,8 +62,8 @@ static_assert(ffcl::common::math::heuristics::features_range<ffcl::row_span_t<Fe
 static_assert(ffcl::row_span_t<FeatureView>::extent == kNFeatures);
 
 // A column-major or rank-3 view is rejected at the interface, not at run time.
-static_assert(!ffcl::samples_view<std::mdspan<const float, std::dextents<std::size_t, 2>, std::layout_left>>);
-static_assert(!ffcl::samples_view<std::mdspan<const float, std::dextents<std::size_t, 3>>>);
+static_assert(!ffcl::samples_view<ffcl::mdspan<const float, ffcl::dextents<std::size_t, 2>, ffcl::layout_left>>);
+static_assert(!ffcl::samples_view<ffcl::mdspan<const float, ffcl::dextents<std::size_t, 3>>>);
 
 // A tree over a column-major or rank-3 view does not compile.
 template <typename Samples>
@@ -70,8 +71,8 @@ concept tree_over = requires(Samples samples) {
     ffcl::datastruct::KDTree(std::span<std::size_t>{}, samples);
 };
 static_assert(tree_over<DynamicView> && tree_over<FeatureView> && tree_over<StaticView>);
-static_assert(!tree_over<std::mdspan<const float, std::dextents<std::size_t, 2>, std::layout_left>>);
-static_assert(!tree_over<std::mdspan<const float, std::dextents<std::size_t, 3>>>);
+static_assert(!tree_over<ffcl::mdspan<const float, ffcl::dextents<std::size_t, 2>, ffcl::layout_left>>);
+static_assert(!tree_over<ffcl::mdspan<const float, ffcl::dextents<std::size_t, 3>>>);
 
 // Builds the tree over `samples` and returns the indices and distances of the k nearest neighbours of every
 // sample, in tree order, flattened.
@@ -191,4 +192,25 @@ TEST(ViewsTest, DispatchChoosesTheSameKernel) {
                                                         [&]<std::size_t NFeatures>() { generic = NFeatures; });
         EXPECT_EQ(generic, ffcl::dynamic_extent);
     }
+}
+
+// `make_samples_view` turns a flat buffer into rows. Zero features divided the value count by zero, a feature
+// count that does not divide the buffer silently dropped the trailing values, and the form with both counts
+// fixed viewed `NSamples * NFeatures` values whatever the buffer held, reading past a shorter one. Each is a
+// shape error the caller must hear about, whatever FFCL_VALIDATE_INPUT is.
+TEST(ViewsTest, MakeSamplesViewRejectsABufferThatIsNotWholeRows) {
+    auto values = std::vector<float>(6, 0.5f);
+
+    EXPECT_THROW(ffcl::make_samples_view(values, 0), std::invalid_argument);
+    EXPECT_THROW(ffcl::make_samples_view(values, 4), std::invalid_argument);
+    EXPECT_THROW(ffcl::make_samples_view<4>(values), std::invalid_argument);
+    EXPECT_THROW((ffcl::make_samples_view<2, 4>(values)), std::invalid_argument);
+    EXPECT_THROW((ffcl::make_samples_view<1, 3>(values)), std::invalid_argument);
+
+    // whole rows, including no row at all, are views
+    EXPECT_EQ(ffcl::make_samples_view(values, 3).extent(0), 2u);
+    EXPECT_EQ(ffcl::make_samples_view<2>(values).extent(0), 3u);
+    EXPECT_EQ((ffcl::make_samples_view<3, 2>(values).extent(0)), 3u);
+    EXPECT_EQ(ffcl::make_samples_view(std::span<float>(), 3).extent(0), 0u);
+    EXPECT_EQ(ffcl::make_samples_view<3>(std::span<float>()).extent(0), 0u);
 }

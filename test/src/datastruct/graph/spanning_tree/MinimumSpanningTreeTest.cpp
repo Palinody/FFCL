@@ -18,8 +18,12 @@
 #include "base_fixtures/Oracles.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <limits>
 #include <numeric>
 #include <span>
 #include <string>
@@ -225,7 +229,42 @@ TEST(MinimumSpanningTreeTest, SortOrdersTheEdgesByWeight) {
     EXPECT_EQ(sorted, copy);
 
     const auto infinity_edge = ffcl::datastruct::mst::make_infinity_edge<std::size_t, float>();
-    EXPECT_TRUE(std::isinf(std::get<2>(infinity_edge)));
+    // compared on the bits: under -ffast-math std::isinf folds to false
+    EXPECT_EQ(std::bit_cast<std::uint32_t>(std::get<2>(infinity_edge)),
+              std::bit_cast<std::uint32_t>(std::numeric_limits<float>::infinity()));
+}
+
+// FFCL used to specialise std::less for its edge type, std::tuple<std::size_t, std::size_t, float>, to compare the
+// weights only. A program may not specialise std::less for a standard type, and that one changed std::less,
+// std::set and std::map for every such tuple of a program that includes FFCL.
+TEST(MinimumSpanningTreeTest, IncludingFFCLLeavesTheOrderOfStandardTuplesAlone) {
+    const auto less = std::less<std::tuple<std::size_t, std::size_t, float>>{};
+
+    EXPECT_TRUE(less({0, 1, 5.0f}, {1, 0, 1.0f}));
+    EXPECT_FALSE(less({1, 0, 1.0f}, {0, 1, 5.0f}));
+}
+
+// Edges of equal weight keep their order through sort, whatever the standard library, so the single linkage tree,
+// and HDBSCAN on tied distances, only depend on the spanning tree.
+TEST(MinimumSpanningTreeTest, SortKeepsTheOrderOfEdgesOfEqualWeight) {
+    using ffcl::datastruct::mst::make_edge;
+
+    auto edges = ffcl::datastruct::mst::EdgesList<std::size_t, float>{};
+    for (std::size_t index = 0; index < 200; ++index) {
+        edges.push_back(make_edge(index, index + 1, static_cast<float>((index * 7) % 3)));
+    }
+    const auto sorted = ffcl::datastruct::mst::sort_copy(edges);
+
+    ASSERT_EQ(sorted.size(), edges.size());
+    for (std::size_t position = 1; position < sorted.size(); ++position) {
+        const auto& previous = sorted[position - 1];
+        const auto& current  = sorted[position];
+        ASSERT_LE(std::get<2>(previous), std::get<2>(current));
+        // the weights are small integers, exact in float
+        if (!(std::get<2>(previous) < std::get<2>(current))) {
+            EXPECT_LT(std::get<0>(previous), std::get<0>(current)) << "position " << position;
+        }
+    }
 }
 
 }  // namespace

@@ -42,7 +42,7 @@ class HDBSCAN {
     static_assert(floating_feature_value<ValueType>,
                   "HDBSCAN: the samples must be floating point (mutual reachability distances, an infinity marker).");
     static_assert(floating_samples_view<typename Indexer::SamplesViewType>,
-                  "HDBSCAN: the indexer's samples must be a samples view (rank-2 row-major std::mdspan) of a floating "
+                  "HDBSCAN: the indexer's samples must be a samples view (rank-2 row-major ffcl::mdspan) of a floating "
                   "point type.");
 
     struct Options {
@@ -78,10 +78,12 @@ class HDBSCAN {
             return *this;
         }
 
-        std::size_t k_nearest_neighbors_  = 1;
-        std::size_t min_cluster_size_     = 5;
-        bool        return_leaf_nodes_    = false;
-        bool        allow_single_cluster_ = true;
+        std::size_t k_nearest_neighbors_ = 1;
+        std::size_t min_cluster_size_    = 5;
+        // With allow_single_cluster, a hierarchy without a split that reaches min_cluster_size is one cluster in
+        // both selection modes; the reference HDBSCAN returns all noise for it in the leaf mode.
+        bool return_leaf_nodes_    = false;
+        bool allow_single_cluster_ = true;
     };
 
   public:

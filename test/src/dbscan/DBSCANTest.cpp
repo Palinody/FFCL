@@ -3,14 +3,18 @@
 #include "ffcl/dbscan/DBSCAN.hpp"
 
 #include "base_fixtures/ClusteringFixtures.hpp"
+#include "base_fixtures/Oracles.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <numeric>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -438,6 +442,115 @@ TEST(DBSCANTest, TreePhasesMatchTheSequentialFrontierInFourDimensions) {
     }
 }
 
+// The phases only split their loops above `min_parallel_samples` (1024 by default), so the 256-sample test above
+// runs every phase on one thread. Lowering the threshold makes the third phase really run in parallel. A core
+// sample that rewrote its own root's label raced with the other threads reading it: the value is the same, so
+// only ThreadSanitizer sees it (run under TSan with Archer, OMP_NUM_THREADS=4); the labels are checked as well.
+TEST(DBSCANTest, TreePhasesRunInParallelBelowTheDefaultThreshold) {
+    auto       data       = gapped_grid_4d(/*n_side=*/4);  // 256 samples
+    const auto n_features = std::size_t{4};
+    const auto radius     = 1.05F;
+    auto       indices    = Fixture::make_indices(data.size() / n_features);
+
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
+    const auto previous_threads = omp_get_max_threads();
+    omp_set_num_threads(4);
+#endif
+    for (const auto min_samples : {std::size_t{2}, std::size_t{4}, std::size_t{7}}) {
+        const auto expected = reference_dbscan(data, n_features, radius, min_samples);
+
+        auto tree         = Fixture::make_kdtree(data, indices, n_features);
+        using IndexerType = decltype(tree);
+
+        const auto dbscan = ffcl::DBSCAN<IndexerType>(typename ffcl::DBSCAN<IndexerType>::Options()
+                                                          .radius(radius)
+                                                          .min_samples(min_samples)
+                                                          .min_parallel_samples(1));
+        EXPECT_EQ(dbscan.predict(std::move(tree)), expected) << "min_samples " << min_samples;
+    }
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
+    omp_set_num_threads(previous_threads);
+#endif
+}
+
+// No neighbourhood holds more than the largest `min_samples`, so every sample is noise. The parallel tree
+// phases used to count against `min_samples + 1`, which wraps to 0 there and made every sample core.
+TEST(DBSCANTest, TheLargestMinSamplesMakesEverySampleNoise) {
+    auto       data        = gapped_grid_4d(/*n_side=*/3);
+    const auto n_features  = std::size_t{4};
+    const auto min_samples = std::numeric_limits<std::size_t>::max();
+    const auto noise       = std::vector<std::size_t>(data.size() / n_features, 0);
+
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
+    const auto previous_threads = omp_get_max_threads();
+    omp_set_num_threads(1);
+#endif
+    const auto frontier_labels = Fixture::run_dbscan(data, n_features, 1.05F, min_samples);
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
+    omp_set_num_threads(4);
+#endif
+    const auto phase_labels = Fixture::run_dbscan(data, n_features, 1.05F, min_samples);
+    const auto grid_labels  = Fixture::run_dbscan(data, 2, 1.05F, min_samples);
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
+    omp_set_num_threads(previous_threads);
+#endif
+    EXPECT_EQ(frontier_labels, noise);
+    EXPECT_EQ(phase_labels, noise);
+    EXPECT_EQ(grid_labels, std::vector<std::size_t>(data.size() / 2, 0));
+}
+
+// A tree built over a subset of its samples view leaves the other samples out of every neighbourhood. The
+// parallel phases used to walk the tree order as if it held every sample and read it past its end (a heap
+// buffer overflow under ASan); the frontier silently labelled the left-out samples. Both paths refuse it now.
+TEST(DBSCANTest, ATreeOverASubsetOfItsSamplesIsRefused) {
+    auto       data       = gapped_grid_4d(/*n_side=*/3);
+    const auto n_features = std::size_t{4};
+    auto       indices    = Fixture::make_indices(data.size() / n_features / 2);
+
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
+    const auto previous_threads = omp_get_max_threads();
+    for (const int n_threads : {1, 4}) {
+        omp_set_num_threads(n_threads);
+#else
+    {
+#endif
+        auto tree         = Fixture::make_kdtree(data, indices, n_features);
+        using IndexerType = decltype(tree);
+
+        auto dbscan = ffcl::DBSCAN<IndexerType>(
+            typename ffcl::DBSCAN<IndexerType>::Options().radius(1.05F).min_samples(2).min_parallel_samples(1));
+        EXPECT_THROW(dbscan.predict(std::move(tree)), std::invalid_argument);
+    }
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
+    omp_set_num_threads(previous_threads);
+#endif
+}
+
+// A tree over no index of a non-empty samples view is the smallest subset: it is refused like any other, by
+// DBSCAN<KDTree> and by TreeDBSCAN used directly, at two features and at four. The C++17 branch returned no label
+// there and used to return one label per sample of the array (c4bfbfe); here it never labels samples it does not
+// index. (An empty samples view is valid and gives no label.)
+TEST(DBSCANTest, ATreeOverNoIndexOfItsSamplesIsRefused) {
+    for (const std::size_t n_features : {std::size_t{2}, std::size_t{4}}) {
+        auto       data    = std::vector<dType>(4 * n_features, 0.0f);
+        auto       indices = std::vector<std::size_t>{};
+        const auto samples = ffcl::make_samples_view(data, n_features);
+        using Tree         = ffcl::datastruct::KDTree<std::span<std::size_t>, std::remove_cvref_t<decltype(samples)>>;
+
+        const auto make_tree = [&] {
+            return Tree(std::span<std::size_t>(indices), samples, Tree::Options().bucket_size(1).max_depth(4));
+        };
+        const auto options = ffcl::DBSCAN<Tree>::Options().radius(1.0f).min_samples(1);
+
+        EXPECT_THROW(ffcl::DBSCAN<Tree>(options).predict(make_tree()), std::invalid_argument) << n_features;
+        EXPECT_THROW(ffcl::dbscan::TreeDBSCAN<Tree>(options).predict(make_tree()), std::invalid_argument) << n_features;
+
+        auto       no_data    = std::vector<dType>{};
+        const auto no_samples = ffcl::make_samples_view(no_data, n_features);
+        EXPECT_TRUE(ffcl::DBSCAN<Tree>(options).predict(no_samples).empty()) << n_features;
+    }
+}
+
 // A whole dense cell is core without any distance computation, so a fixture that fits in a single
 // cell must come out as one cluster with no noise.
 TEST(DBSCANTest, DenseSingleCellIsOneCluster) {
@@ -726,6 +839,69 @@ TEST(DBSCANTest, FullyStaticViewMatchesTheReference) {
         gapped_grid_nd(/*n_side=*/4, 4));  // the generator leaves gaps: 48 samples
 }
 
+// The dispatcher on a view with both counts fixed at compile time: the grid path (2 features) and the tree path
+// (4 features), with its default tree options and with options of the tree it builds, a KDTree over a dynamic
+// index span (`std::span<std::size_t>`) whatever the view's extents.
+template <std::size_t NSamples, std::size_t NFeatures>
+void expect_dispatcher_on_a_fully_static_view_matches_reference(std::vector<dType> data) {
+    ASSERT_EQ(data.size(), NSamples * NFeatures);
+
+    using SamplesType = ffcl::SamplesView<dType, NSamples, NFeatures>;
+    using TreeType    = ffcl::datastruct::KDTree<std::span<std::size_t>, SamplesType>;
+
+    auto dbscan = ffcl::DBSCAN<>();
+    dbscan.set_options(ffcl::DBSCAN<>::Options().radius(1.05F).min_samples(4));
+    const auto samples  = SamplesType(data.data());
+    const auto expected = reference_dbscan(data, NFeatures, 1.05F, 4);
+
+    EXPECT_EQ(dbscan.predict(samples), expected) << "n_samples " << NSamples << " n_features " << NFeatures;
+    EXPECT_EQ(dbscan.predict(samples, typename TreeType::Options().bucket_size(3)), expected)
+        << "n_samples " << NSamples << " n_features " << NFeatures;
+}
+
+TEST(DBSCANTest, DispatcherOnAFullyStaticViewMatchesTheReference) {
+    expect_dispatcher_on_a_fully_static_view_matches_reference<25, 2>(gapped_grid_nd(/*n_side=*/5, 2));
+    expect_dispatcher_on_a_fully_static_view_matches_reference<48, 4>(gapped_grid_nd(/*n_side=*/4, 4));
+}
+
+// The tree strategy runs over any radius index, a grid included. A grid answers its own radius or a narrower
+// one: a wider radius used to miss every sample beyond the grid's reach, and is refused now.
+TEST(DBSCANTest, TreeStrategyOverAGridRefusesAWiderRadius) {
+    auto data    = std::vector<dType>{0.0F, 1.5F, 3.0F, 4.5F, 6.0F, 7.5F};
+    auto samples = ffcl::SamplesView<dType>(data.data(), data.size(), 1);
+
+    using GridType = ffcl::datastruct::grid::SparseGrid<decltype(samples)>;
+    auto grid      = GridType{};
+    ASSERT_TRUE(grid.build(samples, GridType::Options().radius(1.0F)));
+
+    using Strategy = ffcl::dbscan::TreeDBSCAN<GridType>;
+    // the grid's own radius and a narrower one match the definition
+    for (const auto radius : {1.0F, 0.5F}) {
+        EXPECT_EQ(Strategy(Strategy::Options().radius(radius).min_samples(0)).predict(grid),
+                  reference_dbscan(data, 1, radius, 0))
+            << "radius " << radius;
+    }
+    // at radius 2 the samples 1.5 apart form one cluster; the grid of radius 1 cannot see that
+    EXPECT_THROW(Strategy(Strategy::Options().radius(2.0F).min_samples(0)).predict(grid), std::invalid_argument);
+}
+
+// The radius is a public field as well as a setter. Set on the field, it used to leave the squared radius the
+// distance tests compare against at the default radius's: the clustering ran at radius 0.1.
+TEST(DBSCANTest, ARadiusSetOnTheFieldActsAsTheSetter) {
+    auto       data       = gapped_grid_4d(/*n_side=*/3);
+    const auto n_features = std::size_t{4};
+    auto       indices    = Fixture::make_indices(data.size() / n_features);
+
+    const auto expected = reference_dbscan(data, n_features, 1.05F, 2);
+
+    auto tree         = Fixture::make_kdtree(data, indices, n_features);
+    using IndexerType = decltype(tree);
+    auto options      = typename ffcl::DBSCAN<IndexerType>::Options().min_samples(2);
+    options.radius_   = 1.05F;
+
+    EXPECT_EQ(ffcl::DBSCAN<IndexerType>(options).predict(std::move(tree)), expected);
+}
+
 // A NaN, infinite or negative radius is a caller error. Zero stays valid: only coincident samples are
 // neighbours then.
 TEST(DBSCANTest, InvalidRadiiAreRejected) {
@@ -775,6 +951,49 @@ TEST(DBSCANTest, GridAndTreeAgreeAtExactlyOneRadius) {
     EXPECT_EQ(grid_labels, tree_labels);
 }
 
+// `DBSCAN<>` takes a double radius and builds its structures with the radius in the samples' feature type. A
+// radius above float's range used to convert to infinity, and the grid then derived an infinite cell width and
+// cast its reach from inf / inf, which is undefined; a positive radius below float's smallest value rounded to
+// zero, so duplicate samples stopped being neighbours. Both now behave as the radius says: everything is a
+// neighbour of everything, or only the duplicates are. (Float distances are squared in float, so the samples
+// stay close enough for their squares to be finite.)
+TEST(DBSCANTest, ARadiusOutsideTheFeatureRangeKeepsItsMeaning) {
+    auto data = std::vector<dType>{0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 3.0f, 4.0f, 1.0e18f, -1.0e18f};
+
+    for (const std::size_t n_features : {1, 2}) {
+        const auto samples = ffcl::make_samples_view(data, n_features);
+        for (const auto radius : {1.0e300, std::numeric_limits<double>::max(), 1.0e-60}) {
+            for (const std::size_t min_samples : {0, 1}) {
+                const auto expected = ffcl::oracles::dbscan(data, n_features, radius, min_samples);
+                for (const std::size_t max_features : {0, 3}) {
+                    auto dbscan = ffcl::DBSCAN<>(
+                        ffcl::DBSCAN<>::Options().radius(radius).min_samples(min_samples).max_features(max_features));
+                    EXPECT_EQ(dbscan.predict(samples), expected)
+                        << n_features << " features, radius " << radius << ", min_samples " << min_samples
+                        << ", max_features " << max_features;
+                }
+            }
+        }
+    }
+    // the radii really are outside float's range: everything is one cluster, or only the duplicates are
+    EXPECT_EQ(ffcl::oracles::dbscan(data, 2, 1.0e300, 1), (std::vector<std::size_t>{1, 1, 1, 1, 1}));
+    EXPECT_EQ(ffcl::oracles::dbscan(data, 2, 1.0e-60, 1), (std::vector<std::size_t>{1, 1, 0, 0, 0}));
+}
+
+// An infinite grid radius cannot size the cells, so the grid is refused rather than built from inf / inf.
+TEST(DBSCANTest, AGridOfInfiniteRadiusIsRefused) {
+    auto       data    = std::vector<dType>{0.0f, 0.0f, 1.0f, 1.0f, 2.0f, 2.0f};
+    const auto samples = ffcl::make_samples_view(data, 2);
+    using GridType     = ffcl::datastruct::grid::SparseGrid<std::remove_cvref_t<decltype(samples)>>;
+
+    auto grid = GridType{};
+    EXPECT_FALSE(grid.build(samples, GridType::Options().radius(std::numeric_limits<dType>::infinity())));
+
+    auto dbscan = ffcl::DBSCAN<GridType>(ffcl::DBSCAN<GridType>::Options().min_samples(1));
+    EXPECT_THROW(dbscan.predict(samples, GridType::Options().radius(std::numeric_limits<dType>::infinity())),
+                 std::invalid_argument);
+}
+
 // Two samples at the extremes of the float range give a grid extent no 64-bit key can hold. The grid path
 // must decline and the tree path must label the data instead of casting an out-of-range cell count.
 TEST(DBSCANTest, HugeExtentFallsBackToTheTreePath) {
@@ -786,6 +1005,72 @@ TEST(DBSCANTest, HugeExtentFallsBackToTheTreePath) {
     ASSERT_EQ(labels.size(), 2u);
     EXPECT_EQ(labels[0], 0u);
     EXPECT_EQ(labels[1], 0u);
+}
+
+// `max_features` and `min_parallel_samples` only choose how the labels are computed (grid or tree, the
+// sequential frontier or the parallel phases), never which labels come out: every combination gives the
+// oracle's labels, through the runtime dispatcher, the tree strategy from samples and the grid strategy from
+// samples, in float and double. Port of the C++17 test a186a99.
+template <typename T>
+void expect_strategy_options_never_change_the_labels() {
+    for (const std::size_t n_features : {1u, 2u, 3u, 4u}) {
+        auto       data    = ffcl::oracles::lattice_samples<T>(300, n_features, std::uint64_t{900} + n_features);
+        const auto samples = ffcl::make_samples_view(data, n_features);
+        using Samples      = std::remove_cvref_t<decltype(samples)>;
+        using Tree         = ffcl::datastruct::KDTree<std::span<std::size_t>, Samples>;
+        using Grid         = ffcl::datastruct::grid::SparseGrid<Samples>;
+
+        // a few neighbours per sample on average at each feature count: clusters and noise both
+        const auto radius =
+            ffcl::oracles::off_lattice_radius(std::array<std::size_t, 4>{0, 12, 72, 180}[n_features - 1]);
+        const auto expected = ffcl::oracles::dbscan(data, n_features, radius, 3);
+        ASSERT_GT(std::ranges::max(expected), 2u) << n_features << " features: the dataset must have clusters";
+        ASSERT_GT(std::ranges::count(expected, 0u), 0) << n_features << " features: the dataset must have noise";
+
+        for (const std::size_t max_features : {0u, 1u, 3u, 8u}) {
+            for (const auto min_parallel_samples : {std::size_t{0}, std::size_t{1}, std::size_t{1} << 30}) {
+                const auto context = std::string{"features "} + std::to_string(n_features) + ", max_features " +
+                                     std::to_string(max_features) + ", min_parallel_samples " +
+                                     std::to_string(min_parallel_samples);
+
+                EXPECT_EQ(ffcl::DBSCAN<>(ffcl::DBSCAN<>::Options()
+                                             .radius(radius)
+                                             .min_samples(3)
+                                             .max_features(max_features)
+                                             .min_parallel_samples(min_parallel_samples))
+                              .predict(samples),
+                          expected)
+                    << "DBSCAN<>, " << context;
+                EXPECT_EQ(ffcl::DBSCAN<Tree>(typename ffcl::DBSCAN<Tree>::Options()
+                                                 .radius(static_cast<T>(radius))
+                                                 .min_samples(3)
+                                                 .max_features(max_features)
+                                                 .min_parallel_samples(min_parallel_samples))
+                              .predict(samples),
+                          expected)
+                    << "DBSCAN<KDTree>, " << context;
+
+                if (n_features <= max_features) {
+                    EXPECT_EQ(
+                        ffcl::DBSCAN<Grid>(
+                            ffcl::dbscan::GridOptions().min_samples(3).min_parallel_samples(min_parallel_samples))
+                            .predict(
+                                samples,
+                                typename Grid::Options().radius(static_cast<T>(radius)).max_features(max_features)),
+                        expected)
+                        << "DBSCAN<SparseGrid>, " << context;
+                }
+            }
+        }
+    }
+}
+
+TEST(DBSCANTest, StrategyOptionsNeverChangeTheLabelsForFloatFeatures) {
+    expect_strategy_options_never_change_the_labels<float>();
+}
+
+TEST(DBSCANTest, StrategyOptionsNeverChangeTheLabelsForDoubleFeatures) {
+    expect_strategy_options_never_change_the_labels<double>();
 }
 
 }  // namespace

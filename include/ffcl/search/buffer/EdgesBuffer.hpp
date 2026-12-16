@@ -468,13 +468,17 @@ auto EdgesBuffer<QueryIndexer, ReferenceIndexer>::update_cost(const QueryNodePtr
 
 template <typename QueryIndexer, typename ReferenceIndexer>
 void EdgesBuffer<QueryIndexer, ReferenceIndexer>::offer_to_component(const IndexType component, const EdgeType& edge) {
+    // Only an edge lighter than the stored one counts. The stored edge starts as the infinity sentinel, whose
+    // endpoints are not samples, so an infinite or NaN weight (non-finite samples with FFCL_VALIDATE_INPUT off)
+    // never lists the component with it.
+    if (!(std::get<2>(edge) < std::get<2>(component_best_edge_vec_[component]))) {
+        return;
+    }
     if (!component_has_edge_vec_[component]) {
         component_has_edge_vec_[component] = 1;
         components_with_edge_vec_.emplace_back(component);
     }
-    if (std::get<2>(edge) < std::get<2>(component_best_edge_vec_[component])) {
-        component_best_edge_vec_[component] = edge;
-    }
+    component_best_edge_vec_[component] = edge;
 }
 
 template <typename QueryIndexer, typename ReferenceIndexer>

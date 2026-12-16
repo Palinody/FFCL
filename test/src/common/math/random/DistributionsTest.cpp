@@ -7,8 +7,8 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
-#include <thread>
 #include <vector>
 
 namespace {
@@ -16,35 +16,29 @@ namespace {
 using namespace ffcl::common::math::random;
 
 template <typename DataType>
-auto uniform_sequence(std::size_t seed, std::size_t length) -> std::vector<DataType> {
+auto uniform_sequence(std::uint64_t seed, std::size_t length) -> std::vector<DataType> {
+    auto engine       = make_engine(seed);
     auto distribution = uniform_distribution<DataType>{DataType{0}, DataType{10}};
     auto values       = std::vector<DataType>{};
     values.reserve(length);
 
     for (std::size_t index = 0; index < length; ++index) {
-        values.push_back(distribution(seed));
+        values.push_back(distribution(engine));
     }
     return values;
 }
 
 template <typename DataType>
-auto normal_sequence(std::size_t seed, std::size_t length) -> std::vector<DataType> {
+auto normal_sequence(std::uint64_t seed, std::size_t length) -> std::vector<DataType> {
+    auto engine       = make_engine(seed);
     auto distribution = normal_distribution<DataType>{DataType{5}, DataType{2}};
     auto values       = std::vector<DataType>{};
     values.reserve(length);
 
     for (std::size_t index = 0; index < length; ++index) {
-        values.push_back(distribution(seed));
+        values.push_back(distribution(engine));
     }
     return values;
-}
-
-template <typename Function>
-auto in_a_fresh_thread(const Function& function) {
-    auto result = decltype(function()){};
-    auto thread = std::thread([&] { result = function(); });
-    thread.join();
-    return result;
 }
 
 TEST(DistributionsTest, UniformIntegralValuesStayInsideTheClosedRange) {
@@ -75,23 +69,23 @@ TEST(DistributionsTest, UniformSinglePointRangeReturnsThatPoint) {
     }
 }
 
-// A fixed seed gives the same sequence in a fresh thread, and a different seed gives a different one.
+// A seeded engine gives the same sequence every time, in the same thread: the draws took a seed instead of an engine,
+// and the seed only reached the thread's engine on its first draw, so a second seeded sequence in the same thread
+// continued the first one.
 TEST(DistributionsTest, UniformSequenceIsReproducibleFromASeed) {
-    const auto first  = in_a_fresh_thread([] { return uniform_sequence<int>(1234, 32); });
-    const auto second = in_a_fresh_thread([] { return uniform_sequence<int>(1234, 32); });
-    const auto other  = in_a_fresh_thread([] { return uniform_sequence<int>(4321, 32); });
+    const auto first = uniform_sequence<int>(1234, 32);
+    // a sequence from another seed in between, in the same thread
+    const auto other = uniform_sequence<int>(4321, 32);
 
-    EXPECT_EQ(first, second);
-    EXPECT_NE(first, other);
+    EXPECT_EQ(uniform_sequence<int>(1234, 32), first);
+    EXPECT_NE(other, first);
 }
 
 TEST(DistributionsTest, NormalSequenceIsReproducibleFromASeed) {
-    const auto first  = in_a_fresh_thread([] { return normal_sequence<float>(1234, 32); });
-    const auto second = in_a_fresh_thread([] { return normal_sequence<float>(1234, 32); });
-    const auto other  = in_a_fresh_thread([] { return normal_sequence<float>(4321, 32); });
+    const auto first = normal_sequence<float>(1234, 32);
 
-    EXPECT_EQ(first, second);
-    EXPECT_NE(first, other);
+    EXPECT_EQ(normal_sequence<float>(1234, 32), first);
+    EXPECT_NE(normal_sequence<float>(4321, 32), first);
 
     for (const auto value : first) {
         EXPECT_TRUE(std::isfinite(value));
@@ -110,7 +104,7 @@ TEST(DistributionsTest, IntegralNormalValuesStayInsideTheTrialCount) {
 }
 
 TEST(DistributionsTest, NormalSequenceIsFinite) {
-    const auto values = in_a_fresh_thread([] { return normal_sequence<float>(99, 100); });
+    const auto values = normal_sequence<float>(99, 100);
 
     for (const auto value : values) {
         EXPECT_TRUE(std::isfinite(value));

@@ -195,6 +195,17 @@ TEST(SensorGeometryTest, RejectsBadGeometry) {
     EXPECT_THROW((SensorGeometry{20.0 * kDegree, 0.1 * kDegree, 1.0 * kDegree}), std::invalid_argument);
 }
 
+TEST(SensorGeometryTest, RejectsAPixelCountThatOverflows) {
+    // 6e18 columns: two rings of them fit std::size_t, four do not
+    const auto two_rings = SensorGeometry{std::vector<double>{0.0, 1.0 * kDegree}, 6.0, 1e-18};
+    EXPECT_EQ(two_rings.n_pixels(), 2 * two_rings.n_columns());
+    const auto four_rings = std::vector<double>{0.0, 1.0 * kDegree, 2.0 * kDegree, 3.0 * kDegree};
+    EXPECT_THROW((SensorGeometry{four_rings, 6.0, 1e-18}), std::invalid_argument);
+    // a column or row count beyond what a 64-bit count holds
+    EXPECT_THROW((SensorGeometry{four_rings, 6.0, 1e-300}), std::invalid_argument);
+    EXPECT_THROW((SensorGeometry{1.0, 6.0, 1e-300}), std::invalid_argument);
+}
+
 TEST(SensorGeometryTest, RejectsRowsOutsideTheSphere) {
     EXPECT_THROW((SensorGeometry{20.0 * kDegree, kPi, 1.0 * kDegree, 100.0 * kDegree}), std::invalid_argument);
     EXPECT_THROW((SensorGeometry{20.0 * kDegree, kPi, 1.0 * kDegree, -85.0 * kDegree}), std::invalid_argument);

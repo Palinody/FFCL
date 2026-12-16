@@ -3,6 +3,8 @@
 #include "ffcl/common/Views.hpp"
 #include "ffcl/common/math/heuristics/SilhouetteMethod.hpp"
 
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <span>
 #include <stdexcept>
@@ -127,6 +129,61 @@ TEST(SilhouetteMethodTest, NonFiniteSamplesAreRejected) {
 #else
     GTEST_SKIP() << "FFCL_VALIDATE_INPUT is off";
 #endif
+}
+
+// A label indexes the per-cluster buffers: one label per sample, each in [0, n_samples], or the call throws
+// instead of reading out of them.
+TEST(SilhouetteMethodTest, InvalidLabelsAreRejected) {
+    using ffcl::common::math::heuristics::cohesion;
+    using ffcl::common::math::heuristics::separation;
+    using ffcl::common::math::heuristics::silhouette;
+
+    const auto data    = std::vector<double>{0.0, 1.0, 4.0, 5.0};
+    const auto samples = ffcl::make_samples_view(data, 1);
+
+    for (const auto& labels : {std::vector<std::size_t>{0, 1},
+                               std::vector<std::size_t>{0, 0, 1, 1, 1},
+                               std::vector<std::size_t>{0, 0, 1, 5},
+                               std::vector<std::size_t>{0, 0, 1, std::numeric_limits<std::size_t>::max()}}) {
+        EXPECT_THROW(silhouette(samples, labels), std::invalid_argument);
+        EXPECT_THROW(cohesion(samples, labels), std::invalid_argument);
+        EXPECT_THROW(separation(samples, labels), std::invalid_argument);
+    }
+    const auto negative_labels = std::vector<int>{0, -1, 1, 1};
+    EXPECT_THROW(silhouette(samples, negative_labels), std::invalid_argument);
+    EXPECT_THROW(cohesion(samples, negative_labels), std::invalid_argument);
+    EXPECT_THROW(separation(samples, negative_labels), std::invalid_argument);
+
+    // labels numbered from 1 reach n_samples and are valid: the empty cluster 0 changes no score
+    const auto from_zero = silhouette(samples, std::vector<int>{0, 0, 1, 1});
+    const auto from_one  = silhouette(samples, std::vector<int>{1, 1, 4, 4});
+    EXPECT_EQ(from_zero, from_one);
+}
+
+// The cluster sizes are counts and must not be held in the label type: with std::uint8_t labels a cluster of 256
+// samples had size 0, and the mean score of 256 samples near 0 and 4 near 100 came out as 0 instead of 0.999.
+TEST(SilhouetteMethodTest, ClusterSizesDoNotOverflowTheLabelType) {
+    using ffcl::common::math::heuristics::get_average_silhouette;
+    using ffcl::common::math::heuristics::get_cluster_sizes;
+    using ffcl::common::math::heuristics::silhouette;
+
+    auto data   = std::vector<double>{};
+    auto narrow = std::vector<std::uint8_t>{};
+    auto wide   = std::vector<std::size_t>{};
+    for (int index = 0; index < 260; ++index) {
+        const auto label = static_cast<std::uint8_t>(index < 256 ? 0 : 1);
+        data.push_back(label == 0 ? 0.001 * index : 100.0 + 0.001 * index);
+        narrow.push_back(label);
+        wide.push_back(label);
+    }
+    const auto sizes = get_cluster_sizes(narrow);
+    ASSERT_EQ(sizes.size(), 2u);
+    EXPECT_EQ(static_cast<std::size_t>(sizes[0]), 256u);
+    EXPECT_EQ(static_cast<std::size_t>(sizes[1]), 4u);
+
+    const auto samples = ffcl::make_samples_view(data, 1);
+    EXPECT_EQ(silhouette(samples, narrow), silhouette(samples, wide));
+    EXPECT_GT(get_average_silhouette(silhouette(samples, narrow)), 0.99);
 }
 
 }  // namespace

@@ -72,4 +72,33 @@ TEST(ClosestPairOfSamplesTest, StaticExtentsFindTheSameEdge) {
     EXPECT_EQ(dynamic_edge, fixed_edge);
 }
 
+// Two distinct samples at the same position are the shortest edge, at distance zero. Only a sample paired with
+// itself is skipped.
+TEST(ClosestPairOfSamplesTest, DuplicateSamplesAreTheShortestEdgeAtDistanceZero) {
+    using ffcl::search::algorithms::simple_dual_set_shortest_edge;
+
+    auto       data    = std::vector<dType>{0.0F, 0.0F, 5.0F};
+    const auto samples = ffcl::make_samples_view(data, 1);
+
+    auto       query_indices     = std::vector<std::size_t>{0};
+    auto       reference_indices = std::vector<std::size_t>{1, 2};
+    const auto edge              = simple_dual_set_shortest_edge(std::span<const std::size_t>(query_indices),
+                                                                 samples,
+                                                                 std::span<const std::size_t>(reference_indices),
+                                                                 samples);
+    EXPECT_EQ(std::get<0>(edge), 0u);
+    EXPECT_EQ(std::get<1>(edge), 1u);
+    EXPECT_EQ(std::get<2>(edge), 0.0F);
+
+    // one set: a sample is never paired with itself, but its duplicate is
+    auto       other_data    = std::vector<dType>{0.0F, 3.0F, 3.0F};
+    const auto other_samples = ffcl::make_samples_view(other_data, 1);
+    auto       all_indices   = std::vector<std::size_t>{0, 1, 2};
+    const auto all           = std::span<const std::size_t>(all_indices);
+    const auto self_edge     = simple_dual_set_shortest_edge(all, other_samples, all, other_samples);
+    EXPECT_EQ(std::get<0>(self_edge), 1u);
+    EXPECT_EQ(std::get<1>(self_edge), 2u);
+    EXPECT_EQ(std::get<2>(self_edge), 0.0F);
+}
+
 }  // namespace

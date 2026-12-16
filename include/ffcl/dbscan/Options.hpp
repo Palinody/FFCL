@@ -36,7 +36,8 @@ struct GridOptions {
 };
 
 // The parameters of the tree strategy: the same, plus the query radius. `squared_radius_` is derived from
-// `radius_` by the setter and is what every distance test compares against, so the radius is squared once.
+// `radius_` by the setter, and again by TreeDBSCAN when the options are applied (the field is public), and is
+// what every distance test compares against, so the radius is squared once.
 template <floating_feature_value DataType>
 struct TreeOptions {
     TreeOptions() = default;

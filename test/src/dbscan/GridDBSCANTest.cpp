@@ -21,6 +21,7 @@
 #include "base_fixtures/Oracles.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -260,6 +261,35 @@ TEST(GridDBSCANTest, AGridTooLargeForItsKeysFallsBackToTheTree) {
     }
 }
 
+// A cell's coordinate on the last axis is stored in 32 bits. A chain of samples half a radius apart that crosses
+// the 2^32-th cell of that axis used to be split there: the coordinates wrapped, the row sweep of the adjacency
+// found the two cells on either side 2^32 apart, and the chain became two clusters (or noise). Such a grid is now
+// refused and the dispatcher takes the tree.
+TEST(GridDBSCANTest, ALastAxisOfMoreThanTwoToThe32CellsFallsBackToTheTree) {
+    for (const std::size_t n_features : {1, 2}) {
+        // At radius 1 the cell side is 0.9 / sqrt(n_features) and the grid is padded with 2 cells, so the chain,
+        // 4.4 cells long, starts 2.5 cells before the padded cell 2^32 of the last axis.
+        const auto cell_width = 0.9 / std::sqrt(static_cast<double>(n_features));
+        const auto start      = (4294967296.0 - 4.5) * cell_width;
+
+        auto data = std::vector<double>(n_features, 0.0);
+        for (std::size_t sample = 0; sample < 8; ++sample) {
+            data.insert(data.end(), n_features - 1, 0.0);
+            data.push_back(start + 0.5 * static_cast<double>(sample));
+        }
+        const auto samples = ffcl::make_samples_view(data, n_features);
+
+        using Grid = GridOf<std::remove_cvref_t<decltype(samples)>>;
+        auto grid  = Grid();
+        EXPECT_FALSE(grid.build(samples, typename Grid::Options().radius(1.0))) << n_features << " features";
+
+        const auto expected = oracles::dbscan(data, n_features, 1.0, 1);
+        EXPECT_EQ(expected, (std::vector<std::size_t>{0, 1, 1, 1, 1, 1, 1, 1, 1}));
+
+        expect_dbscan_matches(data, samples, 1.0, 1, label_of(1.0, 1, n_features));
+    }
+}
+
 // All-duplicate samples: every sample is within any positive radius of every other.
 TEST(GridDBSCANTest, AllDuplicateSamplesAreOneClusterOrNoise) {
     for (const std::size_t n_features : {1, 3, 6}) {
@@ -358,6 +388,47 @@ TEST(GridDBSCANTest, SpecialisedClassesAreUsableDirectly) {
             const auto grid_dbscan = ffcl::dbscan::GridDBSCAN<Grid>(ffcl::dbscan::GridOptions().min_samples(3));
 
             EXPECT_EQ(grid_dbscan.predict(grid), expected) << "GridDBSCAN, " << n_features << " features";
+        }
+    }
+}
+
+// `max_features` lets a caller send more than three features to the grid. The grid then holds four to eight
+// features, and the grid phases used to measure every distance on the first feature only (a four-feature grid took
+// the one-feature kernel), so samples far apart on the other features were neighbours. Up to seven features the
+// grid is built and must give the definition's labels; at eight its cell neighbourhood is too large, `build`
+// refuses it and the dispatcher takes the tree.
+TEST(GridDBSCANTest, AMaxFeaturesAboveThreeStillMeasuresEveryFeature) {
+    constexpr std::size_t kSamples = 300;
+
+    for (const std::size_t n_features : {4, 5, 7, 8}) {
+        const auto data    = oracles::lattice_samples<double>(kSamples, n_features, 90 + n_features);
+        const auto samples = ffcl::make_samples_view(data, n_features);
+
+        for (const std::size_t min_samples : {std::size_t{0}, std::size_t{2}}) {
+            const auto radius   = oracles::off_lattice_radius(12 * n_features * n_features);
+            const auto expected = oracles::dbscan(data, n_features, radius, min_samples);
+            const auto label    = label_of(radius, min_samples, n_features);
+
+            // several clusters, so that a distance measured on one feature only cannot give the same labels
+            ASSERT_GT(std::ranges::max(expected), 2u) << label;
+
+            const auto dispatcher = ffcl::DBSCAN<>(
+                ffcl::DBSCAN<>::Options().radius(radius).min_samples(min_samples).max_features(n_features));
+            EXPECT_EQ(dispatcher.predict(samples), expected) << "DBSCAN<>, " << label;
+
+            using Grid        = GridOf<std::remove_cvref_t<decltype(samples)>>;
+            using GridOptions = typename Grid::Options;
+
+            const auto grid_options = GridOptions().radius(radius).max_features(n_features);
+            auto       grid         = Grid();
+            const bool built        = grid.build(samples, grid_options);
+
+            EXPECT_EQ(built, n_features <= 7) << label;
+            if (built) {
+                const auto grid_dbscan = GridDBSCANOf<std::remove_cvref_t<decltype(samples)>>(
+                    ffcl::dbscan::GridOptions().min_samples(min_samples));
+                EXPECT_EQ(grid_dbscan.predict(samples, grid_options), expected) << "grid, " << label;
+            }
         }
     }
 }

@@ -11,12 +11,88 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
+#include <new>
 #include <numeric>
 #include <random>
 #include <span>
 #include <stdexcept>
 #include <vector>
+
+// Allocation failure on demand: this binary's operator new throws std::bad_alloc for a request above
+// `allocation_limit`, which is the largest size_t (never) except inside the one test that lowers it. The array
+// forms forward to these, and every form allocates with malloc and frees with free, so no allocation crosses
+// into the sanitizer's own operator new.
+//
+// ThreadSanitizer defines the replaceable operators itself in its static runtime, so a second definition does not
+// link: under it the replacement is left out and the one test that needs it is skipped. Some g++ builds see `free`
+// on what they take for the result of the library's operator new (-Wmismatched-new-delete) once a new or delete
+// is inlined into its caller; here both sides are this file's, so they are kept out of line.
+#if defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define FFCL_TEST_THREAD_SANITIZER 1
+#endif
+#endif
+#if defined(__SANITIZE_THREAD__)
+#define FFCL_TEST_THREAD_SANITIZER 1
+#endif
+
+#if !defined(FFCL_TEST_THREAD_SANITIZER)
+
+namespace {
+
+std::size_t allocation_limit = std::numeric_limits<std::size_t>::max();
+
+}  // namespace
+
+[[gnu::noinline]] void* operator new(std::size_t size) {
+    if (size <= allocation_limit) {
+        if (void* memory_ptr = std::malloc(size == 0 ? 1 : size)) {
+            return memory_ptr;
+        }
+    }
+    throw std::bad_alloc();
+}
+
+[[gnu::noinline]] void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+    return size <= allocation_limit ? std::malloc(size == 0 ? 1 : size) : nullptr;
+}
+
+[[gnu::noinline]] void* operator new[](std::size_t size) {
+    return operator new(size);
+}
+
+[[gnu::noinline]] void* operator new[](std::size_t size, const std::nothrow_t& tag) noexcept {
+    return operator new(size, tag);
+}
+
+[[gnu::noinline]] void operator delete(void* memory_ptr) noexcept {
+    std::free(memory_ptr);
+}
+
+[[gnu::noinline]] void operator delete(void* memory_ptr, std::size_t) noexcept {
+    std::free(memory_ptr);
+}
+
+[[gnu::noinline]] void operator delete(void* memory_ptr, const std::nothrow_t&) noexcept {
+    std::free(memory_ptr);
+}
+
+[[gnu::noinline]] void operator delete[](void* memory_ptr) noexcept {
+    std::free(memory_ptr);
+}
+
+[[gnu::noinline]] void operator delete[](void* memory_ptr, std::size_t) noexcept {
+    std::free(memory_ptr);
+}
+
+[[gnu::noinline]] void operator delete[](void* memory_ptr, const std::nothrow_t&) noexcept {
+    std::free(memory_ptr);
+}
+
+#endif  // !FFCL_TEST_THREAD_SANITIZER
 
 namespace {
 
@@ -241,6 +317,45 @@ TEST(RangeSegmentationTest, ASlantedSurfaceHoldsUntilItGrazes) {
               geometry.n_columns());
 }
 
+// The per-component scratch (the component sizes and the label of each component) is a member now, cleared and
+// reused between frames instead of allocated per call. Reusing one object over frames with fewer, then more,
+// components has to give exactly the labels a fresh object gives for each of them.
+TEST(RangeSegmentationTest, ReusedObjectMatchesAFreshOneAcrossComponentCounts) {
+    const auto geometry = SensorGeometry{10.0 * kDegree, 20.0 * kDegree, 1.0 * kDegree};
+
+    auto frames = std::vector<std::vector<float>>{};
+    // one cluster
+    frames.emplace_back(geometry.n_pixels(), 3.0f);
+    // one cluster per column: the most components this geometry can produce
+    {
+        auto columns = std::vector<float>(geometry.n_pixels());
+        for (std::size_t row = 0; row < geometry.n_rows(); ++row) {
+            for (std::size_t column = 0; column < geometry.n_columns(); ++column) {
+                columns[row * geometry.n_columns() + column] = column % 2 == 0 ? 2.0f : 6.0f;
+            }
+        }
+        frames.push_back(std::move(columns));
+    }
+    // one cluster again, so the scratch has to shrink as well as grow
+    frames.emplace_back(geometry.n_pixels(), 5.0f);
+    // and a frame with no measurement at all, which has no component
+    frames.emplace_back(geometry.n_pixels(), 0.0f);
+
+    auto reused = RangeSegmentation<float>{geometry};
+    for (std::size_t frame_index = 0; frame_index < frames.size(); ++frame_index) {
+        const auto view     = ffcl::datastruct::make_range_image_view(frames[frame_index].begin(),
+                                                                      frames[frame_index].end(),
+                                                                      geometry.n_columns());
+        const auto expected = RangeSegmentation<float>{geometry}.predict(view);
+        EXPECT_EQ(reused.predict(view), expected) << "frame " << frame_index;
+
+        // the caller-buffer overload shares the same passes
+        auto labels = std::vector<std::uint32_t>(geometry.n_pixels(), 99u);
+        reused.predict(view, std::span<std::uint32_t>(labels));
+        EXPECT_EQ(labels, expected) << "frame " << frame_index;
+    }
+}
+
 TEST(RangeSegmentationTest, QuantizedMillimetresGiveTheSameLabelsAsMetres) {
     std::mt19937 rng{7};
     const auto   geometry    = SensorGeometry{20.0 * kDegree, 30.0 * kDegree, 1.0 * kDegree};
@@ -325,6 +440,48 @@ TEST(RangeSegmentationTest, RangeLimitsFilterPixels) {
     EXPECT_EQ(count_clusters(segmentation.predict(image)), 0u);
 }
 
+TEST(RangeSegmentationTest, QuantizedRangeLimitsKeepAValueOnTheLimit) {
+    // a quantized value on a limit is kept at either end, although the limit divided by the scale is not a
+    // whole number in double precision (4.001 / 0.001 is 4001.0000000000005, 5.1 / 0.001 is 5099.9999999999991)
+    // and neither is the value multiplied by it (5100 * 0.001 is 5.1000000000000005, above 5.1)
+    const auto geometry     = PinholeGeometry{{100.0, 100.0, 1.0, 0.0}, 1, 3, PinholeGeometry::Measure::range};
+    auto       segmentation = PinholeRangeSegmentation<std::uint16_t>{geometry};
+    using Options           = PinholeRangeSegmentation<std::uint16_t>::Options;
+
+    const auto at_minimum = std::vector<std::uint16_t>{4001, 4001, 4001};
+    segmentation.set_options(Options{}.range_limits(4.001, 5.0));
+    EXPECT_EQ(
+        segmentation.predict(ffcl::datastruct::make_range_image_view(at_minimum.begin(), at_minimum.end(), 3, 0.001)),
+        (std::vector<std::uint32_t>{1, 1, 1}));
+    const auto at_maximum = std::vector<std::uint16_t>{5100, 5100, 5100};
+    segmentation.set_options(Options{}.range_limits(0.3, 5.1));
+    EXPECT_EQ(
+        segmentation.predict(ffcl::datastruct::make_range_image_view(at_maximum.begin(), at_maximum.end(), 3, 0.001)),
+        (std::vector<std::uint32_t>{1, 1, 1}));
+
+    // every millimetre value, with the limit written as a decimal number of metres: as a minimum, the value on
+    // the limit and the one above are kept, the one below is not; as a maximum, the value on the limit and the
+    // one below are kept, the one above is not
+    auto values = std::vector<std::uint16_t>(3);
+    for (std::uint32_t millimetres = 2; millimetres < 65535; ++millimetres) {
+        char decimal[16];
+        std::snprintf(decimal, sizeof(decimal), "%u.%03u", millimetres / 1000, millimetres % 1000);
+        const double limit = std::strtod(decimal, nullptr);
+        values             = {static_cast<std::uint16_t>(millimetres - 1),
+                              static_cast<std::uint16_t>(millimetres),
+                              static_cast<std::uint16_t>(millimetres + 1)};
+        const auto view    = ffcl::datastruct::make_range_image_view(values.begin(), values.end(), 3, 0.001);
+
+        segmentation.set_options(Options{}.range_limits(limit, 100.0));
+        const auto above = segmentation.predict(view);
+        ASSERT_TRUE(above[0] == 0 && above[1] != 0 && above[2] != 0) << decimal << " m";
+
+        segmentation.set_options(Options{}.range_limits(0.0, limit));
+        const auto below = segmentation.predict(view);
+        ASSERT_TRUE(below[0] != 0 && below[1] != 0 && below[2] == 0) << decimal << " m";
+    }
+}
+
 TEST(RangeSegmentationTest, UnevenRingsSegmentASyntheticScan) {
     // 16 unevenly spaced rings: two surfaces at different ranges are still two clusters
     const auto geometry = SensorGeometry{uneven_elevations(), 360.0 * kDegree, 2.0 * kDegree};
@@ -393,6 +550,21 @@ TEST(RangeSegmentationTest, ASingleRingIsSegmented) {
     EXPECT_EQ(labels.back(), 2u);
 }
 
+TEST(RangeSegmentationTest, ASingleColumnIsSegmented) {
+    // an N x 1 image: one column, so only the vertical pairs of the stencil exist
+    const auto geometry = PinholeGeometry{{100.0, 100.0, 0.0, 2.5}, 6, 1, PinholeGeometry::Measure::range};
+    const auto ranges   = std::vector<float>{2.0f, 2.0f, 2.0f, 4.0f, 4.0f, 4.0f};
+
+    const auto image = ffcl::datastruct::make_range_image_view(ranges.begin(), ranges.end(), std::size_t{1});
+    EXPECT_EQ(PinholeRangeSegmentation<float>{geometry}.predict(image), (std::vector<std::uint32_t>{1, 1, 1, 2, 2, 2}));
+    // a reach beyond the only column changes nothing
+    EXPECT_EQ(PinholeRangeSegmentation<float>(
+                  geometry,
+                  PinholeRangeSegmentation<float>::Options{}.stencil(PixelStencil::eight_connected(2)))
+                  .predict(image),
+              (std::vector<std::uint32_t>{1, 1, 1, 2, 2, 2}));
+}
+
 TEST(RangeSegmentationTest, SphericalScanJoinsAcrossTheSeam) {
     // an object spanning the last and the first columns of a full turn is one cluster
     const auto geometry = SensorGeometry::full_turn(4.0 * kDegree, 4.0 * kDegree);
@@ -457,6 +629,30 @@ TEST(RangeSegmentationTest, AnEmptyMaskLeavesEverythingUnlabelled) {
     EXPECT_EQ(count_clusters(labels), 0u);
 }
 
+TEST(RangeSegmentationTest, AnAngleThresholdSetOnTheFieldActsAsTheSetter) {
+    // two rays about 0.01 rad apart at 1 m and 1.02 m: beta is about 26 degrees, so they link at a threshold of
+    // 1 degree; with the sine of the default 10 degrees left in the options, the ratio sin(alpha + theta) /
+    // sin(theta) falls below 1 and nothing links
+    const auto geometry = PinholeGeometry{{100.0, 100.0, 0.5, 0.0}, 1, 2, PinholeGeometry::Measure::range};
+    const auto ranges   = std::vector<float>{1.0f, 1.02f};
+    const auto image    = ffcl::datastruct::make_range_image_view(ranges.begin(), ranges.end(), std::size_t{2});
+    using Segmentation  = PinholeRangeSegmentation<float>;
+
+    const auto through_setter = Segmentation{geometry, Segmentation::Options{}.angle_threshold(1.0 * kDegree)};
+    ASSERT_EQ(through_setter.predict(image), (std::vector<std::uint32_t>{1, 1}));
+
+    auto on_the_field             = Segmentation::Options{};
+    on_the_field.angle_threshold_ = 1.0 * kDegree;
+    const auto constructed        = Segmentation{geometry, on_the_field};
+    EXPECT_EQ(constructed.predict(image), through_setter.predict(image));
+    EXPECT_DOUBLE_EQ(constructed.options().sin_angle_threshold_, std::sin(1.0 * kDegree));
+
+    auto reconfigured = Segmentation{geometry};
+    reconfigured.set_options(on_the_field);
+    EXPECT_EQ(reconfigured.predict(image), through_setter.predict(image));
+    EXPECT_DOUBLE_EQ(reconfigured.options().sin_angle_threshold_, std::sin(1.0 * kDegree));
+}
+
 TEST(RangeSegmentationTest, RejectsAGridThatDoesNotFitTheIndexType) {
     // 20 x 20 pixels do not fit a 8-bit index
     const auto geometry = SensorGeometry{19.0 * kDegree, 19.0 * kDegree, 1.0 * kDegree};
@@ -488,8 +684,12 @@ TEST(RangeSegmentationTest, RejectsMismatchedSizesAndBadOptions) {
     EXPECT_THROW(segmentation.set_options(Options{}.angle_threshold(nan)), std::invalid_argument);
     EXPECT_THROW(segmentation.set_options(Options{}.range_limits(nan, 2.0)), std::invalid_argument);
     EXPECT_THROW(segmentation.set_options(Options{}.range_limits(0.0, nan)), std::invalid_argument);
-    // a reach of 4 does not fit a 4-row grid
-    EXPECT_THROW(segmentation.set_options(Options{}.stencil(PixelStencil::four_connected(4))), std::invalid_argument);
+    // a reach of 3 reaches around 3 wrapped columns
+    auto wrapped = RangeSegmentation<float>{SensorGeometry::full_turn(2.0 * kDegree, 120.0 * kDegree)};
+    EXPECT_THROW(wrapped.set_options(Options{}.stencil(PixelStencil::four_connected(3))), std::invalid_argument);
+    // a reach of 2 on a full turn of 4 columns reaches the opposite column from both sides
+    auto full_turn = RangeSegmentation<float>{SensorGeometry::full_turn(2.0 * kDegree, 90.0 * kDegree)};
+    EXPECT_THROW(full_turn.set_options(Options{}.stencil(PixelStencil::four_connected(2))), std::invalid_argument);
 
     // a label buffer of the wrong size: a short one would be overrun
     const auto full         = std::vector<float>(16, 1.0f);
@@ -733,6 +933,31 @@ TEST(RangeSegmentationTest, PinholeKeepsItsFactorsAcrossSetOptions) {
     EXPECT_EQ(reused.predict(image), (PinholeRangeSegmentation<float>{geometry, options}.predict(image)));
 }
 
+// A set_options that throws leaves the segmentation as it was (strong exception guarantee): its new stencil is
+// never paired with the old link table, which the merge pass would read past.
+TEST(RangeSegmentationTest, AFailedSetOptionsKeepsTheOldOptions) {
+#if defined(FFCL_TEST_THREAD_SANITIZER)
+    GTEST_SKIP() << "ThreadSanitizer owns operator new: no allocation failure can be injected";
+#else
+    const auto   geometry     = PinholeGeometry{{100.0, 100.0, 50.0, 50.0}, 100, 100};
+    auto         segmentation = PinholeRangeSegmentation<float>{geometry};
+    std::mt19937 rng{7};
+    const auto   depths = random_ranges(geometry.n_rows(), geometry.n_columns(), rng);
+    const auto   image  = ffcl::datastruct::make_range_image_view(depths.begin(), depths.end(), geometry.n_columns());
+    const auto   before = segmentation.predict(image);
+
+    // the 32-offset table of 10000 pixels takes 1.28 MB, the current 2-offset one 80 kB
+    allocation_limit = 500000;
+    EXPECT_THROW(
+        segmentation.set_options(PinholeRangeSegmentation<float>::Options{}.stencil(PixelStencil::eight_connected(8))),
+        std::bad_alloc);
+    allocation_limit = std::numeric_limits<std::size_t>::max();
+
+    ASSERT_EQ(segmentation.options().stencil_.n_forward_offsets(), 2u);
+    EXPECT_EQ(segmentation.predict(image), before);
+#endif
+}
+
 TEST(RangeSegmentationTest, PinholeRejectsAnImageOfAnotherSize) {
     const auto geometry     = PinholeGeometry{{100.0, 100.0, 1.0, 1.0}, 3, 4};
     const auto values       = std::vector<float>(12, 1.0f);
@@ -785,6 +1010,58 @@ TEST(RangeSegmentationTest, PinholeMatchesTheReference) {
                       ffcl::datastruct::make_range_mask_view(classes.begin(), classes.end(), geometry.n_columns())),
                   reference_labels(input, geometry, theta, stencil, min_size, max_size))
             << "trial " << trial << " (mask)";
+    }
+}
+
+TEST(RangeSegmentationTest, NarrowImagesMatchTheReference) {
+    // one to three columns that do not wrap, with a reach up to four: the pairs past the last column are
+    // missing, as they are past the last row, and the others link as usual
+    std::mt19937 rng{29};
+
+    for (int trial = 0; trial < 24; ++trial) {
+        const auto   n_columns = static_cast<std::size_t>(1 + trial % 3);
+        const double theta     = (4.0 + 3.0 * (trial % 5)) * kDegree;
+        const auto   reach     = static_cast<std::size_t>(1 + trial % 4);
+        const auto   stencil   = trial % 2 ? PixelStencil::eight_connected(reach) : PixelStencil::four_connected(reach);
+
+        const auto sensor = SensorGeometry{30.0 * kDegree, static_cast<double>(n_columns) * kDegree, 1.0 * kDegree};
+        ASSERT_EQ(sensor.n_columns(), n_columns);
+        ASSERT_FALSE(sensor.wraps_columns());
+        const auto sensor_ranges = random_ranges(sensor.n_rows(), n_columns, rng);
+        const auto sensor_image =
+            ffcl::datastruct::make_range_image_view(sensor_ranges.begin(), sensor_ranges.end(), n_columns);
+        auto sensor_input = ReferenceInput{std::vector<double>(sensor_ranges.size()),
+                                           std::vector<char>(sensor_ranges.size()),
+                                           {},
+                                           sensor.n_rows(),
+                                           n_columns,
+                                           false};
+        for (std::size_t pixel = 0; pixel < sensor_ranges.size(); ++pixel) {
+            sensor_input.used[pixel]   = sensor_image.is_valid(pixel);
+            sensor_input.ranges[pixel] = static_cast<double>(sensor_ranges[pixel]);
+        }
+        const auto sensor_segmentation =
+            RangeSegmentation<float>{sensor,
+                                     RangeSegmentation<float>::Options{}.angle_threshold(theta).stencil(stencil)};
+        EXPECT_EQ(sensor_segmentation.predict(sensor_image),
+                  reference_labels(sensor_input, sensor, theta, stencil, 1, std::numeric_limits<std::size_t>::max()))
+            << "trial " << trial << " (spherical)";
+
+        const auto measure       = trial % 2 ? PinholeGeometry::Measure::range : PinholeGeometry::Measure::axial_depth;
+        const auto camera        = PinholeGeometry{{35.0, 30.0, 0.5, 12.0}, 24, n_columns, measure};
+        const auto camera_values = random_ranges(camera.n_rows(), n_columns, rng);
+        const auto camera_segmentation = PinholeRangeSegmentation<float>{
+            camera,
+            PinholeRangeSegmentation<float>::Options{}.angle_threshold(theta).stencil(stencil)};
+        EXPECT_EQ(camera_segmentation.predict(
+                      ffcl::datastruct::make_range_image_view(camera_values.begin(), camera_values.end(), n_columns)),
+                  reference_labels(pinhole_input(camera_values, camera),
+                                   camera,
+                                   theta,
+                                   stencil,
+                                   1,
+                                   std::numeric_limits<std::size_t>::max()))
+            << "trial " << trial << " (pinhole)";
     }
 }
 

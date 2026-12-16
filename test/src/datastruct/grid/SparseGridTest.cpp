@@ -1,12 +1,15 @@
 #include <gtest/gtest.h>
 
 #include "ffcl/datastruct/grid/SparseGrid.hpp"
+#include "ffcl/dbscan/GridDBSCAN.hpp"
 
 #include "base_fixtures/GridFixtures.hpp"
 
 #include <algorithm>
 #include <cstddef>
+#include <limits>
 #include <numeric>
+#include <stdexcept>
 #include <vector>
 
 namespace {
@@ -124,6 +127,28 @@ TEST(SparseGridTest, RefusesTheGridsItCannotBuild) {
         grid.build(ffcl::SamplesView<float>(data.data(), 10, /*n_features=*/0), GridType::Options().radius(0.5F)));
 }
 
+// No samples is an empty grid, not a refusal: no cells, no neighbours, and a DBSCAN over it labels nothing.
+// The bounds of an empty grid used to stay at their sentinels, and the cell count of each axis was cast from
+// their negative (float) or infinite (double) difference, which is undefined.
+TEST(SparseGridTest, NoSamplesBuildAnEmptyGrid) {
+    auto data = std::vector<float>{};
+    for (const auto n_features : {std::size_t{1}, std::size_t{2}, std::size_t{3}}) {
+        auto grid = GridType{};
+        ASSERT_TRUE(grid.build(ffcl::SamplesView<float>(data.data(), 0, n_features), GridType::Options().radius(0.5F)))
+            << "n_features " << n_features;
+        EXPECT_EQ(grid.n_samples(), 0u);
+        EXPECT_EQ(grid.size(), 0u);
+        EXPECT_TRUE(grid.cell_items().empty());
+        EXPECT_TRUE(ffcl::dbscan::GridDBSCAN<GridType>().predict(grid).empty());
+    }
+
+    auto double_data = std::vector<double>{};
+    auto double_grid = ffcl::datastruct::grid::SparseGrid<ffcl::SamplesView<double>>{};
+    EXPECT_TRUE(double_grid.build(ffcl::SamplesView<double>(double_data.data(), 0, 2),
+                                  decltype(double_grid)::Options().radius(0.5)));
+    EXPECT_EQ(double_grid.size(), 0u);
+}
+
 // The samples of one cell are all within the radius of each other, which is the property the phases
 // rely on to skip distance computations inside a cell.
 TEST(SparseGridTest, SamplesOfOneCellAreAlwaysNeighbours) {
@@ -196,6 +221,43 @@ TEST(SparseGridTest, RadiusSearchMatchesTheBruteForce) {
 }
 
 // The options derive the squared radius once, so a caller that only sets the radius never has to square it.
+// The stencil and the cell adjacency reach the grid's own radius and no further, so a search with a wider
+// radius cannot be answered: it is refused rather than missing the samples beyond the grid's reach. A narrower
+// radius is answered exactly, every candidate's distance being tested.
+TEST(SparseGridTest, RadiusSearchRefusesARadiusWiderThanTheGrids) {
+    auto data = std::vector<float>{0.0F, 0.0F, 0.3F, 0.0F, 0.6F, 0.0F, 3.0F, 0.0F};
+    auto grid = GridType{};
+    ASSERT_TRUE(grid.build(ffcl::SamplesView<float>(data.data(), 4, 2), GridType::Options().radius(1.0F)));
+
+    const auto search = [&grid](double squared_radius) {
+        auto neighbours = std::vector<std::size_t>{};
+        grid.radius_search(0, squared_radius, [&neighbours](std::size_t neighbour_index) {
+            neighbours.push_back(neighbour_index);
+            return false;
+        });
+        std::ranges::sort(neighbours);
+        return neighbours;
+    };
+    EXPECT_EQ(search(1.0), (std::vector<std::size_t>{0, 1, 2}));
+    EXPECT_EQ(search(0.01), (std::vector<std::size_t>{0}));
+    EXPECT_THROW(search(16.0), std::invalid_argument);
+    EXPECT_THROW(search(std::numeric_limits<double>::quiet_NaN()), std::invalid_argument);
+}
+
+// The grid does not validate its samples (the dispatchers do, unless FFCL_VALIDATE_INPUT is off). A NaN
+// coordinate must still never reach a float-to-integer conversion: it takes cell 0 on its axis, and an axis
+// whose every coordinate is NaN has no extent, so the grid is refused and the tree takes over.
+TEST(SparseGridTest, NaNCoordinatesAreNeverConvertedToACell) {
+    const auto nan = std::numeric_limits<float>::quiet_NaN();
+
+    auto one_nan = std::vector<float>{0.0F, 0.0F, 3.0F, nan, 1.0F, 4.0F};
+    auto grid    = GridType{};
+    EXPECT_TRUE(grid.build(ffcl::SamplesView<float>(one_nan.data(), 3, 2), GridType::Options().radius(1.0F)));
+
+    auto nan_axis = std::vector<float>{0.0F, nan, 3.0F, nan, 1.0F, nan};
+    EXPECT_FALSE(grid.build(ffcl::SamplesView<float>(nan_axis.data(), 3, 2), GridType::Options().radius(1.0F)));
+}
+
 TEST(SparseGridTest, OptionsDeriveTheSquaredRadius) {
     const auto options = GridType::Options().radius(0.5F);
 

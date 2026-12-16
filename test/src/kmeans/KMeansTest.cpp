@@ -9,6 +9,7 @@
 #include "ffcl/common/Views.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <tuple>
@@ -309,6 +310,22 @@ TEST(KMeansTest, ZeroCentroidsAreRejected) {
     EXPECT_THROW(kmeans.fit(ffcl::make_samples_view(data, n_features)), std::invalid_argument);
 }
 
+// The k-means++ initializer returns one sample even for zero centroids, so with the default initializer the
+// "initializer must return n_centroids * n_features values" check throws too, and ZeroCentroidsAreRejected
+// passes with the n_centroids == 0 guard removed. An initializer that honours the request (zero values for
+// zero centroids) passes that size check, so only the n_centroids == 0 guard refuses the fit.
+TEST(KMeansTest, ZeroCentroidsAreRejectedWhateverTheInitializer) {
+    auto&                 data       = Fixture::two_blobs();
+    constexpr std::size_t n_features = 2;
+    const auto            samples    = ffcl::make_samples_view(data, n_features);
+
+    const auto exact_initializer = [](const auto&, std::size_t n_centroids) {
+        return std::vector<dType>(n_centroids * n_features, dType{0});
+    };
+    auto kmeans = ffcl::KMeans<dType>(0);
+    EXPECT_THROW(kmeans.fit(samples, exact_initializer), std::invalid_argument);
+}
+
 TEST(KMeansTest, ZeroRestartsAreRejected) {
     auto&      data       = Fixture::two_blobs();
     const auto n_features = std::size_t{2};
@@ -316,6 +333,19 @@ TEST(KMeansTest, ZeroRestartsAreRejected) {
     auto kmeans = ffcl::KMeans<dType>(2);
     kmeans.set_options(typename ffcl::KMeans<dType>::Options().n_init(0));
     EXPECT_THROW(kmeans.fit(ffcl::make_samples_view(data, n_features)), std::invalid_argument);
+}
+
+// A dynamic-extent view may have zero features; dividing the centroids buffer into rows of zero features used to
+// divide by zero.
+TEST(KMeansTest, ZeroFeaturesAreRejected) {
+    auto       buffer  = std::vector<dType>(1);
+    const auto samples = ffcl::SamplesView<const dType>(buffer.data(), 5, 0);
+
+    auto lloyd = ffcl::KMeans<dType>(2);
+    EXPECT_THROW(lloyd.fit<ffcl::Lloyd>(samples), std::invalid_argument);
+
+    auto hamerly = ffcl::KMeans<dType>(2);
+    EXPECT_THROW(hamerly.fit<ffcl::Hamerly>(samples), std::invalid_argument);
 }
 
 // The initial centroids are a flat n_centroids * n_features buffer; a short or long one used to be read past its
@@ -326,6 +356,65 @@ TEST(KMeansTest, WrongSizeInitialCentroidsAreRejected) {
 
     auto kmeans = ffcl::KMeans<dType>(2, std::vector<dType>{0.0f, 0.0f, 1.0f});
     EXPECT_THROW(kmeans.fit(ffcl::make_samples_view(data, n_features)), std::invalid_argument);
+}
+
+// Every restart starts from n_centroids * n_features values. An initializer returning another count used to have
+// its output fitted and returned as the centroids.
+TEST(KMeansTest, WrongSizeInitializerOutputIsRejected) {
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
+    const auto samples    = ffcl::make_samples_view(data, n_features);
+
+    const auto three_values = [](const auto&, std::size_t) { return std::vector<dType>{0.0f, 0.0f, 9.0f}; };
+
+    auto lloyd = ffcl::KMeans<dType>(2);
+    EXPECT_THROW(lloyd.fit<ffcl::Lloyd>(samples, three_values), std::invalid_argument);
+
+    auto hamerly = ffcl::KMeans<dType>(2);
+    EXPECT_THROW(hamerly.fit<ffcl::Hamerly>(samples, three_values), std::invalid_argument);
+
+    // the uniform draw picks distinct samples, so it cannot return more centroids than there are samples
+    const auto few_data = std::vector<dType>{0.0f, 0.0f, 1.0f, 1.0f, 2.0f, 2.0f};
+    auto       too_many = ffcl::KMeans<dType>(5);
+    EXPECT_THROW(too_many.fit(ffcl::make_samples_view(few_data, n_features),
+                              [](const auto& view, std::size_t n_centroids) {
+                                  return ffcl::common::math::random::init_uniform(view, n_centroids);
+                              }),
+                 std::invalid_argument);
+}
+
+// The centroids are read as rows of the new samples' feature count. Another count used to reshape them silently:
+// 2 centroids of 3 features read as 3 centroids of 2, or as 1 of 4 (or 6).
+TEST(KMeansTest, PredictAndForwardRejectAnotherFeatureCount) {
+    const auto data = std::vector<dType>{
+        // clang-format off
+        0.0f, 0.0f, 0.0f,  0.1f, 0.0f, 0.0f,  0.0f, 0.1f, 0.0f,
+        9.0f, 9.0f, 9.0f,  9.1f, 9.0f, 9.0f,  9.0f, 9.1f, 9.0f,
+        // clang-format on
+    };
+    auto kmeans = ffcl::KMeans<dType>(2, std::vector<dType>{0.0f, 0.0f, 0.0f, 9.0f, 9.0f, 9.0f});
+
+    // unfitted: the given centroids are taken as they are
+    EXPECT_THROW(kmeans.predict(ffcl::make_samples_view(data, 2)), std::invalid_argument);
+    EXPECT_EQ(kmeans.predict(ffcl::make_samples_view(data, 3)), (std::vector<std::size_t>{0, 0, 0, 1, 1, 1}));
+
+    kmeans.fit(ffcl::make_samples_view(data, 3));
+
+    for (const std::size_t n_features : {std::size_t{1}, std::size_t{2}, std::size_t{6}}) {
+        const auto samples = ffcl::make_samples_view(data, n_features);
+        EXPECT_THROW(kmeans.predict(samples), std::invalid_argument);
+        EXPECT_THROW(kmeans.forward(samples), std::invalid_argument);
+    }
+    const auto four_features = std::vector<dType>{0.0f, 0.0f, 0.0f, 0.0f, 9.0f, 9.0f, 9.0f, 9.0f};
+    EXPECT_THROW(kmeans.predict(ffcl::make_samples_view<4>(four_features)), std::invalid_argument);
+    EXPECT_THROW(kmeans.forward(ffcl::make_samples_view<4>(four_features)), std::invalid_argument);
+
+    const auto no_features = ffcl::SamplesView<const dType>(data.data(), 5, 0);
+    EXPECT_THROW(kmeans.predict(no_features), std::invalid_argument);
+    EXPECT_THROW(kmeans.forward(no_features), std::invalid_argument);
+
+    EXPECT_EQ(kmeans.predict(ffcl::make_samples_view(data, 3)), (std::vector<std::size_t>{0, 0, 0, 1, 1, 1}));
+    EXPECT_EQ(kmeans.forward(ffcl::make_samples_view(data, 3)).size(), 6u);
 }
 
 // A non-finite starting centroid makes every distance to it NaN, so the assignment would be arbitrary.
@@ -379,6 +468,151 @@ TEST(KMeansTest, HamerlyBreaksTiesLikeLloyd) {
             EXPECT_EQ(lloyd.predict(samples), hamerly.predict(samples)) << "start " << first << "," << second;
         }
     }
+}
+
+// The two objectives of one assignment, against their definition: the inertia is the sum of the squared
+// distances to the assigned centroid, the total deviation the sum of the distances themselves.
+TEST(KMeansTest, InertiaAndTotalDeviationAreTheSumsOfSquaredAndUnsquaredDistances) {
+    const auto data       = std::vector<dType>{0.0f, 1.0f, 4.0f, 8.0f};
+    const auto n_features = std::size_t{1};
+    const auto samples    = ffcl::make_samples_view(data, n_features);
+    // 0 and 1 are assigned to 0.5, 4 and 8 to 6
+    const auto centroids = std::vector<dType>{0.5f, 6.0f};
+
+    const auto expected_inertia         = 0.25f + 0.25f + 4.0f + 4.0f;
+    const auto expected_total_deviation = 0.5f + 0.5f + 2.0f + 2.0f;
+
+    const auto lloyd = ffcl::Lloyd(samples, centroids);
+    EXPECT_NEAR(lloyd.inertia(), expected_inertia, 1e-5f);
+    EXPECT_NEAR(lloyd.total_deviation(), expected_total_deviation, 1e-5f);
+
+    const auto hamerly = ffcl::Hamerly(samples, centroids);
+    EXPECT_NEAR(hamerly.inertia(), expected_inertia, 1e-5f);
+    EXPECT_NEAR(hamerly.total_deviation(), expected_total_deviation, 1e-5f);
+}
+
+// The two local optima of this data disagree on the two objectives: {0, 1} / {4, 8} has the lower inertia (8.5
+// against 8.667) but the higher total deviation (5 against 4.667). Restarts used to be ranked by the total
+// deviation, so the worse optimum won. Restart 0 starts at {1, 8} and converges to {5/3, 8}; restart 1 starts at
+// {0, 4} and converges to {0.5, 6}.
+template <template <typename> class Algorithm>
+void expect_the_lower_inertia_restart_to_win() {
+    const auto data       = std::vector<dType>{0.0f, 1.0f, 4.0f, 8.0f};
+    const auto n_features = std::size_t{1};
+    const auto samples    = ffcl::make_samples_view(data, n_features);
+
+    const auto starts = std::vector<std::vector<dType>>{{1.0f, 8.0f}, {0.0f, 4.0f}};
+    auto       next   = std::size_t{0};
+
+    auto kmeans = ffcl::KMeans<dType>(2);
+    kmeans.set_options(typename ffcl::KMeans<dType>::Options().n_init(2).max_iter(100).tolerance(0.0f));
+
+    const auto centroids = kmeans.fit<Algorithm>(samples, [&](const auto&, std::size_t) { return starts[next++]; });
+
+    auto sorted = centroids;
+    std::sort(sorted.begin(), sorted.end());
+    ASSERT_EQ(sorted.size(), 2u);
+    EXPECT_NEAR(sorted[0], 0.5f, 1e-5f);
+    EXPECT_NEAR(sorted[1], 6.0f, 1e-5f);
+}
+
+TEST(KMeansTest, LloydRanksRestartsByInertia) {
+    expect_the_lower_inertia_restart_to_win<ffcl::Lloyd>();
+}
+
+TEST(KMeansTest, HamerlyRanksRestartsByInertia) {
+    expect_the_lower_inertia_restart_to_win<ffcl::Hamerly>();
+}
+
+// Every fit starts from the constructor's centroids, or from the initializer when there are none, never from the
+// previous fit's result. The fitted centroids were kept as the start of the next fit: a refit of the same 16 values
+// as four 4-feature samples after a fit on eight 2-feature samples threw ("the initial centroids must hold
+// n_centroids * n_features values"), and a refit with max_iter(0) returned the previous fit's centroids instead of
+// the constructor's.
+TEST(KMeansTest, ARefitDoesNotStartFromThePreviousFit) {
+    auto& data = Fixture::two_blobs();
+
+    auto kmeans = ffcl::KMeans<dType>(2);
+    EXPECT_EQ(kmeans.fit<ffcl::Lloyd>(ffcl::make_samples_view(data, 2)).size(), 4u);
+    EXPECT_EQ(kmeans.fit<ffcl::Lloyd>(ffcl::make_samples_view(data, 4)).size(), 8u);
+    EXPECT_EQ(kmeans.predict(ffcl::make_samples_view(data, 4)).size(), 4u);
+
+    const auto start  = std::vector<dType>{0.0f, 0.0f, 1.0f, 0.0f};
+    auto       seeded = ffcl::KMeans<dType>(2, start);
+    EXPECT_NE(seeded.fit<ffcl::Lloyd>(ffcl::make_samples_view(data, 2)), start);
+
+    seeded.set_options(typename ffcl::KMeans<dType>::Options().max_iter(0));
+    EXPECT_EQ(seeded.fit<ffcl::Lloyd>(ffcl::make_samples_view(data, 2)), start);
+}
+
+// The initializer's centroids are a start like the constructor's and are held to the same contract: a NaN or
+// infinite coordinate used to go into the restart unchecked and came back as a fitted centroid.
+TEST(KMeansTest, NonFiniteInitializerOutputIsRejected) {
+#if FFCL_VALIDATE_INPUT == 1
+    auto&      data    = Fixture::two_blobs();
+    const auto samples = ffcl::make_samples_view(data, 2);
+
+    for (const auto bad : {std::numeric_limits<dType>::quiet_NaN(), std::numeric_limits<dType>::infinity()}) {
+        const auto initializer = [bad](const auto&, std::size_t) { return std::vector<dType>{bad, 0.0f, 5.0f, 5.0f}; };
+
+        auto lloyd = ffcl::KMeans<dType>(2);
+        EXPECT_THROW(lloyd.fit<ffcl::Lloyd>(samples, initializer), std::invalid_argument);
+
+        auto hamerly = ffcl::KMeans<dType>(2);
+        EXPECT_THROW(hamerly.fit<ffcl::Hamerly>(samples, initializer), std::invalid_argument);
+    }
+    const auto finite = [](const auto&, std::size_t) { return std::vector<dType>{0.0f, 0.0f, 9.0f, 9.0f}; };
+    auto       kmeans = ffcl::KMeans<dType>(2);
+    EXPECT_EQ(kmeans.fit(samples, finite).size(), 4u);
+#else
+    GTEST_SKIP() << "FFCL_VALIDATE_INPUT is off";
+#endif
+}
+
+// `Options::seed` seeds the engine every start of a fit is drawn from. With `max_iter(0)` a fit returns its best start,
+// so the starts themselves are compared: the same seed draws the same ones, in a new instance or after
+// `set_options`, and another seed draws others. The full fit is then the same too.
+TEST(KMeansTest, ASeedReproducesTheStarts) {
+    const auto data    = Fixture::uniform_samples(300, 2, 0.0F, 10.0F);
+    const auto samples = ffcl::make_samples_view(data, 2);
+
+    using OptionsType = typename ffcl::KMeans<dType>::Options;
+
+    const auto fit_with = [&](const OptionsType& options) {
+        auto kmeans = ffcl::KMeans<dType>(5, options);
+        return kmeans.fit(samples);
+    };
+    const auto first = fit_with(OptionsType().n_init(3).max_iter(0).seed(7));
+    ASSERT_EQ(first.size(), 10u);
+
+    EXPECT_EQ(fit_with(OptionsType().n_init(3).max_iter(0).seed(7)), first);
+    EXPECT_NE(fit_with(OptionsType().n_init(3).max_iter(0).seed(8)), first);
+
+    // `set_options` copies the seed with the other fields
+    auto kmeans = ffcl::KMeans<dType>(5);
+    kmeans.set_options(OptionsType().n_init(3).max_iter(0).seed(7));
+    EXPECT_EQ(kmeans.fit(samples), first);
+
+    EXPECT_EQ(fit_with(OptionsType().n_init(3).seed(7)), fit_with(OptionsType().n_init(3).seed(7)));
+}
+
+// An initializer that takes an engine as its third argument draws from the fit's engine, so the seed reaches it.
+TEST(KMeansTest, ASeedReachesAnInitializerThatTakesTheEngine) {
+    const auto data    = Fixture::uniform_samples(300, 2, 0.0F, 10.0F);
+    const auto samples = ffcl::make_samples_view(data, 2);
+
+    const auto uniform_start =
+        [](const auto& view, std::size_t n_centroids, ffcl::common::math::random::EngineType& engine) {
+            return ffcl::common::math::random::init_uniform(view, n_centroids, engine);
+        };
+    const auto fit_with = [&](std::uint64_t seed) {
+        auto kmeans = ffcl::KMeans<dType>(4, typename ffcl::KMeans<dType>::Options().n_init(2).max_iter(0).seed(seed));
+        return kmeans.fit(samples, uniform_start);
+    };
+    const auto first = fit_with(11);
+
+    EXPECT_EQ(fit_with(11), first);
+    EXPECT_NE(fit_with(12), first);
 }
 
 }  // namespace

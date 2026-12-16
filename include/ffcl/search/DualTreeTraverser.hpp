@@ -20,6 +20,7 @@
 #include <array>
 #include <cstddef>
 #include <optional>
+#include <stdexcept>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -77,6 +78,9 @@ template <typename QueryIndexer>
 auto DualTreeTraverser<Indexer>::dtt_shortest_edge(const QueryIndexer&                     query_indexer,
                                                    const datastruct::UnionFind<IndexType>& union_find_const_ref,
                                                    const DataType* squared_core_distances_ptr) const {
+    if (query_indexer.n_features() != this->indexer().n_features()) {
+        throw std::invalid_argument("FFCL: the query tree has another feature count than the reference tree.");
+    }
     auto edge_buffer =
         buffer::make_edge_buffer(query_indexer, this->indexer(), union_find_const_ref, squared_core_distances_ptr);
 

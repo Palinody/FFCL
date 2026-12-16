@@ -57,9 +57,6 @@ class GridDBSCAN {
     auto predict(const Grid& grid) const -> std::vector<LabelType>;
 
   private:
-    // The grid handles at most this many features; the tree handles the rest.
-    static constexpr std::size_t kMaxGridFeatures = datastruct::grid::kMaxGridFeatures;
-
     // The phases below take the grid's feature count as a template argument, chosen once per `predict`,
     // so every distance in their loops is the fixed-size kernel instead of a choice per pair.
     template <std::size_t NFeatures>
@@ -133,18 +130,12 @@ auto GridDBSCAN<Grid>::set_options(const Options& options) -> GridDBSCAN& {
 
 template <datastruct::grid::grid_index Grid>
 auto GridDBSCAN<Grid>::predict(const Grid& grid) const -> std::vector<LabelType> {
-    // One dispatch per prediction, none for a static feature extent. `build` only accepts one to
-    // `kMaxGridFeatures` features, so the other branches of the dispatch are only reached by a grid that was
-    // never built, which holds no sample: they take the one-feature path, as they always did.
+    // One dispatch per prediction, none for a static feature extent. A grid holds as many features as its
+    // `max_features` option lets `build` accept, which a caller may raise above `datastruct::grid::kMaxGridFeatures`,
+    // so every count takes the kernel of that count: above the unrolled ones it is the run-time kernel.
     return dispatch_n_features<Grid::kNFeatures>(
         grid.n_features(),
-        [this, &grid]<std::size_t NFeatures>() -> std::vector<LabelType> {
-            if constexpr (NFeatures != dynamic_extent && NFeatures >= 1 && NFeatures <= kMaxGridFeatures) {
-                return predict_n<NFeatures>(grid);
-            } else {
-                return predict_n<1>(grid);
-            }
-        });
+        [&]<std::size_t NFeatures>() -> std::vector<LabelType> { return predict_n<NFeatures>(grid); });
 }
 
 template <datastruct::grid::grid_index Grid>

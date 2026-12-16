@@ -196,12 +196,14 @@ auto KDNode<Index, Data, NFeatures>::select_sibling_node(const QueryBuffer& quer
 template <sample_index Index, tree_feature_value Data, std::size_t NFeatures>
 template <typename QueryBuffer>
 bool KDNode<Index, Data, NFeatures>::reaches_bound(const KDNode& node, const QueryBuffer& query_buffer) {
-    const auto bound_of_query = query_buffer.bound().centroid_to_furthest_bound_distance();
+    const auto bound_of_query = static_cast<double>(query_buffer.bound().centroid_to_furthest_bound_distance());
 
     // the squared gap from the query to the node's box, the same primitive the Boruvka pass prunes with
     const auto squared_gap = bounds::squared_min_distance(query_buffer.centroid(), node.bound_);
 
-    return squared_gap <= bound_of_query * bound_of_query;
+    // Squared in double, as the ball squares its radius: an integral radius above the square root of the feature
+    // type's maximum would overflow it.
+    return static_cast<double>(squared_gap) <= bound_of_query * bound_of_query;
 }
 
 template <sample_index Index, tree_feature_value Data, std::size_t NFeatures>

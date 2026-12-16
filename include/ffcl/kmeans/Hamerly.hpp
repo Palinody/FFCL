@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <vector>
 
 namespace ffcl {
@@ -21,7 +22,7 @@ class Hamerly {
   public:
     static_assert(
         floating_samples_view<Samples>,
-        "Hamerly: the samples must be a samples view (rank-2 row-major std::mdspan) of a floating point type.");
+        "Hamerly: the samples must be a samples view (rank-2 row-major ffcl::mdspan) of a floating point type.");
 
     using SamplesViewType = Samples;
     using DataType        = feature_type_t<Samples>;
@@ -30,7 +31,11 @@ class Hamerly {
 
     Hamerly(const Hamerly&) = delete;
 
+    // The sum of the Euclidean distances from every sample to its centroid.
     auto total_deviation() const;
+
+    // The sum of the squared distances from every sample to its centroid: the k-means objective (inertia).
+    auto inertia() const;
 
     auto centroids() const -> const std::vector<DataType>&;
 
@@ -52,6 +57,9 @@ class Hamerly {
         std::vector<DataType>    samples_to_second_nearest_centroid_distances_;
 
         std::vector<DataType> centroid_to_nearest_centroid_distances_;
+        // The same distances halved, the first term of every sample's bound test. Derived once per centroid
+        // update instead of once per sample per iteration.
+        std::vector<DataType> centroid_to_half_nearest_centroid_distances_;
 
         std::vector<std::size_t> cluster_sizes_;
         std::vector<DataType>    cluster_position_sums_;
@@ -90,20 +98,19 @@ auto Hamerly<Samples>::centroids() const -> const std::vector<DataType>& {
 
 template <typename Samples>
 auto Hamerly<Samples>::total_deviation() const {
-    // The per-sample values are bounds, not distances: the upper bound is moved by the centroid velocity
-    // without ever being recomputed, so a loss accumulated from them drifts away from the true one and the
-    // restart driver would compare candidates on different quantities. Sum the exact distance from every
-    // sample to the centroid it is assigned to instead. The driver asks once per restart, so this is one
-    // distance per sample per fit.
-    const auto& assignments = buffers_ptr_->samples_to_nearest_centroid_indices_;
-    const auto  centroids   = kmeans::utils::centroids_view_for(samples_, centroids_);
+    // The per-sample values are bounds, not distances, and the assignments are the ones made before the last
+    // centroid update, so neither gives the loss of the current centroids: the restart driver would rank a
+    // restart stopped by max_iter on a stale quantity, and on another one than Lloyd's. Sum the distance from every
+    // sample to its nearest current centroid instead, which is the loss Lloyd reports. The driver asks once per
+    // restart, so this is one nearest-centroid search per sample per fit.
+    const auto distances = kmeans::utils::samples_to_nearest_centroid_distances(samples_, centroids_);
 
-    auto loss = DataType{};
-    for (std::size_t sample_index = 0; sample_index < assignments.size(); ++sample_index) {
-        loss += common::math::heuristics::auto_distance(row(samples_, sample_index),
-                                                        row(centroids, assignments[sample_index]));
-    }
-    return loss;
+    return std::accumulate(distances.begin(), distances.end(), DataType{});
+}
+
+template <typename Samples>
+auto Hamerly<Samples>::inertia() const {
+    return kmeans::utils::inertia(samples_, centroids_, buffers_ptr_->samples_to_nearest_centroid_indices_);
 }
 
 template <typename Samples>
@@ -132,7 +139,8 @@ void Hamerly<Samples>::swap_bounds() {
     auto& samples_to_nearest_centroid_distances        = buffers_ptr_->samples_to_nearest_centroid_distances_;
     auto& samples_to_second_nearest_centroid_distances = buffers_ptr_->samples_to_second_nearest_centroid_distances_;
 
-    const auto& centroid_to_nearest_centroid_distances = buffers_ptr_->centroid_to_nearest_centroid_distances_;
+    const auto& centroid_to_half_nearest_centroid_distances =
+        buffers_ptr_->centroid_to_half_nearest_centroid_distances_;
 
     auto& cluster_deltas = buffers_ptr_->cluster_deltas_;
 
@@ -160,7 +168,7 @@ void Hamerly<Samples>::swap_bounds() {
             auto assigned_centroid_index = samples_to_nearest_centroid_indices[sample_index];
             // triangular inequality
             const auto upper_bound_comparison =
-                std::max(centroid_to_nearest_centroid_distances[assigned_centroid_index] / 2,
+                std::max(centroid_to_half_nearest_centroid_distances[assigned_centroid_index],
                          samples_to_second_nearest_centroid_distances[sample_index]);
             // first bound test. Equality rescans too: another centroid at the same distance but with a lower
             // index is the assignment Lloyd would choose.
@@ -311,6 +319,11 @@ void Hamerly<Samples>::update_bounds() {
     }
     buffers_ptr_->centroid_to_nearest_centroid_distances_ =
         kmeans::utils::nearest_neighbor_distances(kmeans::utils::centroids_view_for(samples_, centroids_));
+    auto& half_nearest_distances = buffers_ptr_->centroid_to_half_nearest_centroid_distances_;
+    for (std::size_t centroid_index = 0; centroid_index < half_nearest_distances.size(); ++centroid_index) {
+        half_nearest_distances[centroid_index] =
+            buffers_ptr_->centroid_to_nearest_centroid_distances_[centroid_index] / static_cast<DataType>(2);
+    }
 }
 
 template <typename Samples>
@@ -319,6 +332,7 @@ Hamerly<Samples>::Buffers::Buffers(const Samples& samples, const std::vector<Dat
   , samples_to_nearest_centroid_distances_()
   , samples_to_second_nearest_centroid_distances_()
   , centroid_to_nearest_centroid_distances_()
+  , centroid_to_half_nearest_centroid_distances_()
   , cluster_sizes_()
   , cluster_position_sums_()
   , centroid_velocities_()
@@ -342,6 +356,11 @@ Hamerly<Samples>::Buffers::Buffers(const Samples& samples, const std::vector<Dat
     centroid_velocities_   = std::vector<DataType>(n_centroids);
     centroid_to_nearest_centroid_distances_ =
         kmeans::utils::nearest_neighbor_distances(kmeans::utils::centroids_view_for(samples, centroids));
+    centroid_to_half_nearest_centroid_distances_.resize(n_centroids);
+    for (std::size_t centroid_index = 0; centroid_index < n_centroids; ++centroid_index) {
+        centroid_to_half_nearest_centroid_distances_[centroid_index] =
+            centroid_to_nearest_centroid_distances_[centroid_index] / static_cast<DataType>(2);
+    }
 }
 
 }  // namespace ffcl
