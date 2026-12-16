@@ -6,29 +6,35 @@ keep one of those two promises.
 
 ## 1. Public API homogeneity
 
-- **One calling convention for a sample range.** A range of samples is `(first, last, n_features)`, never
-  `(first, n_samples, n_features)`. The library already passes iterator pairs everywhere; a function that
-  takes a pointer and a count is the odd one out and must be converted.
+- **One calling convention for a sample range.** C++23: a samples view, the `ffcl::mdspan` that
+  `make_samples_view` builds, which carries both counts. C++17: `(first, last, n_features)`, never
+  `(first, n_samples, n_features)`. A function that takes a pointer and a count is the odd one out and
+  must be converted.
 - **`n_features` is a parameter, not a template argument**, unless the caller genuinely knows it at compile
   time. Do not force a compile-time feature count on a caller who only has a runtime one.
 - **Every class that takes parameters takes an `Options` struct**, with fluent setters returning `*this`
   and public defaults. No positional constructor arguments beyond the ones the type system already
   constrains.
 - **Derived values are computed once, in `Options`, not per call.** A squared radius is stored squared, not
-  re-squared on every use.
+  re-squared on every use. The fields of an `Options` are public, so the source field is the single truth:
+  the class derives the value again when it applies the options (`TreeDBSCAN` and `SparseGrid` the
+  squared radius, `RangeSegmentation` the sine of the angle threshold), and a field set by hand acts like
+  its setter.
 - **`set_options` is the way to reconfigure** an existing object; a constructor overload taking `Options`
   is provided for convenience.
 
 ## 2. Template parameters
 
-- **Deduce what can be deduced.** `DataType` comes from `SamplesIterator`'s value type; do not ask the
-  caller to repeat it. A template list should carry only what cannot be inferred.
+- **Deduce what can be deduced.** `DataType` comes from the samples view's element type (C++17:
+  `SamplesIterator`'s value type); do not ask the caller to repeat it. A template list should carry only
+  what cannot be inferred.
 - **Constrain every template parameter.** C++23: a concept. C++17: a `void_t` trait plus `static_assert`
   with a message that says what was expected. An unconstrained parameter is a bug report waiting to happen.
 - **`static_assert` the value-type requirements** (`std::is_trivial_v`, random-access iterator, arithmetic
   feature type) at the top of the class.
-- **Prefer compile-time knowledge where it exists.** Under C++26, `n_samples` and `n_features` can be
-  template arguments; under C++17 they are runtime. The interface must accept both without a second
+- **Prefer compile-time knowledge where it exists.** Under C++23, `n_samples` and `n_features` can be
+  static extents of the samples view (`make_samples_view<NFeatures>`, `make_samples_view<NSamples,
+  NFeatures>`); under C++17 they are runtime. The interface must accept both without a second
   spelling.
 
 ### C++17 only: the SFINAE dependency trap
@@ -69,8 +75,8 @@ type form.
 
 ## 3. Strategy selection
 
-- **The user switches strategy by changing one template argument**, e.g. `HDBSCAN<TreeIndexer>` versus
-  `HDBSCAN<GridIndexer>`. This must cost nothing at runtime and must not change the rest of the call site.
+- **The user switches strategy by changing one template argument**, e.g. `DBSCAN<KDTreeType>` versus
+  `DBSCAN<SparseGridType>`. This must cost nothing at runtime and must not change the rest of the call site.
 - **Constrain on the capability the algorithm needs, not on the structure's type.** Two capabilities:
   `radius_index` (radius / range search) and `knn_index` (k nearest neighbours). `DBSCAN` requires
   `radius_index` only; `HDBSCAN` requires `knn_index`. A tree models both, a grid models `radius_index`.
@@ -86,9 +92,9 @@ type form.
   rebuild) and let them differ where they must. Document in each header which capabilities the structure
   models.
 - **Dispatch at compile time when the type is known**, at runtime when it is not. `DBSCAN<Indexer>` uses
-  the indexer it is given. `DBSCAN` with no template argument inspects the dataset; feature count,
-  sample count, thread count; and picks a structure, exactly as it picks between the grid and the tree
-  today.
+  the indexer it is given. `DBSCAN` with no template argument inspects the dataset and its options
+  (the feature count against `max_features`, a positive radius) and picks the grid or the tree, falling
+  back to the tree when the grid cannot be built.
 - **Specialised classes stay usable directly.** A user who already holds a grid or a tree constructs
   `GridDBSCAN` or `TreeDBSCAN` and calls it. The dispatcher is a convenience, not a gate.
 - **One public name per operation across all strategies.** `predict` is `predict` whether the strategy is
@@ -182,10 +188,15 @@ type form.
 
 ## 11. Build
 
-- `-Wall -Wextra -Werror -Wfatal-errors -Wpedantic -Wfloat-equal -Wshadow` on every non-Debug build type.
+- `-Wall -Wextra -Werror -Wfatal-errors -Wpedantic -Wfloat-equal -Wshadow` on every build type, Debug
+  included.
 - Zero warnings under g++ and clang, with libstdc++ and libc++.
 - `FFCL_VALIDATE_INPUT`, `THREADS_ENABLED` and `VERBOSE` are PUBLIC usage requirements of the `ffcl`
   target; a consumer must not have to set them by hand.
+- Every public header compiles without those macros, under `-Wundef`, with and without OpenMP: test a
+  macro with `defined(X) && X == ...`. The object libraries `ffcl_header_macro_check_serial` and
+  `ffcl_header_macro_check_openmp` compile a generated source that includes every header under
+  `include/` that way, in every build.
 - Warnings are applied **per target**, never globally, so a dependency is not built with this project's
   `-Werror`.
 
