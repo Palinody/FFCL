@@ -1,0 +1,18 @@
+# The ffcl CMake package: the target ffcl::ffcl, with the usage requirements of the build that installed it.
+
+@PACKAGE_INIT@
+
+# The exported target links OpenMP::OpenMP_CXX (or, with MSVC, carries /openmp:llvm itself), so the
+# consumer's CMake has to provide OpenMP.
+include(CMakeFindDependencyMacro)
+find_dependency(OpenMP)
+
+include("${CMAKE_CURRENT_LIST_DIR}/ffclTargets.cmake")
+
+check_required_components(ffcl)
+include(CMakeFindDependencyMacro)
+find_dependency(OpenMP)
+
+include("${CMAKE_CURRENT_LIST_DIR}/ffclTargets.cmake")
+
+check_required_components(ffcl)

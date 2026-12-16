@@ -1,0 +1,309 @@
+# The audit matrix, in CI.
+#
+# This branch needs g++ 16 for <mdspan> and clang 21 for libFuzzer and the sanitizers. No GitHub runner ships
+# either, so every Linux job runs in an `ubuntu:26.04` container: that release's own toolchain is g++ 16 and
+# clang 21, so the packages come from the distribution and nothing is built from source. Building GCC 16 would
+# add roughly forty minutes per job and pin us to a build script instead of a compiler. clang-format 23 is the
+# one exception: Ubuntu 26.04 ships clang-format 21, so the format job adds the apt.llvm.org repository.
+#
+# The build directories are cached. The googletest download and the object files survive between runs, so a
+# push that touches one header rebuilds in a fraction of the cold time. The key is the source hash, so a cache
+# is never reused across a change to the sources; the restore key picks the newest older cache and lets CMake
+# and the compiler work out what actually changed.
+#
+# macOS runs the same test matrix with the Xcode clang and libc++, which is the aarch64 correctness run the
+# audit listed as untested. Windows builds the library only: the unit tests and the benchmark are g++
+# oriented, and MSVC needs its own flag spellings (see the CMakeLists.txt flag block).
+
+name: CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # The toolchain the audit matrix was run with, minus clang-format 23 (see the format job).
+  APT_PACKAGES: >-
+    g++-16 gcc-16 clang-21 libc++-21-dev libc++abi-21-dev libclang-rt-21-dev libomp-21-dev
+    cmake ninja-build git ca-certificates curl gnupg python3
+
+jobs:
+  # --- g++ 16 and clang 21, libstdc++ and libc++, Release and Debug ---------------------------------------
+  linux:
+    name: ${{ matrix.name }} / ${{ matrix.build_type }}
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: gcc16, cxx: g++-16, cc: gcc-16, build_type: Release, extra: "" }
+          - { name: gcc16, cxx: g++-16, cc: gcc-16, build_type: Debug, extra: "" }
+          - { name: clang21, cxx: clang++-21, cc: clang-21, build_type: Release, extra: "" }
+          - { name: clang21, cxx: clang++-21, cc: clang-21, build_type: Debug, extra: "" }
+          - name: clang21-libcxx
+            cxx: clang++-21
+            cc: clang-21
+            build_type: Release
+            extra: >-
+              -DCMAKE_CXX_FLAGS=-stdlib=libc++ -DCMAKE_EXE_LINKER_FLAGS=-stdlib=libc++
+              -DCMAKE_SHARED_LINKER_FLAGS=-stdlib=libc++
+          - name: clang21-libcxx
+            cxx: clang++-21
+            cc: clang-21
+            build_type: Debug
+            extra: >-
+              -DCMAKE_CXX_FLAGS=-stdlib=libc++ -DCMAKE_EXE_LINKER_FLAGS=-stdlib=libc++
+              -DCMAKE_SHARED_LINKER_FLAGS=-stdlib=libc++
+    steps:
+      # The ubuntu image has no git, and actions/checkout needs it before anything else can run.
+      - name: Bootstrap
+        run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+      - uses: actions/checkout@v4
+      - name: Install the toolchain
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends $APT_PACKAGES
+      - name: Cache the build directory
+        uses: actions/cache@v4
+        with:
+          path: test/build
+          key: ${{ runner.os }}-${{ matrix.name }}-${{ matrix.build_type }}-${{ hashFiles('include/**', 'src/**', 'test/**', 'CMakeLists.txt', 'cmake/**') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.name }}-${{ matrix.build_type }}-
+      - name: Configure
+        env:
+          CXX: ${{ matrix.cxx }}
+          CC: ${{ matrix.cc }}
+        run: cmake -S . -B test/build -G Ninja -DMODE=gtest -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} ${{ matrix.extra }}
+      - name: Build
+        run: cmake --build test/build -j "$(nproc)"
+      - name: Test
+        run: ctest --test-dir test/build --output-on-failure -j 4 --timeout 600
+
+  # --- C++26 ----------------------------------------------------------------------------------------------
+  cxx26:
+    name: g++ 16 / C++26
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    steps:
+      - name: Bootstrap
+        run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+      - uses: actions/checkout@v4
+      - name: Install the toolchain
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends $APT_PACKAGES
+      - name: Cache the build directory
+        uses: actions/cache@v4
+        with:
+          path: test/build-cxx26
+          key: ${{ runner.os }}-cxx26-${{ hashFiles('include/**', 'src/**', 'test/**', 'CMakeLists.txt', 'cmake/**') }}
+          restore-keys: ${{ runner.os }}-cxx26-
+      - name: Configure
+        env:
+          CXX: g++-16
+          CC: gcc-16
+        run: cmake -S . -B test/build-cxx26 -G Ninja -DMODE=gtest -DCMAKE_BUILD_TYPE=Release -DFFCL_CXX_STANDARD=26
+      - name: Build
+        run: cmake --build test/build-cxx26 -j "$(nproc)"
+      - name: Test
+        run: ctest --test-dir test/build-cxx26 --output-on-failure -j 4 --timeout 600
+
+  # --- the four build types, with the per-type flag check --------------------------------------------------
+  build-types:
+    name: build types
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    steps:
+      - name: Bootstrap
+        run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+      - uses: actions/checkout@v4
+      - name: Install the toolchain
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends $APT_PACKAGES
+      - name: Cache the build directories
+        uses: actions/cache@v4
+        with:
+          path: |
+            build-check-Debug
+            build-check-Release
+            build-check-RelWithDebInfo
+            build-check-MinSizeRel
+          key: ${{ runner.os }}-build-types-${{ hashFiles('include/**', 'src/**', 'CMakeLists.txt', 'cmake/**', 'scripts/check-build-types.sh') }}
+          restore-keys: ${{ runner.os }}-build-types-
+      - name: Check every build type
+        env:
+          CXX: g++-16
+          CC: gcc-16
+        run: ./scripts/check-build-types.sh
+
+  # --- ASan + UBSan, threaded -----------------------------------------------------------------------------
+  sanitizers:
+    name: ASan + UBSan
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    steps:
+      - name: Bootstrap
+        run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+      - uses: actions/checkout@v4
+      - name: Install the toolchain
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends $APT_PACKAGES
+      - name: Cache the build directory
+        uses: actions/cache@v4
+        with:
+          path: test/build-asan
+          key: ${{ runner.os }}-asan-${{ hashFiles('include/**', 'src/**', 'test/**', 'CMakeLists.txt', 'cmake/**') }}
+          restore-keys: ${{ runner.os }}-asan-
+      - name: Configure
+        env:
+          CXX: g++-16
+          CC: gcc-16
+        run: >
+          cmake -S . -B test/build-asan -G Ninja -DMODE=gtest -DCMAKE_BUILD_TYPE=Release
+          -DTHREADS_ENABLED=true -DFFCL_SANITIZE=address,undefined
+      - name: Build
+        run: cmake --build test/build-asan -j "$(nproc)"
+      - name: Test
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+        run: ctest --test-dir test/build-asan --output-on-failure -j 4 --timeout 600
+
+  # --- the find_package consumer check ---------------------------------------------------------------------
+  install:
+    name: install / find_package
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    steps:
+      - name: Bootstrap
+        run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+      - uses: actions/checkout@v4
+      - name: Install the toolchain
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends $APT_PACKAGES
+      - name: Install to a scratch prefix and build a consumer against it
+        env:
+          CXX: g++-16
+          CC: gcc-16
+        run: ./scripts/check-install.sh
+
+  # --- libFuzzer smoke run ---------------------------------------------------------------------------------
+  fuzz:
+    name: fuzz (60 s)
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    steps:
+      - name: Bootstrap
+        run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+      - uses: actions/checkout@v4
+      - name: Install the toolchain
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends $APT_PACKAGES
+      - name: Cache the build directory
+        uses: actions/cache@v4
+        with:
+          path: fuzz/build
+          key: ${{ runner.os }}-fuzz-${{ hashFiles('include/**', 'src/**', 'fuzz/**', 'CMakeLists.txt', 'cmake/**') }}
+          restore-keys: ${{ runner.os }}-fuzz-
+      - name: Configure
+        env:
+          CXX: clang++-21
+          CC: clang-21
+        run: cmake -S . -B fuzz/build -G Ninja -DFFCL_FUZZ=ON -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build fuzz/build -j "$(nproc)"
+      - name: Fuzz for 60 seconds
+        run: |
+          mkdir -p fuzz/corpus
+          ./fuzz/build/ffcl_fuzz_clustering -max_total_time=60 fuzz/corpus fuzz/seeds
+      # The corpus grows on every run; keep what the smoke run found so the next one starts further along.
+      - name: Cache the corpus
+        uses: actions/cache@v4
+        with:
+          path: fuzz/corpus
+          key: ${{ runner.os }}-fuzz-corpus-${{ github.run_id }}
+          restore-keys: ${{ runner.os }}-fuzz-corpus-
+
+  # --- clang-format 23 -------------------------------------------------------------------------------------
+  format:
+    name: clang-format 23
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    steps:
+      - name: Bootstrap
+        run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+      - uses: actions/checkout@v4
+      - name: Install clang-format 23
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends curl gnupg
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key |
+            gpg --dearmor -o /usr/share/keyrings/apt.llvm.org.gpg
+          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          echo "deb [signed-by=/usr/share/keyrings/apt.llvm.org.gpg] http://apt.llvm.org/${codename}/ llvm-toolchain-${codename}-23 main" \
+            >/etc/apt/sources.list.d/llvm-23.list
+          apt-get update
+          apt-get install -y --no-install-recommends clang-format-23
+      - name: Check the whole tree
+        run: git ls-files '*.hpp' '*.cpp' | xargs clang-format-23 --dry-run --Werror
+
+  # --- macOS: the Xcode clang and libc++, arm64 ------------------------------------------------------------
+  macos:
+    name: macOS ${{ matrix.build_type }}
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        build_type: [Release, Debug]
+    steps:
+      - uses: actions/checkout@v4
+      # Apple's clang has no OpenMP runtime of its own; FindOpenMP finds Homebrew's libomp through OpenMP_ROOT.
+      - name: Install libomp
+        run: brew install libomp
+      - name: Cache the build directory
+        uses: actions/cache@v4
+        with:
+          path: test/build
+          key: ${{ runner.os }}-${{ matrix.build_type }}-${{ hashFiles('include/**', 'src/**', 'test/**', 'CMakeLists.txt', 'cmake/**') }}
+          restore-keys: ${{ runner.os }}-${{ matrix.build_type }}-
+      - name: Configure
+        run: >
+          cmake -S . -B test/build -G Ninja -DMODE=gtest -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+          -DOpenMP_ROOT="$(brew --prefix libomp)"
+      - name: Build
+        run: cmake --build test/build -j "$(sysctl -n hw.ncpu)"
+      - name: Test
+        run: ctest --test-dir test/build --output-on-failure -j 4 --timeout 600
+
+  # --- Windows: the library only ---------------------------------------------------------------------------
+  # Non-blocking while MSVC support is new. The unit tests and the benchmark are not built here, so this is the
+  # compile check for the headers and the flags, not a correctness run.
+  windows:
+    name: Windows MSVC (library only, allowed to fail)
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Cache the build directory
+        uses: actions/cache@v4
+        with:
+          path: build
+          key: ${{ runner.os }}-msvc-${{ hashFiles('include/**', 'src/**', 'CMakeLists.txt', 'cmake/**') }}
+          restore-keys: ${{ runner.os }}-msvc-
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build -j
