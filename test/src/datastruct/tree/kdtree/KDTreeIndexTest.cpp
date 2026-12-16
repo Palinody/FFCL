@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <numeric>
+#include <stdexcept>
 #include <tuple>
 #include <vector>
 
@@ -61,6 +62,28 @@ TEST(KDTreeIndexTest, RangeSearchMatchesTheBruteForceNeighbourhood) {
             EXPECT_EQ(actual, expected) << "n_features " << n_features << " query " << query_index;
         }
     }
+}
+
+// A query is one sample of the tree: the searches read `n_features()` coordinates from it, so a shorter one is
+// read past its end and a longer one is silently truncated. Both are rejected.
+TEST(KDTreeIndexTest, AQueryWithAnotherFeatureCountIsRejected) {
+    auto data    = std::vector<float>{0, 0, 1, 0, 0, 1, 5, 5};
+    auto indices = std::vector<std::size_t>{0, 1, 2, 3};
+
+    const auto tree = make_tree(data, indices, /*n_features=*/2);
+
+    auto       one_feature    = std::vector<float>{0};
+    auto       three_features = std::vector<float>{0, 0, 0};
+    const auto keep_going     = [](const std::size_t&) { return false; };
+    const auto keep_going_knn = [](const std::size_t&, double) { return false; };
+
+    EXPECT_THROW(tree.range_search(one_feature.begin(), one_feature.end(), 2.0F, keep_going), std::invalid_argument);
+    EXPECT_THROW(tree.range_search(three_features.begin(), three_features.end(), 2.0F, keep_going),
+                 std::invalid_argument);
+    EXPECT_THROW(tree.k_nearest_neighbors(one_feature.begin(), one_feature.end(), 2, keep_going_knn),
+                 std::invalid_argument);
+    EXPECT_THROW(tree.k_nearest_neighbors(three_features.begin(), three_features.end(), 2, keep_going_knn),
+                 std::invalid_argument);
 }
 
 TEST(KDTreeIndexTest, RangeSearchStopsWhenTheVisitorAsks) {

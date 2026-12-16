@@ -17,7 +17,18 @@
 #include <tuple>
 #include <vector>
 
-namespace pam::utils {
+namespace ffcl::pam::utils {
+
+// The medoid silhouette ratio `numerator / denominator`, 0 when the denominator is 0. Distances are never
+// negative, so only an exact 0 is special. common::division tests the denominator against an absolute
+// epsilon: every distance below it counted as 0, and FasterMSC gave other medoids for the same samples
+// scaled by 1e-8.
+template <typename T, typename U>
+constexpr auto silhouette_ratio(const T& numerator, const U& denominator) -> std::common_type_t<T, U> {
+    using ResultType = std::common_type_t<T, U>;
+    return denominator > U{0} ? static_cast<ResultType>(numerator) / static_cast<ResultType>(denominator)
+                              : ResultType{0};
+}
 
 // The distance between two samples of the flat sample array.
 template <typename SamplesIterator>
@@ -383,8 +394,10 @@ auto rescan_nearest_medoid(std::size_t                        n_medoids,
 
 // --- losses ---------------------------------------------------------------------------------------
 
-template <typename DataType>
-std::vector<DataType> compute_losses_with_closest_medoid_removal(
+// `DeltaType` holds the losses: the distance type for floating point distances, a signed type for
+// integral ones (see FasterPAM::DeltaType).
+template <typename DeltaType, typename DataType>
+std::vector<DeltaType> compute_losses_with_closest_medoid_removal(
     const std::vector<std::size_t>& nearest_medoid_indices,
     const std::vector<DataType>&    nearest_medoid_distances,
     const std::vector<DataType>&    second_nearest_medoid_distances,
@@ -392,20 +405,22 @@ std::vector<DataType> compute_losses_with_closest_medoid_removal(
     const std::size_t n_samples = nearest_medoid_indices.size();
 
     // The positive loss of removing medoid m_i and assigning all of its members to the next best alternative
-    auto delta_td_mi = std::vector<DataType>(n_medoids);
+    auto delta_td_mi = std::vector<DeltaType>(n_medoids);
 
     for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
         // get the index of the nearest medoid w.r.t. the current sample
         const auto nearest_medoid_index = nearest_medoid_indices[sample_index];
         // accumulate the variation in total deviation for the correct medoid index
-        delta_td_mi[nearest_medoid_index] +=
-            second_nearest_medoid_distances[sample_index] - nearest_medoid_distances[sample_index];
+        delta_td_mi[nearest_medoid_index] += static_cast<DeltaType>(second_nearest_medoid_distances[sample_index]) -
+                                             static_cast<DeltaType>(nearest_medoid_distances[sample_index]);
     }
     return delta_td_mi;
 }
 
-template <typename DataType>
-std::vector<DataType> compute_losses_with_silhouette_medoid_removal(
+// `LossType` holds the losses and the ratios they sum; FasterMSC passes a type at least as wide as double. A
+// ratio is still 0 when its denominator is 0 in the distance type.
+template <typename LossType, typename DataType>
+std::vector<LossType> compute_losses_with_silhouette_medoid_removal(
     const std::vector<std::size_t>& nearest_medoid_indices,
     const std::vector<std::size_t>& second_nearest_medoid_indices,
     const std::vector<DataType>&    nearest_medoid_distances,
@@ -415,7 +430,7 @@ std::vector<DataType> compute_losses_with_silhouette_medoid_removal(
     const std::size_t n_samples = nearest_medoid_indices.size();
 
     // The positive loss of removing medoid m_i and assigning all of its members to the next best alternative
-    auto delta_td_mi = std::vector<DataType>(n_medoids);
+    auto delta_td_mi = std::vector<LossType>(n_medoids);
 
     for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
         // get the index of the nearest medoid w.r.t. the current sample
@@ -429,10 +444,10 @@ std::vector<DataType> compute_losses_with_silhouette_medoid_removal(
         // distance from the current sample to its third nearest medoid
         const auto distance_3 = third_nearest_medoid_distances[sample_index];
         // accumulate the variation in total deviation for the correct medoid index
-        delta_td_mi[index_1] +=
-            ffcl::common::division(distance_1, distance_2) - ffcl::common::division(distance_2, distance_3);
-        delta_td_mi[index_2] +=
-            ffcl::common::division(distance_1, distance_2) - ffcl::common::division(distance_1, distance_3);
+        delta_td_mi[index_1] += silhouette_ratio(static_cast<LossType>(distance_1), distance_2) -
+                                silhouette_ratio(static_cast<LossType>(distance_2), distance_3);
+        delta_td_mi[index_2] += silhouette_ratio(static_cast<LossType>(distance_1), distance_2) -
+                                silhouette_ratio(static_cast<LossType>(distance_1), distance_3);
     }
     return delta_td_mi;
 }
@@ -520,4 +535,4 @@ std::vector<typename std::iterator_traits<SamplesIterator>::value_type> medoids_
     return clusters;
 }
 
-}  // namespace pam::utils
+}  // namespace ffcl::pam::utils

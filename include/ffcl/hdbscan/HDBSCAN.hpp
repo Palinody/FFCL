@@ -26,6 +26,10 @@ namespace ffcl {
 // case stays short, `HDBSCAN<TreeIndex>`, and the single-tree path is one template argument away:
 // `HDBSCAN<TreeIndex, search::SingleTreeTraverser<TreeIndex>>`. The traverser is what needs tree structure,
 // which is why it, and not `Indexer`, carries the `is_tree_index_v` requirement.
+//
+// The hierarchy spans every sample of the dataset the tree was built on, so the tree must index all of them:
+// `predict` throws `std::invalid_argument` for a tree over some of the samples only (unlike DBSCAN, which
+// clusters the indexed subset). A tree over none of them, like an empty dataset, gives no label.
 template <typename Indexer, typename Traverser = search::DualTreeTraverser<Indexer>>
 class HDBSCAN {
   public:
@@ -70,10 +74,12 @@ class HDBSCAN {
             return *this;
         }
 
-        std::size_t k_nearest_neighbors_  = 1;
-        std::size_t min_cluster_size_     = 5;
-        bool        return_leaf_nodes_    = false;
-        bool        allow_single_cluster_ = true;
+        std::size_t k_nearest_neighbors_ = 1;
+        std::size_t min_cluster_size_    = 5;
+        // With allow_single_cluster, a hierarchy without a split that reaches min_cluster_size is one cluster in
+        // both selection modes; the reference HDBSCAN returns all noise for it in the leaf mode.
+        bool return_leaf_nodes_    = false;
+        bool allow_single_cluster_ = true;
     };
 
   public:
@@ -130,9 +136,10 @@ auto HDBSCAN<Indexer, Traverser>::predict_impl(ForwardedIndexer&& indexer) const
     using CondensedClusterTreeType        = datastruct::CondensedClusterTree<IndexType, ValueType>;
     using CondensedClusterTreeOptionsType = typename CondensedClusterTreeType::Options;
 
-    // An empty input has no hierarchy to build. Without this the Boruvka builder reserves for a tree
-    // over zero samples and throws from `std::vector::reserve`.
-    if (indexer.n_samples() == 0) {
+    // An empty input, or a tree over none of the samples, has no hierarchy to build. Without this the Boruvka
+    // builder reserves for a tree over zero samples and throws from `std::vector::reserve`. A tree over some of
+    // the samples is rejected by the Boruvka builder.
+    if (indexer.n_samples() == 0 || indexer.samples_in_tree_order().size() == 0) {
         return std::vector<IndexType>{};
     }
 
@@ -172,7 +179,7 @@ auto HDBSCAN<Indexer, Traverser>::predict_verbose(ForwardedIndexer&& indexer) co
     using CondensedClusterTreeOptionsType = typename CondensedClusterTreeType::Options;
 
     // the same empty-input guard as `predict_impl`
-    if (indexer.n_samples() == 0) {
+    if (indexer.n_samples() == 0 || indexer.samples_in_tree_order().size() == 0) {
         return std::vector<IndexType>{};
     }
 

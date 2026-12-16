@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <limits>
 #include <numeric>
 #include <vector>
 
@@ -117,6 +118,40 @@ TEST(SparseGridTest, RefusesTheGridsItCannotBuild) {
     auto grid = GridType{};
     EXPECT_FALSE(grid.build(data.begin(), data.end(), 4, GridType::Options().radius(0.5F)));
     EXPECT_FALSE(grid.build(data.begin(), data.end(), 0, GridType::Options().radius(0.5F)));
+}
+
+// The row and the last-axis coordinate of a cell are stored in 32 bits, so a grid with more than 2^32 - 1
+// cells along its last axis is refused instead of wrapping them.
+TEST(SparseGridTest, RefusesALastAxisOfMoreThan2Pow32Cells) {
+    // a cell width of 0.9 along an extent of 1e10: about 1.1e10 cells
+    auto data = std::vector<float>{0.0F, 1e10F};
+
+    auto grid = GridType{};
+    EXPECT_FALSE(grid.build(data.begin(), data.end(), 1, GridType::Options().radius(1.0F)));
+
+    // the same extent on the first of two axes is a long column of rows, refused for the same reason
+    auto two_features = std::vector<float>{0.0F, 0.0F, 1e10F, 0.0F};
+    EXPECT_FALSE(grid.build(two_features.begin(), two_features.end(), 2, GridType::Options().radius(1.0F)));
+
+    // and an extent that fits is still built
+    auto narrow = std::vector<float>{0.0F, 1e9F};
+    EXPECT_TRUE(grid.build(narrow.begin(), narrow.end(), 1, GridType::Options().radius(1.0F)));
+}
+
+// The grid does not validate its samples (GridIndexer does, unless FFCL_VALIDATE_INPUT is off), so a NaN
+// coordinate must not reach a float-to-integer conversion, which is undefined behaviour (UBSan
+// float-cast-overflow): a NaN sample takes cell 0 on that axis and an all-NaN axis is refused.
+TEST(SparseGridTest, NaNCoordinatesAreNeverConvertedToACell) {
+    const auto nan = std::numeric_limits<float>::quiet_NaN();
+
+    auto data = std::vector<float>{0.0F, 0.0F, 3.0F, nan, 1.0F, 4.0F};
+    auto grid = GridType{};
+    ASSERT_TRUE(grid.build(data.begin(), data.end(), 2, GridType::Options().radius(1.0F)));
+    EXPECT_EQ(grid.n_samples(), std::size_t{3});
+    EXPECT_EQ(grid.cell_items().size(), std::size_t{3});
+
+    auto nan_axis = std::vector<float>{0.0F, nan, 3.0F, nan, 1.0F, nan};
+    EXPECT_FALSE(grid.build(nan_axis.begin(), nan_axis.end(), 2, GridType::Options().radius(1.0F)));
 }
 
 // The samples of one cell are all within the radius of each other, which is the property the phases

@@ -39,8 +39,8 @@ constexpr bool is_random_access_iterator_v =
 // time", as everywhere else in the library, and then the range length is used.
 //
 // The summation order is the one the switch below has always used, so results stay bit-identical: a
-// left fold of `std::fma` for one to three features, and two independent pairs added together for four,
-// which lets the two dependency chains overlap.
+// single square for one feature, a left fold of `std::fma` for two and three, and two independent pairs
+// added together for four, which lets the two dependency chains overlap.
 template <std::size_t NFeatures, typename LeftFeaturesIterator, typename RightFeaturesIterator>
 auto squared_euclidean_distance_n(const LeftFeaturesIterator&  left_features_range_first,
                                   const LeftFeaturesIterator&  left_features_range_last,

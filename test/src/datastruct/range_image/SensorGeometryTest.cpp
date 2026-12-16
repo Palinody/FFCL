@@ -195,6 +195,23 @@ TEST(SensorGeometryTest, RejectsBadGeometry) {
     EXPECT_THROW((SensorGeometry{20.0 * kDegree, 0.1 * kDegree, 1.0 * kDegree}), std::invalid_argument);
 }
 
+// A resolution so fine that the column or row count does not fit a std::size_t, or is not exact in double
+// precision, is rejected as an argument; so is a grid whose pixel count does not fit a std::size_t.
+TEST(SensorGeometryTest, RejectsAGridTooLargeToCount) {
+    const auto four_rings = std::vector<double>{0.0, -1.0 * kDegree, -2.0 * kDegree, -3.0 * kDegree};
+    EXPECT_THROW((SensorGeometry{four_rings, 2.0 * kPi, 1e-300}), std::invalid_argument);
+    EXPECT_THROW(SensorGeometry::full_turn(0.5, 1e-300), std::invalid_argument);
+    EXPECT_THROW((SensorGeometry{20.0 * kDegree, kPi, 1e-300}), std::invalid_argument);
+
+    // 2^52 columns are exact, but 4096 rings of them hold 2^64 pixels
+    auto rings = std::vector<double>(4096);
+    for (std::size_t ring = 0; ring < rings.size(); ++ring) {
+        rings[ring] = -0.25 * kPi + 0.5 * kPi * static_cast<double>(ring) / static_cast<double>(rings.size());
+    }
+    EXPECT_THROW((SensorGeometry{rings, 2.0 * kPi, 2.0 * kPi / 4503599627370496.0}), std::invalid_argument);
+    EXPECT_NO_THROW((SensorGeometry{four_rings, 2.0 * kPi, 2.0 * kPi / 4503599627370496.0}));
+}
+
 TEST(SensorGeometryTest, RejectsRowsOutsideTheSphere) {
     EXPECT_THROW((SensorGeometry{20.0 * kDegree, kPi, 1.0 * kDegree, 100.0 * kDegree}), std::invalid_argument);
     EXPECT_THROW((SensorGeometry{20.0 * kDegree, kPi, 1.0 * kDegree, -85.0 * kDegree}), std::invalid_argument);

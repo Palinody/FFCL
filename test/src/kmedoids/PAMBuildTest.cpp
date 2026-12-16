@@ -1,4 +1,4 @@
-// PAM's BUILD initialisation (`pam::build`) against a brute-force greedy BUILD.
+// PAM's BUILD initialisation (`ffcl::pam::build`) against a brute-force greedy BUILD.
 //
 // BUILD picks the sample of least total deviation first, then, one at a time, the sample whose addition
 // lowers the total deviation the most. The oracle recomputes the total deviation of every candidate set from
@@ -101,7 +101,7 @@ void expect_build_matches(std::vector<T>&    data,
     const auto expected  = brute_force_build(data, n_features, n_medoids);
 
     const auto [total_deviation_value, medoids, nearest_distances] =
-        pam::build(data.begin(), data.end(), n_features, n_medoids);
+        ffcl::pam::build(data.begin(), data.end(), n_features, n_medoids);
 
     EXPECT_EQ(medoids, expected) << label;
 
@@ -122,7 +122,7 @@ void expect_build_matches(std::vector<T>&    data,
     // the precomputed matrix gives the same BUILD
     const auto matrix = ffcl::datastruct::PairwiseDistanceMatrix(data.begin(), data.end(), n_features);
 
-    const auto [matrix_total, matrix_medoids, matrix_distances] = pam::build(matrix, n_medoids);
+    const auto [matrix_total, matrix_medoids, matrix_distances] = ffcl::pam::build(matrix, n_medoids);
 
     EXPECT_EQ(matrix_medoids, medoids) << label << ", from the matrix";
     EXPECT_NEAR(static_cast<double>(matrix_total),
@@ -161,7 +161,7 @@ TEST(PAMBuildTest, PutsOneMedoidInEachSeparatedBlob) {
     }
 
     const auto [total_deviation_value, medoids, nearest_distances] =
-        pam::build(data.begin(), data.end(), n_features, 3);
+        ffcl::pam::build(data.begin(), data.end(), n_features, 3);
     static_cast<void>(total_deviation_value);
     static_cast<void>(nearest_distances);
 
@@ -178,7 +178,7 @@ TEST(PAMBuildTest, PutsOneMedoidInEachSeparatedBlob) {
 TEST(PAMBuildTest, AsManyMedoidsAsSamplesGivesAZeroDeviation) {
     auto data = uniform_reals<float>(6, 2, 12);
 
-    const auto [total_deviation_value, medoids, nearest_distances] = pam::build(data.begin(), data.end(), 2, 6);
+    const auto [total_deviation_value, medoids, nearest_distances] = ffcl::pam::build(data.begin(), data.end(), 2, 6);
 
     auto sorted = medoids;
     std::sort(sorted.begin(), sorted.end());
@@ -193,12 +193,12 @@ TEST(PAMBuildTest, AsManyMedoidsAsSamplesGivesAZeroDeviation) {
 TEST(PAMBuildTest, AnImpossibleMedoidCountIsRejected) {
     auto data = uniform_reals<float>(4, 2, 5);
 
-    EXPECT_THROW(pam::build(data.begin(), data.end(), 2, 0), std::invalid_argument);
-    EXPECT_THROW(pam::build(data.begin(), data.end(), 2, 5), std::invalid_argument);
+    EXPECT_THROW(ffcl::pam::build(data.begin(), data.end(), 2, 0), std::invalid_argument);
+    EXPECT_THROW(ffcl::pam::build(data.begin(), data.end(), 2, 5), std::invalid_argument);
 
     const auto matrix = ffcl::datastruct::PairwiseDistanceMatrix(data.begin(), data.end(), 2);
-    EXPECT_THROW(pam::build(matrix, 0), std::invalid_argument);
-    EXPECT_THROW(pam::build(matrix, 5), std::invalid_argument);
+    EXPECT_THROW(ffcl::pam::build(matrix, 0), std::invalid_argument);
+    EXPECT_THROW(ffcl::pam::build(matrix, 5), std::invalid_argument);
 }
 
 }  // namespace

@@ -1,55 +1,24 @@
 #pragma once
 
-#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
-#include <omp.h>
-#elif !defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
-#include <thread>
-#endif
+#include "ffcl/common/math/random/Engine.hpp"
 
-#include <memory>
 #include <random>
+#include <type_traits>
 
 // for a list of pseudo-random number generation: https://en.cppreference.com/w/cpp/numeric/random
 
 namespace ffcl::common::math::random {
 
-static inline std::mt19937& thread_local_mersenne_engine() {
-    static thread_local std::random_device rnd_device;
-    // static thread_local std::mt19937 mersienne_engine_thread_instance{rnd_device()};
-    static thread_local std::mt19937 mersienne_engine_thread_instance(rnd_device());
-
-    return mersienne_engine_thread_instance;
-}
-
-static inline std::mt19937& thread_local_mersenne_engine(std::size_t seed) {
-#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
-    seed += static_cast<std::size_t>(omp_get_thread_num());
-
-#elif !defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
-    seed += std::hash<std::thread::id>{}(std::this_thread::get_id());
-#endif
-    static thread_local std::mt19937 mersienne_engine_thread_instance(seed);
-
-    return mersienne_engine_thread_instance;
-}
-
-/**
- * @brief Generates random numbers with a normal distribution.
- *
- * @tparam DataType The type of numbers to generate.
- */
+// Uniform draws: an integer of [lower_bound, upper_bound], a floating point value of [lower_bound, upper_bound).
 template <typename DataType>
 class uniform_distribution {
   public:
     uniform_distribution(DataType lower_bound, DataType upper_bound)
       : distribution_(lower_bound, upper_bound) {}
 
-    inline DataType operator()() {
-        return distribution_(thread_local_mersenne_engine());
-    }
-
-    inline DataType operator()(std::size_t seed) {
-        return distribution_(thread_local_mersenne_engine(seed));
+    // One draw from `engine`, the calling thread's engine by default.
+    inline DataType operator()(EngineType& engine = thread_local_engine()) {
+        return distribution_(engine);
     }
 
   private:
@@ -78,12 +47,9 @@ class normal_distribution {
     normal_distribution(DataType n_trials, double success_rate)
       : distribution_(n_trials, success_rate) {}
 
-    inline DataType operator()() {
-        return distribution_(thread_local_mersenne_engine());
-    }
-
-    inline DataType operator()(std::size_t seed) {
-        return distribution_(thread_local_mersenne_engine(seed));
+    // One draw from `engine`, the calling thread's engine by default.
+    inline DataType operator()(EngineType& engine = thread_local_engine()) {
+        return distribution_(engine);
     }
 
   private:

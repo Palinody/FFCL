@@ -1,4 +1,6 @@
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <tuple>
 
 #include "ffcl/datastruct/tree/condensed_cluster_tree/CondensedClusterTree.hpp"
 #include "ffcl/datastruct/tree/single_linkage_cluster_tree/SingleLinkageClusterTree.hpp"
@@ -135,6 +137,54 @@ TEST(CondensedClusterTreeTest, SingleRootClusterIsNotReturnedWhenItIsNotAllowed)
     EXPECT_NE(labels[3], labels[4]);
     EXPECT_EQ(labels[10], IndexType{0});
     EXPECT_EQ(labels[11], IndexType{0});
+}
+
+// A chain of five samples merged at the same distance: the root's events are all at the same lambda value and no
+// split reaches min_cluster_size 3. Every sample is still in the root at its last lambda value, so the single
+// cluster holds all five, whichever tied merge the single linkage tree happens to take last.
+TEST(CondensedClusterTreeTest, SingleRootClusterKeepsTheSamplesThatLeaveAtItsLastLambda) {
+    const auto chain = fixtures::make_mst({{0, 1, 1.0F}, {1, 2, 1.0F}, {2, 3, 1.0F}, {3, 4, 1.0F}});
+
+    auto tree = make_condensed_tree(chain, CondensedOptions().min_cluster_size(3).allow_single_cluster(true));
+
+    EXPECT_EQ(tree.predict(), std::vector<IndexType>(5, 1));
+}
+
+// A merge at distance zero is at an infinite lambda value, and every positive distance, however small, is at its
+// own finite one: the two pairs stay two clusters when the merges are scaled down to 1e-8 or are exact duplicates.
+TEST(CondensedClusterTreeTest, TinyAndZeroMergeDistancesKeepTheirLambdaValue) {
+    for (const float pair_level : {1.0F, 1e-8F, 0.0F}) {
+        const auto mst = fixtures::make_mst({{1, 0, pair_level}, {2, 3, pair_level}, {1, 2, 8.0F}});
+
+        auto tree = make_condensed_tree(mst, CondensedOptions().min_cluster_size(2).allow_single_cluster(true));
+
+        EXPECT_EQ(tree.predict(), (std::vector<IndexType>{1, 1, 2, 2})) << "pair level " << pair_level;
+    }
+}
+
+// The reference implementation labels a sample of a single root cluster when it left the root at the root's last
+// lambda value or later. On the line r0 = -10, r1 = -2, A = {0, 1, 2}, B = {4, 5, 6}, r2 = 8, the runts r1 and r2
+// merge at the same level, 2, as A and B, so they leave the root at its last lambda value: they belong to the
+// cluster whatever the order the tied merges are taken in. r0 left earlier and stays noise.
+TEST(CondensedClusterTreeTest, SingleRootClusterKeepsTheRuntsOfItsLastLambdaValue) {
+    // samples 0 = r0, 1 = r1, 2-4 = A, 5-7 = B, 8 = r2
+    auto tied_edges =
+        std::vector<std::tuple<std::size_t, std::size_t, float>>{{1, 2, 2.0F}, {4, 5, 2.0F}, {7, 8, 2.0F}};
+    std::sort(tied_edges.begin(), tied_edges.end());
+
+    do {
+        auto edges = std::vector<std::tuple<std::size_t, std::size_t, float>>{{2, 3, 1.0F},
+                                                                              {3, 4, 1.0F},
+                                                                              {5, 6, 1.0F},
+                                                                              {6, 7, 1.0F}};
+        edges.insert(edges.end(), tied_edges.begin(), tied_edges.end());
+        edges.emplace_back(0, 1, 8.0F);
+
+        auto tree = make_condensed_tree(fixtures::make_mst(edges),
+                                        CondensedOptions().min_cluster_size(3).allow_single_cluster(true));
+
+        EXPECT_EQ(tree.predict(), (std::vector<IndexType>{0, 1, 1, 1, 1, 1, 1, 1, 1}));
+    } while (std::next_permutation(tied_edges.begin(), tied_edges.end()));
 }
 
 }  // namespace

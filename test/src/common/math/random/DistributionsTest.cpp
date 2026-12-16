@@ -1,6 +1,6 @@
 // The distribution wrappers: their interface and the constraints a caller can rely on. A statistical bias
 // test would be flaky at the sample sizes a unit test can afford, so the checks here are the range, the
-// determinism of a fixed seed, reproducibility across fresh threads, and the degenerate parameter cases.
+// determinism of a seeded engine, and the degenerate parameter cases.
 
 #include <gtest/gtest.h>
 
@@ -10,29 +10,25 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <thread>
 #include <vector>
 
 namespace {
 
+using ffcl::common::math::random::make_engine;
 using ffcl::common::math::random::normal_distribution;
 using ffcl::common::math::random::uniform_distribution;
 
-// A fresh thread has a fresh thread-local engine, so the first seeded call starts the sequence from the
-// seed. Two fresh threads with the same seed therefore produce the same sequence.
+// `length` draws of a new distribution from an engine seeded with `seed`.
 template <typename Value, typename MakeDistribution>
-auto seeded_sequence(const MakeDistribution& make_distribution, std::size_t seed, std::size_t length)
+auto seeded_sequence(const MakeDistribution& make_distribution, std::uint64_t seed, std::size_t length)
     -> std::vector<Value> {
-    auto values = std::vector<Value>{};
+    auto engine       = make_engine(seed);
+    auto distribution = make_distribution();
+    auto values       = std::vector<Value>{};
 
-    auto worker = std::thread([&values, &make_distribution, seed, length] {
-        auto distribution = make_distribution();
-        for (std::size_t index = 0; index < length; ++index) {
-            values.push_back(distribution(seed));
-        }
-    });
-    worker.join();
-
+    for (std::size_t index = 0; index < length; ++index) {
+        values.push_back(distribution(engine));
+    }
     return values;
 }
 
@@ -74,11 +70,16 @@ TEST(DistributionsTest, UniformWithEqualBoundsIsConstant) {
     }
 }
 
-TEST(DistributionsTest, AFixedSeedIsReproducibleInAFreshThread) {
-    auto first  = seeded_sequence<int>(make_uniform_integer, 1234, 32);
-    auto second = seeded_sequence<int>(make_uniform_integer, 1234, 32);
+// A seeded engine gives the same sequence every time, in the same thread: the draws took a seed instead of an engine,
+// and the seed only reached the thread's engine on its first draw, so a second seeded sequence in the same thread
+// continued the first one.
+TEST(DistributionsTest, AFixedSeedIsReproducible) {
+    const auto first = seeded_sequence<int>(make_uniform_integer, 1234, 32);
+    // a sequence from another seed in between, in the same thread
+    const auto other = seeded_sequence<int>(make_uniform_integer, 4321, 32);
 
-    EXPECT_EQ(first, second);
+    EXPECT_EQ(seeded_sequence<int>(make_uniform_integer, 1234, 32), first);
+    EXPECT_NE(other, first);
 }
 
 TEST(DistributionsTest, DifferentSeedsGiveDifferentSequences) {
@@ -90,9 +91,10 @@ TEST(DistributionsTest, DifferentSeedsGiveDifferentSequences) {
 
 TEST(DistributionsTest, TheSeededAndUnseededCallsShareTheInterface) {
     auto distribution = uniform_distribution<int>(0, 10);
+    auto engine       = make_engine(std::uint64_t{7});
 
     const auto unseeded = distribution();
-    const auto seeded   = distribution(std::size_t{7});
+    const auto seeded   = distribution(engine);
 
     EXPECT_GE(unseeded, 0);
     EXPECT_LE(unseeded, 10);

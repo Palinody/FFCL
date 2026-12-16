@@ -1,6 +1,7 @@
-// The `std::mdspan` subset the library is written against.
+// The `ffcl::mdspan` subset of `common/Mdspan.hpp`.
 //
-// This branch is C++17, so the fallback in `common/Mdspan.hpp` is always what is exercised. C++17 has no
+// This branch is C++17, so the fallback in `common/Mdspan.hpp`, which lives in `namespace ffcl`, is always what
+// is exercised. C++17 has no
 // variadic `operator[]`, so the multi-index accessor is `operator()`; a rank-1 view keeps `operator[]`.
 
 #include "ffcl/common/Mdspan.hpp"
@@ -9,12 +10,18 @@
 
 #include <array>
 #include <cstddef>
+#include <limits>
 #include <vector>
 
 namespace {
 
+TEST(MdspanTest, DynamicExtentMarker) {
+    // the largest index, as `std::dynamic_extent` is; a C++20 translation unit gets the standard one
+    static_assert(ffcl::dynamic_extent == std::numeric_limits<std::size_t>::max());
+}
+
 TEST(MdspanTest, StaticExtents) {
-    using Extents = std::extents<std::size_t, 2, 3>;
+    using Extents = ffcl::extents<std::size_t, 2, 3>;
 
     static_assert(Extents::rank() == 2);
     static_assert(Extents::rank_dynamic() == 0);
@@ -27,11 +34,11 @@ TEST(MdspanTest, StaticExtents) {
 }
 
 TEST(MdspanTest, DynamicExtents) {
-    using Extents = std::dextents<std::size_t, 2>;
+    using Extents = ffcl::dextents<std::size_t, 2>;
 
     static_assert(Extents::rank() == 2);
     static_assert(Extents::rank_dynamic() == 2);
-    static_assert(Extents::static_extent(0) == std::dynamic_extent);
+    static_assert(Extents::static_extent(0) == ffcl::dynamic_extent);
 
     const Extents extents{2, 3};
     EXPECT_EQ(extents.extent(0), 2u);
@@ -39,10 +46,10 @@ TEST(MdspanTest, DynamicExtents) {
 }
 
 TEST(MdspanTest, MixedExtents) {
-    using Extents = std::extents<std::size_t, std::dynamic_extent, 3>;
+    using Extents = ffcl::extents<std::size_t, ffcl::dynamic_extent, 3>;
 
     static_assert(Extents::rank_dynamic() == 1);
-    static_assert(Extents::static_extent(0) == std::dynamic_extent);
+    static_assert(Extents::static_extent(0) == ffcl::dynamic_extent);
     static_assert(Extents::static_extent(1) == 3);
 
     const Extents extents{2};
@@ -53,7 +60,7 @@ TEST(MdspanTest, MixedExtents) {
 TEST(MdspanTest, RowMajorIndexing) {
     std::array<int, 6> data{0, 1, 2, 3, 4, 5};
 
-    std::mdspan<int, std::extents<std::size_t, 2, 3>> view(data.data());
+    ffcl::mdspan<int, ffcl::extents<std::size_t, 2, 3>> view(data.data());
 
     EXPECT_EQ(view.data_handle(), data.data());
     EXPECT_EQ(view.extent(0), 2u);
@@ -67,7 +74,7 @@ TEST(MdspanTest, RowMajorIndexing) {
 TEST(MdspanTest, RunTimeExtents) {
     std::vector<int> data{0, 1, 2, 3, 4, 5};
 
-    std::mdspan<int, std::dextents<std::size_t, 2>> view(data.data(), 2, 3);
+    ffcl::mdspan<int, ffcl::dextents<std::size_t, 2>> view(data.data(), 2, 3);
 
     EXPECT_EQ(view.extent(0), 2u);
     EXPECT_EQ(view.extent(1), 3u);
@@ -78,7 +85,7 @@ TEST(MdspanTest, ColumnMajorIndexing) {
     std::array<int, 6> data{0, 1, 2, 3, 4, 5};
 
     // column-major: [`sample`, `feature`] is `sample + feature * n_samples`
-    std::mdspan<int, std::extents<std::size_t, 2, 3>, std::layout_left> view(data.data());
+    ffcl::mdspan<int, ffcl::extents<std::size_t, 2, 3>, ffcl::layout_left> view(data.data());
 
     EXPECT_EQ(view(0, 0), 0);
     EXPECT_EQ(view(1, 0), 1);
@@ -91,7 +98,7 @@ TEST(MdspanTest, ColumnMajorIndexing) {
 TEST(MdspanTest, RankOneSubscript) {
     std::array<int, 4> data{0, 1, 2, 3};
 
-    std::mdspan<int, std::dextents<std::size_t, 1>> view(data.data(), 4);
+    ffcl::mdspan<int, ffcl::dextents<std::size_t, 1>> view(data.data(), 4);
 
     EXPECT_EQ(view[0], 0);
     EXPECT_EQ(view[3], 3);
@@ -102,7 +109,7 @@ TEST(MdspanTest, RankOneSubscript) {
 TEST(MdspanTest, DefaultAccessor) {
     int value = 7;
 
-    std::default_accessor<int> accessor;
+    ffcl::default_accessor<int> accessor;
 
     EXPECT_EQ(&accessor.access(&value, 0), &value);
     EXPECT_EQ(accessor.access(&value, 0), 7);

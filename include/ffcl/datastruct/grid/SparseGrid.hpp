@@ -47,6 +47,10 @@ class SparseGrid {
     // counting pass over every cell.
     static constexpr std::size_t kMaxTableCellCount = 1 << 16;
 
+    // The stencil enumerates every cell offset of [-reach, reach] on every axis. Above this many offsets (eight
+    // features and more at the default cell size) the grid is not built and `build` returns false.
+    static constexpr std::size_t kMaxStencilOffsets = std::size_t{1} << 24;
+
     struct Options {
         // The radius the cells are sized for. `squared_radius_` is derived once here so that the
         // neighbour test never squares it again.
@@ -76,9 +80,15 @@ class SparseGrid {
         std::size_t max_features_   = kMaxGridFeatures;
     };
 
-    // Bucket the samples. Returns false when the grid cannot be built: no features, more than
-    // `options.max_features_`, a non-positive radius, or a padded grid whose keys would not fit in 64
-    // bits.
+    // Bucket the samples. Returns false when the grid cannot be built: integral features, no features, more
+    // than `options.max_features_`, a non-positive radius, a cell neighbourhood of more than
+    // `kMaxStencilOffsets` offsets, a padded grid whose keys would not fit in 64 bits, or one whose rows or
+    // last-axis coordinates would not fit in the 32 bits they are stored in.
+    //
+    // Integral features are ranked by the Manhattan distance, but the cells are sized for the Euclidean one
+    // (their diagonal is below the radius, so every pair of samples in one cell is a neighbour pair): a
+    // Manhattan diagonal is up to sqrt(n_features) times longer, so the grid would report samples beyond the
+    // radius as neighbours.
     auto build(SamplesIterator samples_range_first,
                SamplesIterator samples_range_last,
                std::size_t     n_features,
@@ -225,8 +235,9 @@ auto SparseGrid<SamplesIterator>::build(const SamplesIterator samples_range_firs
                                         const Options&        options) -> bool {
     // A non-finite radius is not a grid: the cell width below would be infinite and the reach derived from
     // it a NaN, which the cast to std::size_t cannot represent.
-    if (n_features == 0 || n_features > options.max_features_ || !(options.radius_ > static_cast<DataType>(0)) ||
-        !common::is_finite_value(options.radius_)) {
+    if (!std::is_floating_point_v<DataType> || n_features == 0 || n_features > options.max_features_ ||
+        !(options.radius_ > static_cast<DataType>(0)) || !common::is_finite_value(options.radius_) ||
+        static_cast<std::size_t>(std::distance(samples_range_first, samples_range_last)) % n_features != 0) {
         return false;
     }
 
@@ -263,8 +274,9 @@ auto SparseGrid<SamplesIterator>::build(const SamplesIterator samples_range_firs
     for (std::size_t axis = 0; axis < dim_; ++axis) {
         const auto extent  = static_cast<double>(max_bound[axis]) - static_cast<double>(min_bound_[axis]);
         const auto n_cells = std::floor(extent / cell_width_);
-        // More cells than a key can hold (and than the cast below can represent): leave it to the tree.
-        if (!(n_cells < static_cast<double>(std::uint64_t{1} << 62))) {
+        // More cells than a key can hold (and than the cast below can represent): leave it to the tree. An
+        // axis whose coordinates are all NaN keeps its inverted initial bounds, a negative count: refused too.
+        if (!(n_cells >= 0.0 && n_cells < static_cast<double>(std::uint64_t{1} << 62))) {
             return false;
         }
         const auto count = static_cast<std::size_t>(n_cells) + 1;
@@ -274,6 +286,15 @@ auto SparseGrid<SamplesIterator>::build(const SamplesIterator samples_range_firs
     reach_ = static_cast<std::size_t>(std::ceil(radius_d / cell_width_ - 1e-9));
     if (reach_ < 1) {
         reach_ = 1;
+    }
+    // A `max_features` raised above `kMaxGridFeatures` makes the (2 reach + 1)^d offsets the stencil enumerates
+    // outgrow the tree the grid replaces, then the memory, then std::size_t: the grid is refused there.
+    auto n_offsets = std::size_t{1};
+    for (std::size_t axis = 0; axis < dim_; ++axis) {
+        n_offsets *= 2 * reach_ + 1;
+        if (n_offsets > kMaxStencilOffsets) {
+            return false;
+        }
     }
 
     // The margin: `reach` empty cells on both sides of every axis.
@@ -293,7 +314,10 @@ auto SparseGrid<SamplesIterator>::build(const SamplesIterator samples_range_firs
     last_cells_ = cells_[dim_ - 1] + 2 * reach_;
     n_rows_     = total / last_cells_;
 
-    if (n_rows_ > kNoCell) {
+    // `cell_row_` and `cell_last_` hold a row and a last-axis coordinate in 32 bits. A longer last axis
+    // would wrap its coordinates, and the adjacency, which sweeps a row in last-axis order, would then
+    // miss the neighbours on either side of the wrap.
+    if (n_rows_ > kNoCell || last_cells_ > kNoCell) {
         return false;
     }
 
@@ -317,7 +341,9 @@ auto SparseGrid<SamplesIterator>::key_of(const std::size_t sample_index) const -
     for (std::size_t axis = 0; axis < dim_; ++axis) {
         const auto quotient =
             (static_cast<double>(features[axis]) - static_cast<double>(min_bound_[axis])) / cell_width_;
-        auto coordinate = quotient <= 0.0 ? std::size_t{0} : static_cast<std::size_t>(quotient);
+        // written so that a NaN coordinate (possible with FFCL_VALIDATE_INPUT off) takes cell 0 instead of
+        // being converted, which is undefined behaviour
+        auto coordinate = quotient > 0.0 ? static_cast<std::size_t>(quotient) : std::size_t{0};
         if (coordinate >= cells_[axis]) {
             coordinate = cells_[axis] - 1;
         }

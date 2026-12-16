@@ -12,6 +12,7 @@
 // radius passed to `range_search` has to be the one the grid was built with.
 
 #include "ffcl/common/Utils.hpp"
+#include "ffcl/common/math/Finite.hpp"
 
 #include "ffcl/common/math/heuristics/Distances.hpp"
 
@@ -20,6 +21,7 @@
 #include "ffcl/datastruct/grid/SparseGrid.hpp"
 
 #include <cstddef>
+#include <iterator>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
@@ -83,8 +85,10 @@ class GridIndexer {
     GridIndexer() = default;
 
     // Buckets the samples and builds the cell adjacency. Throws `std::invalid_argument` when the grid
-    // does not apply: no features, more than `options.max_features_`, a non-positive radius, or a padded
-    // grid whose keys would not fit in 64 bits.
+    // does not apply: integral features (their Manhattan metric does not fit the Euclidean cells, see
+    // `SparseGrid::build`), no sample, no features, more than `options.max_features_`, a non-positive radius, a
+    // padded grid whose keys would not fit in 64 bits, or one with more than 2^32 - 1 rows or cells along
+    // its last axis.
     GridIndexer(SamplesIterator samples_range_first,
                 SamplesIterator samples_range_last,
                 std::size_t     n_features,
@@ -115,7 +119,10 @@ class GridIndexer {
     auto stencil() const -> const StencilType&;
 
     // The radius capability DBSCAN is written against. The query must be a sample of the grid: the
-    // cell neighbourhood is found from the sample's cell, which only exists for a bucketed sample.
+    // cell neighbourhood is found from the sample's cell, which only exists for a bucketed sample. The
+    // radius must be the one the grid was built with: the cells and their neighbourhood are sized from it,
+    // so another radius would silently return samples beyond it or miss some within it. It throws
+    // std::invalid_argument otherwise, and for a query whose feature count is not the grid's.
     template <typename Output>
     auto range_search(SamplesIteratorType query_first,
                       SamplesIteratorType query_last,
@@ -137,6 +144,7 @@ GridIndexer<SamplesIterator>::GridIndexer(const SamplesIterator samples_range_fi
                                           const std::size_t     n_features,
                                           const Options&        options)
   : options_{options} {
+    common::validate_sample_shape(samples_range_first, samples_range_last, n_features);
 #if FFCL_VALIDATE_INPUT == 1
     // The grid keys are computed from the coordinates, so a NaN or an infinity would land in an
     // arbitrary cell (or in undefined behaviour on the key cast). Reject it here rather than bucket it.
@@ -146,8 +154,9 @@ GridIndexer<SamplesIterator>::GridIndexer(const SamplesIterator samples_range_fi
 
     if (!grid_.build(samples_range_first, samples_range_last, n_features, grid_options)) {
         throw std::invalid_argument(
-            "FFCL: the grid index needs at least one feature, at most `max_features` features, a positive "
-            "radius, and a padded grid whose keys fit in 64 bits.");
+            "FFCL: the grid index needs floating-point features, at least one sample, at least one feature, at "
+            "most `max_features` features, a positive radius, a cell neighbourhood of at most 2^24 offsets, a padded "
+            "grid whose keys fit in 64 bits, and fewer than 2^32 rows and cells along the last axis.");
     }
     stencil_ = StencilType(StencilType::Options()
                                .dim(grid_.dim())
@@ -167,8 +176,8 @@ auto GridIndexer<SamplesIterator>::can_build(const std::size_t n_features,
     // An infinite radius passes `radius > 0` but makes the cell width infinite, so the reach below is a
     // NaN that a cast to std::size_t turns into undefined behaviour. A non-finite radius is refused here
     // and the caller falls back to the tree, which rejects it with std::invalid_argument.
-    return n_features != 0 && n_features <= options.max_features_ && radius > static_cast<DataType>(0) &&
-           common::is_finite_value(radius);
+    return std::is_floating_point_v<DataType> && n_features != 0 && n_features <= options.max_features_ &&
+           radius > static_cast<DataType>(0) && common::is_finite_value(radius);
 }
 
 template <typename SamplesIterator>
@@ -241,8 +250,13 @@ auto GridIndexer<SamplesIterator>::range_search(const SamplesIteratorType query_
                                                 Output&&                  output) const -> bool {
     static_assert(std::is_invocable_r_v<bool, Output&, IndexType>,
                   "Output must be callable as output(sample_index) and return whether to stop");
-    common::ignore_parameters(query_last);
-
+    if (static_cast<std::size_t>(std::distance(query_first, query_last)) != grid_.dim()) {
+        throw std::invalid_argument("FFCL: the query must have as many features as the grid index.");
+    }
+    // A NaN radius is tested on its bits: under -ffast-math the comparisons alone would let it through.
+    if (!common::is_finite_value(radius) || !(radius >= grid_.radius() && radius <= grid_.radius())) {
+        throw std::invalid_argument("FFCL: a grid index answers only the radius it was built with.");
+    }
     const auto  query_index    = static_cast<std::size_t>(query_first - grid_.samples_range_first()) / grid_.dim();
     const auto  cell_index     = grid_.sample_cell()[query_index];
     const auto  squared_radius = static_cast<double>(radius) * static_cast<double>(radius);

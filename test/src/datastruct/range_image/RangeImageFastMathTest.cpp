@@ -105,4 +105,23 @@ TEST(RangeImageFastMathTest, ANaNOptionIsRejected) {
     EXPECT_NO_THROW(segmentation.predict(image));
 }
 
+// SensorGeometry checks its angles on the bits, as PinholeGeometry checks its intrinsics.
+TEST(RangeImageFastMathTest, NonFiniteSensorAnglesAreRejected) {
+    for (const std::uint64_t bad_bits : {UINT64_C(0x7FF8000000000000), UINT64_C(0x7FF0000000000000)}) {
+        const auto bad = buffer_with<double>(bad_bits)[1];
+
+        EXPECT_THROW((SensorGeometry{bad, kPi, 1.0 * kDegree}), std::invalid_argument) << std::hex << bad_bits;
+        EXPECT_THROW((SensorGeometry{20.0 * kDegree, bad, 1.0 * kDegree}), std::invalid_argument)
+            << std::hex << bad_bits;
+        EXPECT_THROW((SensorGeometry{20.0 * kDegree, kPi, bad}), std::invalid_argument) << std::hex << bad_bits;
+        EXPECT_THROW((SensorGeometry{20.0 * kDegree, kPi, 1.0 * kDegree, bad}), std::invalid_argument)
+            << std::hex << bad_bits;
+        EXPECT_THROW((SensorGeometry{std::vector<double>{0.0, bad}, kPi, 1.0 * kDegree}), std::invalid_argument)
+            << std::hex << bad_bits;
+        EXPECT_THROW(SensorGeometry::full_turn(std::vector<double>{bad, 0.0}, 1.0 * kDegree), std::invalid_argument)
+            << std::hex << bad_bits;
+        EXPECT_THROW(SensorGeometry::full_turn(20.0 * kDegree, bad), std::invalid_argument) << std::hex << bad_bits;
+    }
+}
+
 }  // namespace

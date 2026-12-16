@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include <cstddef>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -49,6 +50,28 @@ TEST(SpanTest, AMutableSpanConvertsToAConstOne) {
 
     EXPECT_EQ(other.data(), data.data());
     EXPECT_EQ(other.size(), 2u);
+}
+
+struct Base {
+    int id;
+};
+
+struct Derived : Base {
+    int extra;
+};
+
+// As for `std::span`, a buffer converts only by adding qualifiers: a span of a base class over an array of a
+// derived one would index it with the base's size and read the wrong elements.
+TEST(SpanTest, ADerivedBufferDoesNotConvertToABaseSpan) {
+    EXPECT_FALSE((std::is_constructible_v<Span<Base>, std::vector<Derived>&>));
+    EXPECT_FALSE((std::is_convertible_v<std::vector<Derived>&, Span<Base>>));
+    EXPECT_FALSE((std::is_constructible_v<Span<Base>, Derived*, std::size_t>));
+    EXPECT_FALSE((std::is_constructible_v<Span<const Base>, const std::vector<Derived>&>));
+
+    EXPECT_TRUE((std::is_constructible_v<Span<Base>, std::vector<Base>&>));
+    EXPECT_TRUE((std::is_constructible_v<Span<const Base>, std::vector<Base>&>));
+    EXPECT_TRUE((std::is_constructible_v<Span<const Base>, Base*, std::size_t>));
+    EXPECT_TRUE((std::is_constructible_v<Span<Base>, std::nullptr_t, std::size_t>));
 }
 
 TEST(SpanTest, DefaultIsEmpty) {

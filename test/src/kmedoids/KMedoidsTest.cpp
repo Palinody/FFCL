@@ -6,6 +6,8 @@
 #include "base_fixtures/OracleFixtures.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
@@ -17,6 +19,7 @@
 
 #if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED
 #include <omp.h>
+#include <random>
 #endif
 
 namespace {
@@ -210,6 +213,165 @@ TEST(KMedoidsTest, FasterPAMWithOneMedoidMovesToTheSampleOfLeastTotalDistance) {
                   std::vector<std::size_t>{best})
             << "start " << start << ", precomputed matrix";
     }
+}
+
+// Samples (2,2) (0,3) (2,0) (1,3) from medoids {3, 0}: swapping medoid 0 for sample 1 leaves the total
+// deviation unchanged, but rounding shows it as -2.2e-16, and the swap back as -2.2e-16 again. Accepting
+// any negative change made FasterPAM alternate between {3, 0} and {3, 1} and stop on {3, 0} (total
+// deviation 3) instead of moving to {3, 2} (1 + sqrt(2)).
+template <bool PrecomputePairwiseDistanceMatrix>
+void expect_fasterpam_ignores_swaps_of_equal_loss() {
+    const auto data       = std::vector<double>{2, 2, 0, 3, 2, 0, 1, 3};
+    const auto n_features = std::size_t{2};
+    using KMedoidsType    = ffcl::KMedoids<double, PrecomputePairwiseDistanceMatrix>;
+
+    for (const bool early_stopping : {true, false}) {
+        auto kmedoids = KMedoidsType(2, std::vector<std::size_t>{3, 0});
+        kmedoids.set_options(typename KMedoidsType::Options().max_iter(50).early_stopping(early_stopping));
+
+        auto medoids = kmedoids.template fit<ffcl::FasterPAM>(data.begin(), data.end(), n_features);
+        std::sort(medoids.begin(), medoids.end());
+
+        EXPECT_EQ(medoids, (std::vector<std::size_t>{2, 3}))
+            << "early_stopping " << early_stopping << ", precomputed matrix " << PrecomputePairwiseDistanceMatrix;
+        EXPECT_NEAR(ffcl::oracle::total_deviation(data, n_features, medoids), 1.0 + std::sqrt(2.0), 1e-12);
+    }
+}
+
+TEST(KMedoidsTest, FasterPAMIgnoresSwapsOfEqualLoss) {
+    expect_fasterpam_ignores_swaps_of_equal_loss<true>();
+    expect_fasterpam_ignores_swaps_of_equal_loss<false>();
+}
+
+// Samples 0 and 3 share the value 3, samples 1 and 2 the value 0. A medoid's nearest medoid can then be
+// another medoid at the same value, and "is this sample a medoid?" was answered from the nearest medoid:
+// from {3, 2, 0, 1} FasterMSC swapped sample 0 in a second time and returned {4, 0, 0, 1}. Every start of
+// every size must end on distinct medoids, for both algorithms, with and without the precomputed matrix.
+template <bool PrecomputePairwiseDistanceMatrix>
+void expect_distinct_medoids_with_coinciding_samples() {
+    const auto data       = std::vector<double>{3, 0, 0, 3, 1};
+    const auto n_samples  = data.size();
+    const auto n_features = std::size_t{1};
+    using KMedoidsType    = ffcl::KMedoids<double, PrecomputePairwiseDistanceMatrix>;
+
+    // every ordered start: a permutation of the samples and its first n_medoids entries
+    auto permutation = std::vector<std::size_t>(n_samples);
+    std::iota(permutation.begin(), permutation.end(), std::size_t{0});
+    do {
+        for (std::size_t n_medoids = 2; n_medoids < n_samples; ++n_medoids) {
+            const auto start = std::vector<std::size_t>(permutation.begin(), permutation.begin() + n_medoids);
+            for (const bool use_msc : {false, true}) {
+                auto kmedoids = KMedoidsType(n_medoids, start);
+                auto medoids  = use_msc ? kmedoids.template fit<ffcl::FasterMSC>(data.begin(), data.end(), n_features)
+                                        : kmedoids.template fit<ffcl::FasterPAM>(data.begin(), data.end(), n_features);
+                std::sort(medoids.begin(), medoids.end());
+                EXPECT_EQ(std::adjacent_find(medoids.begin(), medoids.end()), medoids.end())
+                    << (use_msc ? "FasterMSC" : "FasterPAM") << " from " << testing::PrintToString(start)
+                    << ", precomputed matrix " << PrecomputePairwiseDistanceMatrix;
+            }
+        }
+    } while (std::next_permutation(permutation.begin(), permutation.end()));
+}
+
+TEST(KMedoidsTest, CoincidingSamplesNeverBecomeTheSameMedoidTwice) {
+    expect_distinct_medoids_with_coinciding_samples<true>();
+    expect_distinct_medoids_with_coinciding_samples<false>();
+}
+
+// The medoid silhouette is a ratio of distances, so scaling the samples must not change the medoids. The
+// ratios used to treat every denominator below the type's epsilon as 0: three groups on a line scaled by
+// 2^-27 (float) or 2^-60 (double) ended on other medoids than unscaled. A power of two scales every
+// distance exactly, so the fits must agree to the index.
+template <typename T>
+void expect_fastermsc_does_not_depend_on_the_scale(T small_scale) {
+    const auto unscaled   = std::vector<T>{0, 1, 2, 10, 11, 12, 20, 21, 22};
+    const auto n_features = std::size_t{1};
+
+    auto scaled = unscaled;
+    for (auto& value : scaled) {
+        value *= small_scale;
+    }
+    for (const auto& start : {std::vector<std::size_t>{0, 1}, std::vector<std::size_t>{0, 1, 2}}) {
+        for (const bool precompute : {false, true}) {
+            const auto fit = [&](const std::vector<T>& data) {
+                if (precompute) {
+                    auto kmedoids = ffcl::KMedoids<T, true>(start.size(), start);
+                    return kmedoids.template fit<ffcl::FasterMSC>(data.begin(), data.end(), n_features);
+                }
+                auto kmedoids = ffcl::KMedoids<T, false>(start.size(), start);
+                return kmedoids.template fit<ffcl::FasterMSC>(data.begin(), data.end(), n_features);
+            };
+            EXPECT_EQ(fit(scaled), fit(unscaled))
+                << start.size() << " medoids, scale " << small_scale << ", precomputed matrix " << precompute;
+        }
+    }
+}
+
+TEST(KMedoidsTest, FasterMSCDoesNotDependOnTheScaleOfTheSamples) {
+    expect_fastermsc_does_not_depend_on_the_scale(std::ldexp(1.0F, -27));
+    expect_fastermsc_does_not_depend_on_the_scale(std::ldexp(1.0, -60));
+}
+
+// Two groups on a line, both starting medoids in the first one. Moving a medoid to the second group is a
+// negative change of the total deviation, which wrapped around for unsigned distances: FasterPAM<unsigned>
+// stayed at {0, 1} where int and float move to {1, 4}.
+template <typename T, bool PrecomputePairwiseDistanceMatrix>
+void expect_fasterpam_moves_a_medoid_to_the_second_group() {
+    const auto data = std::vector<T>{0, 1, 2, 100, 101, 102};
+
+    auto kmedoids = ffcl::KMedoids<T, PrecomputePairwiseDistanceMatrix>(2, std::vector<std::size_t>{0, 1});
+    auto medoids  = kmedoids.template fit<ffcl::FasterPAM>(data.begin(), data.end(), 1);
+    std::sort(medoids.begin(), medoids.end());
+
+    EXPECT_EQ(medoids, (std::vector<std::size_t>{1, 4})) << "precomputed matrix " << PrecomputePairwiseDistanceMatrix;
+}
+
+TEST(KMedoidsTest, FasterPAMLowersTheTotalDeviationForUnsignedSamples) {
+    expect_fasterpam_moves_a_medoid_to_the_second_group<unsigned, true>();
+    expect_fasterpam_moves_a_medoid_to_the_second_group<unsigned, false>();
+    expect_fasterpam_moves_a_medoid_to_the_second_group<std::uint64_t, true>();
+    expect_fasterpam_moves_a_medoid_to_the_second_group<int, true>();
+    expect_fasterpam_moves_a_medoid_to_the_second_group<float, true>();
+}
+
+// With one medoid the second nearest medoid distance is the largest finite value, and the removal losses
+// summed it over the samples: signed overflow for std::int64_t distances (UBSan: "signed integer
+// overflow" in compute_losses_with_closest_medoid_removal). The medoid must still move to the sample of
+// least total distance, sample 1.
+TEST(KMedoidsTest, FasterPAMWithOneMedoidOfIntegralSamplesDoesNotOverflow) {
+    const auto data = std::vector<std::int64_t>{0, 1, 2, 100};
+    for (const std::size_t start : {std::size_t{0}, std::size_t{3}}) {
+        auto with_matrix = ffcl::KMedoids<std::int64_t, true>(1, std::vector<std::size_t>{start});
+        EXPECT_EQ(with_matrix.fit<ffcl::FasterPAM>(data.begin(), data.end(), 1), std::vector<std::size_t>{1})
+            << "start " << start;
+
+        auto on_the_fly = ffcl::KMedoids<std::int64_t, false>(1, std::vector<std::size_t>{start});
+        EXPECT_EQ(on_the_fly.fit<ffcl::FasterPAM>(data.begin(), data.end(), 1), std::vector<std::size_t>{1})
+            << "start " << start << ", on the fly";
+    }
+}
+
+// Every fit starts from the constructor's medoids, or from random ones when there are none, never from the
+// previous fit's result. A refit on three samples after a fit on eight threw "an initial KMedoids medoid
+// index is out of range" when a fitted medoid was beyond sample 2, and a refit with max_iter(0) returned
+// the previous fit's medoids instead of the constructor's.
+TEST(KMedoidsTest, ARefitDoesNotStartFromThePreviousFit) {
+    auto&      data  = Fixture::two_blobs();
+    const auto small = std::vector<dType>{0, 0, 1, 1, 9, 9};
+
+    for (int repeat = 0; repeat < 8; ++repeat) {
+        auto kmedoids = ffcl::KMedoids<dType>(2);
+        EXPECT_EQ(kmedoids.fit(data.begin(), data.end(), 2).size(), 2u);
+        const auto medoids = kmedoids.fit(small.begin(), small.end(), 2);
+        ASSERT_EQ(medoids.size(), 2u);
+        EXPECT_LT(*std::max_element(medoids.begin(), medoids.end()), 3u);
+    }
+    const auto start  = std::vector<std::size_t>{0, 1};
+    auto       seeded = ffcl::KMedoids<dType>(2, start);
+    EXPECT_NE(seeded.fit(data.begin(), data.end(), 2), start);
+
+    seeded.set_options(ffcl::KMedoids<dType>::Options().max_iter(0));
+    EXPECT_EQ(seeded.fit(data.begin(), data.end(), 2), start);
 }
 
 // One medoid: the medoid silhouette is 1 for every sample whichever sample the medoid is (there is no
@@ -476,6 +638,98 @@ TEST(KMedoidsTest, EveryEntryPointGivesTheSameResult) {
     }
 }
 
+// The fitted medoids are sample indices of the fitted data. predict and forward used to read the sample at
+// each of those indices in the range they were given, so a shorter range was read past its end (medoid 6
+// of a 3-sample range) and another range of the same size was labelled against whatever samples sat at
+// those positions. A fit on samples keeps the medoid coordinates and labels any range against them.
+TEST(KMedoidsTest, PredictAndForwardOnNewSamplesUseTheFittedMedoids) {
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
+
+    for (const bool precompute : {true, false}) {
+        const auto start = std::vector<std::size_t>{1, 6};
+
+        auto precomputed = ffcl::KMedoids<dType, true>(2, start, ffcl::KMedoids<dType, true>::Options().max_iter(0));
+        auto on_the_fly  = ffcl::KMedoids<dType, false>(2, start, ffcl::KMedoids<dType, false>::Options().max_iter(0));
+        const auto& fitted_medoids = precompute ? precomputed.fit(data.begin(), data.end(), n_features)
+                                                : on_the_fly.fit(data.begin(), data.end(), n_features);
+        ASSERT_EQ(fitted_medoids, start);
+
+        const auto predict = [&](std::vector<dType>& samples) {
+            return precompute ? precomputed.predict(samples.begin(), samples.end(), n_features)
+                              : on_the_fly.predict(samples.begin(), samples.end(), n_features);
+        };
+        const auto forward = [&](std::vector<dType>& samples) {
+            return precompute ? precomputed.forward(samples.begin(), samples.end(), n_features)
+                              : on_the_fly.forward(samples.begin(), samples.end(), n_features);
+        };
+        // fewer samples than the largest medoid index, and the two squares in the other order
+        for (auto samples : {std::vector<dType>{0.0f, 0.0f, 8.0f, 8.0f, 0.1f, 0.1f},
+                             std::vector<dType>{9, 9, 9, 9, 9, 9, 9, 9, 0, 0, 0, 0, 0, 0, 0, 0}}) {
+            const auto labels    = predict(samples);
+            const auto distances = forward(samples);
+            const auto n_samples = samples.size() / n_features;
+            ASSERT_EQ(labels.size(), n_samples);
+            ASSERT_EQ(distances.size(), n_samples);
+
+            for (std::size_t index = 0; index < n_samples; ++index) {
+                auto best          = std::size_t{0};
+                auto best_distance = std::numeric_limits<double>::infinity();
+                for (std::size_t position = 0; position < start.size(); ++position) {
+                    const auto dx = static_cast<double>(samples[index * 2]) - data[start[position] * 2];
+                    const auto dy = static_cast<double>(samples[index * 2 + 1]) - data[start[position] * 2 + 1];
+                    if (std::sqrt(dx * dx + dy * dy) < best_distance) {
+                        best_distance = std::sqrt(dx * dx + dy * dy);
+                        best          = position;
+                    }
+                }
+                EXPECT_EQ(labels[index], best) << "sample " << index;
+                EXPECT_NEAR(distances[index], best_distance, 1e-5) << "sample " << index;
+            }
+        }
+        // the medoid coordinates are rows of the fitted feature count
+        if (precompute) {
+            EXPECT_THROW(precomputed.predict(data.begin(), data.end(), 1), std::invalid_argument);
+            EXPECT_THROW(precomputed.forward(data.begin(), data.end(), 4), std::invalid_argument);
+        } else {
+            EXPECT_THROW(on_the_fly.predict(data.begin(), data.end(), 4), std::invalid_argument);
+            EXPECT_THROW(on_the_fly.forward(data.begin(), data.end(), 1), std::invalid_argument);
+        }
+    }
+}
+
+// A pairwise distance matrix holds no coordinates, so the matrix forms and the forms after a fit on a matrix
+// can only label the fitted samples again, and constructor medoids have to be indices of the samples given.
+TEST(KMedoidsTest, PredictAndForwardWithoutCoordinatesNeedTheFittedSamples) {
+    using SamplesIterator = std::vector<dType>::iterator;
+
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
+    auto       fewer      = std::vector<dType>{0.0f, 0.0f, 8.0f, 8.0f, 0.1f, 0.1f};
+
+    const auto matrix       = ffcl::datastruct::PairwiseDistanceMatrix<SamplesIterator>(data.begin(), data.end(), 2);
+    const auto fewer_matrix = ffcl::datastruct::PairwiseDistanceMatrix<SamplesIterator>(fewer.begin(), fewer.end(), 2);
+
+    auto from_samples = ffcl::KMedoids<dType>(2, std::vector<std::size_t>{1, 6});
+    from_samples.fit(data.begin(), data.end(), n_features);
+    EXPECT_EQ(from_samples.predict(matrix), from_samples.predict(data.begin(), data.end(), n_features));
+    EXPECT_THROW(from_samples.predict(fewer_matrix), std::invalid_argument);
+    EXPECT_THROW(from_samples.forward(fewer_matrix), std::invalid_argument);
+
+    auto from_matrix = ffcl::KMedoids<dType>(2, std::vector<std::size_t>{1, 6});
+    from_matrix.fit(matrix);
+    EXPECT_EQ(from_matrix.predict(data.begin(), data.end(), n_features), from_samples.predict(matrix));
+    EXPECT_THROW(from_matrix.predict(fewer.begin(), fewer.end(), n_features), std::invalid_argument);
+    EXPECT_THROW(from_matrix.forward(fewer.begin(), fewer.end(), n_features), std::invalid_argument);
+    EXPECT_THROW(from_matrix.predict(fewer_matrix), std::invalid_argument);
+
+    // not fitted: medoid 6 is not a sample of a 3-sample range
+    const auto unfitted = ffcl::KMedoids<dType>(2, std::vector<std::size_t>{1, 6});
+    EXPECT_THROW(unfitted.predict(fewer.begin(), fewer.end(), n_features), std::invalid_argument);
+    EXPECT_THROW(unfitted.forward(fewer_matrix), std::invalid_argument);
+    EXPECT_EQ(unfitted.predict(data.begin(), data.end(), n_features).size(), 8u);
+}
+
 // As many medoids as samples: every sample is its own medoid.
 TEST(KMedoidsTest, AsManyMedoidsAsSamplesMakesEverySampleAMedoid) {
     auto& data = Fixture::two_blobs();
@@ -566,6 +820,272 @@ TEST(KMedoidsTest, InvalidStartingMedoidsAreRejected) {
         << "KMedoids(2, {3, 5, 6}): three starting medoids for two requested were not rejected";
     EXPECT_EXIT(fit_kmedoids_and_exit(2, 1, {3, 3}), ::testing::ExitedWithCode(0), "")
         << "KMedoids(2, {3, 3}): a repeated starting medoid was not rejected";
+}
+
+// --- ties and duplicates (local optimum, distinct medoids) ---------------------------------------------
+
+// `n_medoids` distinct sample indices drawn from a fixed seed.
+auto draw_medoids(std::size_t n_samples, std::size_t n_medoids, std::uint32_t seed) -> std::vector<std::size_t> {
+    auto engine = std::mt19937{seed};
+    auto chosen = std::vector<std::size_t>{};
+    while (chosen.size() < n_medoids) {
+        const auto candidate = static_cast<std::size_t>(engine() % n_samples);
+        if (std::find(chosen.begin(), chosen.end(), candidate) == chosen.end()) {
+            chosen.push_back(candidate);
+        }
+    }
+    return chosen;
+}
+
+// Coordinates drawn from `levels` values per feature: many equal distances. With `distinct`, no two rows coincide.
+template <typename T>
+auto few_levels_samples(std::size_t   n_samples,
+                        std::size_t   n_features,
+                        std::uint32_t seed,
+                        std::uint32_t levels,
+                        bool          distinct) -> std::vector<T> {
+    auto engine = std::mt19937{seed};
+    auto data   = std::vector<T>{};
+    while (data.size() < n_samples * n_features) {
+        auto row = std::vector<T>(n_features);
+        for (auto& value : row) {
+            value = static_cast<T>(engine() % levels);
+        }
+        bool seen = false;
+        for (std::size_t first = 0; distinct && first < data.size(); first += n_features) {
+            seen = seen || std::equal(row.begin(), row.end(), data.begin() + static_cast<std::ptrdiff_t>(first));
+        }
+        if (!seen) {
+            data.insert(data.end(), row.begin(), row.end());
+        }
+    }
+    return data;
+}
+
+template <typename T, template <typename> class Algorithm>
+auto fit_from(const std::vector<T>&           data,
+              std::size_t                     n_features,
+              const std::vector<std::size_t>& start,
+              bool                            precompute) -> std::vector<std::size_t> {
+    if (precompute) {
+        auto kmedoids = ffcl::KMedoids<T, true>(start.size(), start);
+        return kmedoids.template fit<Algorithm>(data.begin(), data.end(), n_features);
+    }
+    auto kmedoids = ffcl::KMedoids<T, false>(start.size(), start);
+    return kmedoids.template fit<Algorithm>(data.begin(), data.end(), n_features);
+}
+
+void expect_valid_medoids(const std::vector<std::size_t>& medoids,
+                          std::size_t                     n_medoids,
+                          std::size_t                     n_samples,
+                          const std::string&              label) {
+    ASSERT_EQ(medoids.size(), n_medoids) << label;
+    for (const auto medoid : medoids) {
+        ASSERT_LT(medoid, n_samples) << label;
+    }
+    auto sorted = medoids;
+    std::sort(sorted.begin(), sorted.end());
+    ASSERT_EQ(std::adjacent_find(sorted.begin(), sorted.end()), sorted.end())
+        << label << ": a sample is a medoid twice";
+}
+
+// Every way of swapping one medoid for one non-medoid sample.
+auto single_swaps(std::size_t n_samples, const std::vector<std::size_t>& medoids)
+    -> std::vector<std::vector<std::size_t>> {
+    auto swaps = std::vector<std::vector<std::size_t>>{};
+    for (std::size_t position = 0; position < medoids.size(); ++position) {
+        for (std::size_t candidate = 0; candidate < n_samples; ++candidate) {
+            if (std::find(medoids.begin(), medoids.end(), candidate) != medoids.end()) {
+                continue;
+            }
+            auto swapped      = medoids;
+            swapped[position] = candidate;
+            swaps.push_back(std::move(swapped));
+        }
+    }
+    return swaps;
+}
+
+// No single swap lowers the total deviation (FasterPAM) by more than a relative 1e-6, or the silhouette loss
+// (FasterMSC) by more than 1e-6 per sample, every value scored in double.
+template <typename T>
+void expect_strict_local_optimum(const std::vector<T>&           data,
+                                 std::size_t                     n_features,
+                                 const std::vector<std::size_t>& medoids,
+                                 bool                            silhouette,
+                                 const std::string&              label) {
+    const auto n_samples = data.size() / n_features;
+
+    if (silhouette) {
+        const auto current = medoid_silhouette_loss(data, n_features, medoids);
+        for (const auto& swapped : single_swaps(n_samples, medoids)) {
+            ASSERT_GE(medoid_silhouette_loss(data, n_features, swapped),
+                      current - 1e-6 * static_cast<double>(n_samples))
+                << label << ": a swap still lowers the silhouette loss, to " << testing::PrintToString(swapped);
+        }
+        return;
+    }
+    const auto current = Oracle::total_deviation(data, n_features, medoids);
+    for (const auto& swapped : single_swaps(n_samples, medoids)) {
+        ASSERT_GE(Oracle::total_deviation(data, n_features, swapped), current * (1.0 - 1e-6))
+            << label << ": a swap still lowers the total deviation, to " << testing::PrintToString(swapped);
+    }
+}
+
+struct TiedStart {
+    std::vector<double>      data;
+    std::size_t              n_features;
+    std::vector<std::size_t> start;
+};
+
+// Ties are common on small or regular data: the two samples of a two-sample cluster are equally good medoids of
+// it. A tie must not be applied as an improvement. When rounding made a tie come out as a tiny gain, a pass
+// swapped back and forth between the tied medoids, the restart driver saw the medoids it started the pass with
+// and stopped, short of a local optimum.
+template <typename T, template <typename> class Algorithm>
+void expect_local_optimum_on_tied_data(bool silhouette, const std::vector<TiedStart>& tied_starts) {
+    for (std::size_t case_index = 0; case_index < tied_starts.size(); ++case_index) {
+        const auto& tied = tied_starts[case_index];
+        const auto  data = std::vector<T>(tied.data.begin(), tied.data.end());
+        for (const bool precompute : {true, false}) {
+            const auto label   = "case " + std::to_string(case_index) + ", precompute " + std::to_string(precompute);
+            const auto medoids = fit_from<T, Algorithm>(data, tied.n_features, tied.start, precompute);
+            expect_valid_medoids(medoids, tied.start.size(), data.size() / tied.n_features, label);
+            expect_strict_local_optimum(data, tied.n_features, medoids, silhouette, label);
+        }
+    }
+    // Lattice data with few levels per feature: many equal distances. For the silhouette loss the rows are
+    // distinct: two medoids at the same coordinates make a 0 / 0 ratio.
+    for (std::uint32_t seed = 0; seed < 120; ++seed) {
+        const std::size_t n_samples  = 5 + seed % 5;
+        const std::size_t n_features = 1 + seed % 3;
+        const std::size_t n_medoids  = 2 + seed % (n_samples - 2);
+
+        const auto data  = few_levels_samples<T>(n_samples,
+                                                 n_features,
+                                                 1000 + seed,
+                                                 silhouette ? (n_features == 1 ? 12 : 4) : 3 + seed % 3,
+                                                 silhouette);
+        const auto start = draw_medoids(n_samples, n_medoids, 2000 + seed);
+        const auto label = "lattice seed " + std::to_string(seed);
+
+        const auto medoids = fit_from<T, Algorithm>(data, n_features, start, true);
+        expect_valid_medoids(medoids, n_medoids, n_samples, label);
+        expect_strict_local_optimum(data, n_features, medoids, silhouette, label);
+    }
+}
+
+// clang-format off
+const auto kPAMTiedStarts = std::vector<TiedStart>{
+    {{4, 3, 0, 4, 2, 4, 2, 1}, 2, {0, 1}},
+    {{3.8199080408461068, 2.0738221833846961, 4.8483956974291367, 4.6652122856248681, 1.4492072093127022,
+      4.9003522221358677, 0.13026113158532007, 0.71793942343083328, 4.4616962103060276, 3.4734993571624893,
+      3.6687088149649165, 0.11935027115781309, 1.7417496471197016, 2.3834987714174574, 1.1585382557543404,
+      1.0090829197964251, 0.49242086227501974, 2.1970291091472993}, 2, {5, 6, 8}},
+    {{1, 3, 4, 0, 2, 3, 0, 3, 4, 1, 0, 2, 2, 4, 3, 4, 3, 0}, 2, {6, 5, 2}},
+    {{0, 2, 3, 4, 4, 2, 4, 0, 2, 1, 2, 2, 1, 2}, 2, {6, 1, 0, 4}},
+};
+
+const auto kMSCTiedStarts = std::vector<TiedStart>{
+    {{4, 1, 4, 3, 2, 4, 1, 4, 2, 3, 3, 1, 3, 3}, 2, {3, 5, 6, 2, 1}},
+    {{0, 0, 0, 3, 3, 3, 3, 0, 3, 3, 0, 0, 2, 1, 0, 3, 1, 3, 0, 3, 3, 1, 1, 0, 3, 0, 1}, 3, {1, 7, 8, 3, 0}},
+    {{4, 0, 2, 0, 1, 5, 4, 0, 5, 1, 1, 1, 5, 0, 5, 4, 3, 0, 5, 1, 2}, 3, {2, 6, 3, 5, 0}},
+    {{1, 2, 2, 1, 2, 1, 2, 1, 0, 2, 2, 0, 0, 0, 0, 0, 1, 2, 0, 0, 1}, 3, {3, 2, 6, 1, 4}},
+};
+
+// clang-format on
+
+TEST(KMedoidsTest, FasterPAMTiesDoNotStopTheSwapsShortOfALocalOptimum) {
+    expect_local_optimum_on_tied_data<float, ffcl::FasterPAM>(false, kPAMTiedStarts);
+    expect_local_optimum_on_tied_data<double, ffcl::FasterPAM>(false, kPAMTiedStarts);
+}
+
+TEST(KMedoidsTest, FasterMSCTiesDoNotStopTheSwapsShortOfALocalOptimum) {
+    expect_local_optimum_on_tied_data<float, ffcl::FasterMSC>(true, kMSCTiedStarts);
+    expect_local_optimum_on_tied_data<double, ffcl::FasterMSC>(true, kMSCTiedStarts);
+}
+
+// A medoid's duplicate is at distance zero from it, so the nearest-medoid tie between the two does not tell which
+// one is the medoid. A medoid must never be put at a second position, whatever the duplicates, the medoid count
+// and the start.
+template <typename T, template <typename> class Algorithm>
+void expect_distinct_medoids_on_duplicate_samples() {
+    // samples 0 and 1 coincide and are both medoids at the start
+    const auto pair_data = std::vector<T>{1, 4, 1, 4, 1, 0, 2, 0, 3, 0};
+    for (const bool precompute : {true, false}) {
+        const auto medoids = fit_from<T, Algorithm>(pair_data, 2, {1, 0, 2, 4}, precompute);
+        expect_valid_medoids(medoids, 4, 5, "coinciding medoids, precompute " + std::to_string(precompute));
+    }
+    // three levels per feature on 11 samples: every sample has duplicates
+    for (const std::size_t n_features : {1u, 2u}) {
+        for (const std::uint32_t seed : {1u, 2u, 3u}) {
+            constexpr std::size_t kSamples = 11;
+
+            const auto data = few_levels_samples<T>(kSamples,
+                                                    n_features,
+                                                    seed * 7 + static_cast<std::uint32_t>(n_features),
+                                                    3,
+                                                    false);
+
+            for (std::size_t n_medoids = 2; n_medoids <= kSamples; ++n_medoids) {
+                const auto start =
+                    draw_medoids(kSamples, n_medoids, seed * 131 + static_cast<std::uint32_t>(n_medoids));
+                for (const bool precompute : {true, false}) {
+                    const auto label = std::to_string(n_features) + " features, " + std::to_string(n_medoids) +
+                                       " medoids, seed " + std::to_string(seed) + ", precompute " +
+                                       std::to_string(precompute);
+                    expect_valid_medoids(fit_from<T, Algorithm>(data, n_features, start, precompute),
+                                         n_medoids,
+                                         kSamples,
+                                         label);
+                }
+            }
+        }
+    }
+}
+
+TEST(KMedoidsTest, FasterPAMMedoidsStayDistinctOnDuplicateSamples) {
+    expect_distinct_medoids_on_duplicate_samples<float, ffcl::FasterPAM>();
+    expect_distinct_medoids_on_duplicate_samples<double, ffcl::FasterPAM>();
+}
+
+TEST(KMedoidsTest, FasterMSCMedoidsStayDistinctOnDuplicateSamples) {
+    expect_distinct_medoids_on_duplicate_samples<float, ffcl::FasterMSC>();
+    expect_distinct_medoids_on_duplicate_samples<double, ffcl::FasterMSC>();
+}
+
+// A fit needs at least one feature: with zero features every distance is zero and any start is "optimal".
+TEST(KMedoidsTest, ZeroFeaturesAreRejected) {
+    auto buffer   = std::vector<float>(5);
+    auto kmedoids = ffcl::KMedoids<float>(2);
+    EXPECT_THROW(kmedoids.fit<ffcl::FasterPAM>(buffer.begin(), buffer.end(), 0), std::invalid_argument);
+    EXPECT_THROW(kmedoids.fit<ffcl::FasterMSC>(buffer.begin(), buffer.end(), 0), std::invalid_argument);
+}
+
+// `Options::seed` seeds the engine every random start of a fit is drawn from. With `max_iter(0)` a fit returns its
+// best start, so the starts themselves are compared: the same seed draws the same medoids, in a new instance or after
+// `set_options`, and another seed draws others. The full fit is then the same too.
+TEST(KMedoidsTest, ASeedReproducesTheStarts) {
+    auto data = Fixture::uniform_samples(300, 2, 0.0F, 10.0F);
+
+    using OptionsType = ffcl::KMedoids<dType>::Options;
+
+    const auto fit_with = [&](const OptionsType& options) {
+        auto kmedoids = ffcl::KMedoids<dType>(5, options);
+        return kmedoids.fit(data.begin(), data.end(), 2);
+    };
+    const auto first = fit_with(OptionsType().n_init(3).max_iter(0).seed(7));
+    ASSERT_EQ(first.size(), 5u);
+
+    EXPECT_EQ(fit_with(OptionsType().n_init(3).max_iter(0).seed(7)), first);
+    EXPECT_NE(fit_with(OptionsType().n_init(3).max_iter(0).seed(8)), first);
+
+    // `set_options` copies the seed with the other fields
+    auto kmedoids = ffcl::KMedoids<dType>(5);
+    kmedoids.set_options(OptionsType().n_init(3).max_iter(0).seed(7));
+    EXPECT_EQ(kmedoids.fit(data.begin(), data.end(), 2), first);
+
+    EXPECT_EQ(fit_with(OptionsType().n_init(3).seed(7)), fit_with(OptionsType().n_init(3).seed(7)));
 }
 
 }  // namespace

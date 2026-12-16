@@ -236,6 +236,18 @@ TEST(MathStatisticsTest, LabelHistogram) {
     EXPECT_TRUE(ffcl::common::math::statistics::label_histogram(labels.begin(), labels.begin()).empty());
 }
 
+// normalize_min_max read the minimum and maximum of an empty range through `last`: a null dereference
+// for an empty vector (UBSan: "load of null pointer", then SEGV). An empty range normalizes to an empty
+// vector.
+TEST(MathStatisticsTest, NormalizeMinMaxOfAnEmptyRangeIsEmpty) {
+    auto values = std::vector<double>{};
+    EXPECT_TRUE(ffcl::common::math::statistics::normalize_min_max(values.begin(), values.end()).empty());
+
+    values = {2.0, 4.0, 3.0};
+    EXPECT_EQ(ffcl::common::math::statistics::normalize_min_max(values.begin(), values.end()),
+              (std::vector<double>{1.0, 0.0, 0.5}));
+}
+
 // argmin/argmax used to return the position as the element type, so a sequence of floats returned a
 // float. The position is an index and must stay one whatever the element type is.
 TEST(MathStatisticsTest, ArgminArgmaxReturnAnIndex) {

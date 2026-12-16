@@ -24,6 +24,7 @@
 #include <map>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <unordered_set>
 #include <vector>
@@ -255,8 +256,11 @@ struct is_grid_index<Indexer,
 template <typename Indexer>
 inline constexpr bool is_grid_index_v = is_grid_index<Indexer>::value;
 
-// A tree index that can also report the order its leaves visit the samples in. The DBSCAN phases use it
-// to keep consecutive queries spatially close; an index without it is walked in index order instead.
+// A tree index that can also report the order its leaves visit the samples in. The range holds exactly
+// the samples the index covers, so it is empty for an index over no sample, and shorter than `n_samples()`
+// for an index over a subset. The DBSCAN phases use it to keep consecutive queries spatially close and to
+// cluster only the indexed samples; an index without it covers the whole dataset and is walked in index
+// order instead.
 template <typename Indexer, typename = void>
 struct has_samples_in_tree_order : std::false_type {};
 
@@ -331,6 +335,24 @@ std::size_t get_n_samples(const DataIterator& data_range_first,
     assert(n_elements % n_features == 0 && "Input data missing values or wrong number of features specified.\n");
 
     return n_elements / n_features;
+}
+
+// The number of samples of a flat range of `n_features` values per sample, after checking the shape:
+// throws std::invalid_argument when `n_features` is zero or does not divide the number of values. Every
+// public entry point that takes `(first, last, n_features)` calls it before anything divides by
+// `n_features`. It is a shape check, so it does not depend on FFCL_VALIDATE_INPUT.
+template <typename DataIterator>
+std::size_t validate_sample_shape(const DataIterator& data_range_first,
+                                  const DataIterator& data_range_last,
+                                  std::size_t         n_features) {
+    const auto n_values = static_cast<std::size_t>(std::distance(data_range_first, data_range_last));
+
+    if (n_features == 0 || n_values % n_features != 0) {
+        throw std::invalid_argument("FFCL: n_features must be positive and divide the number of values (" +
+                                    std::to_string(n_values) + " values, " + std::to_string(n_features) +
+                                    " features).");
+    }
+    return n_values / n_features;
 }
 
 }  // namespace ffcl::common

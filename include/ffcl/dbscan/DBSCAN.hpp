@@ -2,10 +2,13 @@
 
 // DBSCAN, dispatching to the strategy the indexer calls for.
 //
-// `DBSCAN<Indexer>` uses the indexer it is given: `TreeDBSCAN` for an indexer-generic structure, the
-// specialised `GridDBSCAN` for a grid. Both satisfy the `radius_index` capability, so the call site is
-// the same. `DBSCAN<>` has no indexer type: it inspects the dataset (feature count, sample count,
-// thread count) and picks a structure at run time, building the index itself.
+// `DBSCAN<Indexer>` picks its strategy from the indexer type: `TreeDBSCAN` for an indexer-generic structure,
+// the specialised `GridDBSCAN` for a grid. Both satisfy the `radius_index` capability, so the call site is
+// the same. Given a tree over the whole dataset, it still clusters on a grid built from the same samples
+// when the grid applies (floating-point features, at most `max_features_`, a positive radius). `DBSCAN<>`
+// has no indexer type: it reads the feature type, the feature count and the radius, picks the grid or the
+// tree at run time and builds the index itself. The thread count then picks the algorithm inside
+// `TreeDBSCAN`.
 //
 // The specialised strategies stay usable directly by a client that already holds the structure.
 
@@ -21,7 +24,10 @@
 #include "ffcl/dbscan/Options.hpp"
 #include "ffcl/dbscan/TreeDBSCAN.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
+#include <limits>
 #include <numeric>
 #include <optional>
 #include <stdexcept>
@@ -83,7 +89,8 @@ class DBSCAN {
      *
      * The indexer is built here, and only when it is needed: the grid path works on the samples
      * directly. The tree is built for more than `Options::max_features_` features, for integral
-     * features, for a radius of zero, and for a grid whose keys would not fit in 64 bits.
+     * features, for a radius of zero, and for a grid too large to index (keys beyond 64 bits, rows or
+     * last-axis cells beyond 32 bits).
      *
      * @param samples_range_first first element of the flat, row-major sample array
      * @param samples_range_last one past the last element of the sample array
@@ -130,7 +137,8 @@ auto DBSCAN<Indexer>::predict(const Indexer& indexer) const -> std::vector<Label
         if (n_samples == 0) {
             return std::vector<LabelType>{};
         }
-        // The samples the indexer covers, in the order its leaves visit them.
+        // The samples the index covers, in the order its leaves visit them: all of them, a subset, or none. An
+        // index that does not report a tree order covers the whole dataset and is walked in index order.
         const auto indexed_samples = [&] {
             if constexpr (common::has_samples_in_tree_order_v<Indexer>) {
                 return indexer.samples_in_tree_order();
@@ -138,7 +146,7 @@ auto DBSCAN<Indexer>::predict(const Indexer& indexer) const -> std::vector<Label
                 return common::IteratorRange<typename std::vector<std::size_t>::const_iterator>{};
             }
         }();
-        const std::size_t n_indexed = indexed_samples.empty() ? n_samples : indexed_samples.size();
+        const std::size_t n_indexed = common::has_samples_in_tree_order_v<Indexer> ? indexed_samples.size() : n_samples;
 
         if (n_indexed == 0) {
             return std::vector<LabelType>{};
@@ -163,7 +171,7 @@ auto DBSCAN<Indexer>::predict(const SamplesIteratorType        samples_range_fir
                               const SamplesIteratorType        samples_range_last,
                               const std::size_t                n_features,
                               const typename Indexer::Options& indexer_options) const -> std::vector<LabelType> {
-    const std::size_t n_samples = common::get_n_samples(samples_range_first, samples_range_last, n_features);
+    const std::size_t n_samples = common::validate_sample_shape(samples_range_first, samples_range_last, n_features);
 
     if (n_samples == 0) {
         return std::vector<LabelType>{};
@@ -217,7 +225,7 @@ auto DBSCAN<Indexer>::predict_with_grid_from_samples(const SamplesIteratorType s
             return dbscan::GridDBSCAN<GridIndexerType>(strategy_.options()).predict(grid_indexer);
 
         } catch (const std::invalid_argument&) {
-            // a padded grid whose keys would not fit in 64 bits: the tree handles it
+            // a padded grid too large to index: the tree handles it
             return std::nullopt;
         }
     } else {
@@ -264,6 +272,11 @@ class DBSCAN<void> {
     template <typename DataType>
     auto options_for() const -> Options<DataType>;
 
+    // `radius` in the samples' feature type, with the same neighbours: kept within the type's range, rounded up
+    // for an integral type. Throws std::invalid_argument for a negative or non-finite radius.
+    template <typename DataType>
+    static auto radius_in(double radius) -> DataType;
+
     std::size_t min_samples_          = 5;
     bool        radius_is_set_        = false;
     double      radius_               = 0.0;
@@ -294,9 +307,35 @@ auto DBSCAN<void>::options_for() const -> Options<DataType> {
                        .min_parallel_samples(min_parallel_samples_);
 
     if (radius_is_set_) {
-        options.radius(static_cast<DataType>(radius_));
+        options.radius(radius_in<DataType>(radius_));
     }
     return options;
+}
+
+template <typename DataType>
+auto DBSCAN<void>::radius_in(const double radius) -> DataType {
+    // A non-finite radius has no value in the feature type (converting it to an integral type is undefined), so it
+    // is rejected here, with the strategies' message.
+    if (!common::is_finite_value(radius) || radius < 0.0) {
+        throw std::invalid_argument("FFCL: DBSCAN needs a finite radius >= 0.");
+    }
+    constexpr auto kLargest = std::numeric_limits<DataType>::max();
+
+    if constexpr (std::is_floating_point_v<DataType>) {
+        // A radius above the type's range does not convert (undefined behaviour; in practice infinity, which the
+        // strategies then reject), and a positive one below its smallest value rounds to zero, which stops
+        // duplicate samples from being neighbours. Both keep their meaning at the end of the range.
+        if (radius >= static_cast<double>(kLargest)) {
+            return kLargest;
+        }
+        return std::max(static_cast<DataType>(radius),
+                        radius > 0.0 ? std::numeric_limits<DataType>::denorm_min() : static_cast<DataType>(0));
+    } else {
+        // An integral distance is an integer, and an integer is below `radius` exactly when it is below the radius
+        // rounded up, so the rounded-up radius has the same neighbours (a radius of 0.5 keeps the duplicates).
+        const auto rounded_up = std::ceil(radius);
+        return rounded_up >= static_cast<double>(kLargest) ? kLargest : static_cast<DataType>(rounded_up);
+    }
 }
 
 template <typename SamplesIterator>
@@ -313,7 +352,7 @@ auto DBSCAN<void>::predict(const SamplesIterator samples_range_first,
     using TreeIndexerType = datastruct::KDTree<std::vector<LabelType>::iterator, SamplesIterator>;
 
     const auto options   = options_for<DataType>();
-    const auto n_samples = common::get_n_samples(samples_range_first, samples_range_last, n_features);
+    const auto n_samples = common::validate_sample_shape(samples_range_first, samples_range_last, n_features);
 
     if (n_samples == 0) {
         return std::vector<LabelType>{};
@@ -337,7 +376,7 @@ auto DBSCAN<void>::predict(const SamplesIterator samples_range_first,
             return dbscan::GridDBSCAN<GridIndexerType>(options).predict(grid_indexer);
 
         } catch (const std::invalid_argument&) {
-            // a padded grid whose keys would not fit in 64 bits: the tree handles it
+            // a padded grid too large to index: the tree handles it
         }
     }
     auto indices = std::vector<LabelType>(n_samples);

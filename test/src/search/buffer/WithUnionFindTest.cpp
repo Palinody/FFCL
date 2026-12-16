@@ -4,6 +4,8 @@
 #include <gtest/gtest.h>
 
 #include "ffcl/datastruct/UnionFind.hpp"
+#include "ffcl/datastruct/bounds/AABBSegmentsView.hpp"
+#include "ffcl/datastruct/bounds/segment/LowerBoundAndUpperBound.hpp"
 #include "ffcl/search/buffer/WithUnionFind.hpp"
 
 #include <algorithm>
@@ -122,6 +124,26 @@ TEST(WithUnionFindTest, TheDistanceFloorIsTheQueryCoreDistance) {
     auto core_distances = std::vector<dType>{2.5F, 0.0F};
     buffer.set_core_distances(core_distances.data(), std::size_t{0});
     EXPECT_FLOAT_EQ(buffer.distance_floor(), 2.5F);
+}
+
+// A buffer with room left can be improved by any box. Until it is full its furthest ranking is the unreachable
+// sentinel, the type's largest value, and over integer features the union-find comparison would square it.
+TEST(WithUnionFindTest, ABufferWithRoomLeftCanBeImprovedByAnyBox) {
+    using IntegerBuffer = ffcl::search::buffer::WithUnionFind<std::vector<int>::iterator>;
+    using SegmentType   = ffcl::datastruct::bounds::segment::LowerBoundAndUpperBound<int>;
+
+    auto query      = std::vector<int>{0, 0};
+    auto union_find = UnionFind(3);
+    auto buffer     = IntegerBuffer(query.begin(), query.end(), union_find, std::size_t{0}, std::size_t{2});
+
+    const auto segments = std::vector<SegmentType>{SegmentType(1000, 1001), SegmentType(1000, 1001)};
+    const auto box      = ffcl::datastruct::bounds::AABBSegmentsView<SegmentType>(segments.data(), 2);
+
+    EXPECT_TRUE(buffer.can_improve(box)) << "an empty buffer";
+    buffer.update(1, 4);
+    EXPECT_TRUE(buffer.can_improve(box)) << "one candidate, room for two";
+    buffer.update(2, 9);
+    EXPECT_FALSE(buffer.can_improve(box)) << "a full buffer whose candidates are all closer than the box";
 }
 
 }  // namespace

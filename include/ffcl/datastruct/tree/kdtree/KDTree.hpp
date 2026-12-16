@@ -21,10 +21,12 @@
 #include <array>
 #include <cstddef>  // std::size_t
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <queue>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <type_traits>
 
@@ -164,14 +166,17 @@ class KDTree {
     constexpr auto root() const;
 
     // The sample indices in tree order: internal nodes own no samples, so the span runs from the
-    // leftmost leaf's first index to the rightmost leaf's last one. Empty when the leaves do not cover
-    // the samples in one contiguous block, which a caller has to treat as "no tree order available".
+    // leftmost leaf's first index to the rightmost leaf's last one. These are exactly the samples the
+    // tree indexes, so the range is empty when it indexes none. (The leaves of a built tree always form
+    // one contiguous block; the body still returns an empty range if they do not.)
     auto samples_in_tree_order() const -> common::IteratorRange<IndicesIteratorType>;
 
     // The radius capability DBSCAN is written against: calls `output(sample_index)` for every sample
     // strictly within `radius` of the query, and stops as soon as `output` returns true. Returns whether
-    // it stopped early. The comparison is the squared distance widened to double against the squared
-    // radius in double, so a sample exactly `radius` away is not a neighbour.
+    // it stopped early. The query is one sample of `n_features()` values, finite with FFCL_VALIDATE_INPUT, or
+    // `std::invalid_argument` is thrown. The
+    // comparison is the squared distance widened to double against the squared radius in double, so a sample exactly
+    // `radius` away is not a neighbour.
     template <typename Output>
     auto range_search(SamplesIteratorType query_first,
                       SamplesIteratorType query_last,
@@ -180,7 +185,8 @@ class KDTree {
 
     // The k-nearest capability HDBSCAN is written against: calls `output(sample_index,
     // squared_distance)` for the `k` closest samples, closest first, and stops as soon as `output`
-    // returns true. The query itself is a candidate when it is one of the samples.
+    // returns true. The query itself is a candidate when it is one of the samples. The query is one sample of
+    // `n_features()` values, finite with FFCL_VALIDATE_INPUT, or `std::invalid_argument` is thrown.
     template <typename Output>
     void k_nearest_neighbors(SamplesIteratorType query_first,
                              SamplesIteratorType query_last,
@@ -200,6 +206,14 @@ class KDTree {
     void serialize(const fs::path& filepath) const;
 
   private:
+    // Throws `std::invalid_argument` when a query does not have the tree's feature count: the searches read
+    // `n_features()` coordinates from it (always on, O(1) for a random-access query). Under FFCL_VALIDATE_INPUT,
+    // also when a floating point query has a NaN or infinite coordinate (a NaN never compares below a bound, so
+    // the search would return an arbitrary answer), and when the features are integral and the query is so far
+    // from the samples that a squared Manhattan distance to one of them would overflow the feature type. Each of
+    // the two is O(n_features).
+    void validate_query(SamplesIteratorType query_first, SamplesIteratorType query_last) const;
+
     // Check the options and, when input validation is enabled, the samples, then build the root box. The
     // check runs before the build so that a bad option, non-finite input or an integral sample set whose
     // squared distances would overflow is rejected instead of being walked by the split policies.
@@ -364,6 +378,7 @@ auto KDTree<IndicesIterator, SamplesIterator>::make_validated_bound(const Indice
     if (options.bucket_size_ == 0) {
         throw std::invalid_argument("FFCL: KDTree needs bucket_size >= 1.");
     }
+    common::validate_sample_shape(samples_range_first, samples_range_last, n_features);
 #if FFCL_VALIDATE_INPUT == 1
     common::validate_finite_samples(samples_range_first, samples_range_last);
 #endif
@@ -382,36 +397,10 @@ auto KDTree<IndicesIterator, SamplesIterator>::make_validated_bound(const Indice
         // rules out an overflow anywhere in the searches. The extents are measured in unsigned arithmetic,
         // which cannot overflow, and the sum stops as soon as it is too large. This runs once per build, not
         // per distance.
-        using UnsignedType = std::make_unsigned_t<DataType>;
-
-        // the largest d with d * d <= max(DataType)
-        constexpr auto kMaxDiameter = [] {
-            const auto    max_value = static_cast<std::uint64_t>(std::numeric_limits<DataType>::max());
-            std::uint64_t root      = 0;
-            for (std::uint64_t step = std::uint64_t{1} << 31; step != 0; step >>= 1) {
-                if ((root + step) * (root + step) <= max_value) {
-                    root += step;
-                }
-            }
-            return root;
-        }();
-
-        std::uint64_t diameter = 0;
-        for (std::size_t feature_index = 0; feature_index < n_features; ++feature_index) {
-            const auto& segment = bound.segment_at(feature_index);
-
-            if (segment.upper_bound() < segment.lower_bound()) {
-                // no sample: an empty box
-                break;
-            }
-            const auto extent = static_cast<std::uint64_t>(static_cast<UnsignedType>(segment.upper_bound()) -
-                                                           static_cast<UnsignedType>(segment.lower_bound()));
-            if (extent > kMaxDiameter - diameter) {
-                throw std::invalid_argument(
-                    "FFCL: the integral samples are too far apart: the squared Manhattan distance between two "
-                    "of them would overflow the feature type. See 'Requirements and caveats' in the README.");
-            }
-            diameter += extent;
+        if (!bounds::integral_manhattan_diameter_fits(bound)) {
+            throw std::invalid_argument(
+                "FFCL: the integral samples are too far apart: the squared Manhattan distance between two "
+                "of them would overflow the feature type. See 'Requirements and caveats' in the README.");
         }
     }
 #endif
@@ -515,6 +504,36 @@ auto KDTree<IndicesIterator, SamplesIterator>::samples_in_tree_order() const
 }
 
 template <typename IndicesIterator, typename SamplesIterator>
+void KDTree<IndicesIterator, SamplesIterator>::validate_query(const SamplesIteratorType query_first,
+                                                              const SamplesIteratorType query_last) const {
+    const auto n_query_features = std::distance(query_first, query_last);
+
+    if (n_query_features < 0 || static_cast<std::size_t>(n_query_features) != n_features_) {
+        throw std::invalid_argument("FFCL: the query has " + std::to_string(n_query_features) +
+                                    " features, the KDTree " + std::to_string(n_features_) +
+                                    ". A query is one sample: as many features as the indexed samples.");
+    }
+#if FFCL_VALIDATE_INPUT == 1
+    if constexpr (std::is_floating_point_v<DataType>) {
+        for (auto value_it = query_first; value_it != query_last; ++value_it) {
+            if (!common::is_finite_value(*value_it)) {
+                throw std::invalid_argument(
+                    "FFCL: a query coordinate is NaN or infinite. Filter non-finite queries before searching; see "
+                    "the 'Non-finite input' section of the README.");
+            }
+        }
+    }
+    if constexpr (std::is_integral_v<DataType>) {
+        if (root_ && !bounds::integral_manhattan_diameter_fits(root_->bound_, query_first, query_last)) {
+            throw std::invalid_argument(
+                "FFCL: the integral query is too far from the samples: its squared Manhattan distance to one of "
+                "them would overflow the feature type. See 'Requirements and caveats' in the README.");
+        }
+    }
+#endif
+}
+
+template <typename IndicesIterator, typename SamplesIterator>
 template <typename Output>
 auto KDTree<IndicesIterator, SamplesIterator>::range_search(const SamplesIteratorType query_first,
                                                             const SamplesIteratorType query_last,
@@ -522,6 +541,8 @@ auto KDTree<IndicesIterator, SamplesIterator>::range_search(const SamplesIterato
                                                             Output&&                  output) const -> bool {
     static_assert(std::is_invocable_r_v<bool, Output&, IndexType>,
                   "Output must be callable as output(sample_index) and return whether to stop");
+    validate_query(query_first, query_last);
+
     if (!root_) {
         return false;
     }
@@ -630,6 +651,8 @@ void KDTree<IndicesIterator, SamplesIterator>::k_nearest_neighbors(const Samples
                                                                    Output&&                  output) const {
     static_assert(std::is_invocable_r_v<bool, Output&, IndexType, double>,
                   "Output must be callable as output(sample_index, squared_distance) and return whether to stop");
+    validate_query(query_first, query_last);
+
     if (!root_ || k == 0) {
         return;
     }

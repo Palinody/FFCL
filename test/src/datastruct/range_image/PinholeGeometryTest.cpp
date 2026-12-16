@@ -75,4 +75,11 @@ TEST(PinholeGeometryTest, RejectsBadIntrinsicsAndAnEmptyImage) {
     EXPECT_NO_THROW((PinholeGeometry{{1.0, 1.0, -5.0, 100.0}, 2, 2}));
 }
 
+// The pixel count of the image must fit a std::size_t: 2^33 x 2^33 would wrap to 0.
+TEST(PinholeGeometryTest, RejectsAPixelCountThatDoesNotFit) {
+    const auto extent = std::size_t{1} << 33;
+    EXPECT_THROW((PinholeGeometry{{1.0, 1.0, 0.0, 0.0}, extent, extent}), std::invalid_argument);
+    EXPECT_NO_THROW((PinholeGeometry{{1.0, 1.0, 0.0, 0.0}, extent, 2}));
+}
+
 }  // namespace

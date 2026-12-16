@@ -26,22 +26,18 @@ constexpr auto make_infinity_edge() {
     return make_edge(common::infinity<Index>(), common::infinity<Index>(), common::infinity<Distance>());
 }
 
-}  // namespace ffcl::datastruct::mst
-
+// Edges are ordered by weight alone, and edges of equal weight keep their order, whatever the standard library: the
+// single linkage tree, and HDBSCAN on tied distances, then only depend on the spanning tree. (std::less is not
+// specialised for the edge type: an Edge is a std::tuple, and a program may not change std::less for a standard
+// type, which would also have changed std::set and std::map of such tuples everywhere.)
 template <typename Index, typename Distance>
-struct std::less<ffcl::datastruct::mst::Edge<Index, Distance>> {
-    bool operator()(const ffcl::datastruct::mst::Edge<Index, Distance>& edge1,
-                    const ffcl::datastruct::mst::Edge<Index, Distance>& edge2) const {
-        // Only compare based on the third element (distance)
-        return std::get<2>(edge1) < std::get<2>(edge2);
-    }
-};
-
-namespace ffcl::datastruct::mst {
+constexpr bool lighter(const Edge<Index, Distance>& left, const Edge<Index, Distance>& right) {
+    return std::get<2>(left) < std::get<2>(right);
+}
 
 template <typename Index, typename Distance>
 auto sort(EdgesList<Index, Distance>&& mst) {
-    std::sort(mst.begin(), mst.end(), std::less<Edge<Index, Distance>>());
+    std::stable_sort(mst.begin(), mst.end(), lighter<Index, Distance>);
 
     return mst;
 }
@@ -50,7 +46,7 @@ template <typename Index, typename Distance>
 auto sort_copy(const EdgesList<Index, Distance>& mst) {
     auto mst_copy = mst;
 
-    std::sort(mst_copy.begin(), mst_copy.end(), std::less<Edge<Index, Distance>>());
+    std::stable_sort(mst_copy.begin(), mst_copy.end(), lighter<Index, Distance>);
 
     return mst_copy;
 }

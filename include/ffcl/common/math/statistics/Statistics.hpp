@@ -4,20 +4,28 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numeric>
+#include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 namespace ffcl::common::math::statistics {
 
 template <typename DataType = double, typename Iterator>
 std::vector<DataType> normalize_min_max(const Iterator& first, const Iterator& last) {
+    // an empty range has no minimum to read: minmax_element returns `last` for both
+    if (first == last) {
+        return {};
+    }
     const auto min_max = std::minmax_element(first, last);
     // copy the two values out of the pair: capturing a structured binding in a lambda is only standard
     // from C++20
     const auto min_value = *min_max.first;
     const auto max_value = *min_max.second;
 
-    if (min_value == max_value) {
+    // all values equal (written without ==, which -Wfloat-equal rejects for floating point values)
+    if (!(min_value < max_value)) {
         const std::size_t n_elements = std::distance(first, last);
         // if all the values are the same distribute the weights equaly
         return std::vector<DataType>(n_elements, 1.0 / n_elements);
@@ -150,11 +158,22 @@ auto label_histogram(const LabelsIterator& labels_range_first,
 
     static_assert(std::is_integral_v<LabelType>, "Cluster labels must be integral.");
 
+    // a negative label (a "noise" label of another library, say) would count into a bin far past the end
+    if constexpr (std::is_signed_v<LabelType>) {
+        if (std::any_of(labels_range_first, labels_range_last, [](const auto& label) { return label < 0; })) {
+            throw std::invalid_argument("FFCL: cluster labels must not be negative.");
+        }
+    }
     if (n_bins == 0) {
         if (labels_range_first == labels_range_last) {
             return {};
         }
-        n_bins = static_cast<std::size_t>(*std::max_element(labels_range_first, labels_range_last)) + 1;
+        const auto largest_label = static_cast<std::size_t>(*std::max_element(labels_range_first, labels_range_last));
+        // one bin past SIZE_MAX wraps to no bin at all, and every label was counted out of the empty histogram
+        if (largest_label == std::numeric_limits<std::size_t>::max()) {
+            throw std::invalid_argument("FFCL: a label of SIZE_MAX has no histogram bin.");
+        }
+        n_bins = largest_label + 1;
     }
     auto histogram = std::vector<std::size_t>(n_bins);
 

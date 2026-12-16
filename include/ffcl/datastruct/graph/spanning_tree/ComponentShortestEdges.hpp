@@ -8,6 +8,7 @@
 // for the same component, and `components` lists the components that have one, so a step never has to
 // scan the whole array. The list keeps insertion order, which makes the merge order reproducible.
 
+#include "ffcl/common/math/Finite.hpp"
 #include "ffcl/datastruct/graph/spanning_tree/MinimumSpanningTree.hpp"
 
 #include <algorithm>
@@ -40,15 +41,20 @@ class ComponentShortestEdges {
         components_.clear();
     }
 
-    // Keep `edge` for `component` if it is lighter than the one already stored.
+    // Keep `edge` for `component` if it is lighter than the one already stored. An infinite or NaN weight (which
+    // only non-finite samples or overflowing squared distances produce) is dropped and does not list the
+    // component: listing it would hand the infinity sentinel, whose endpoints are not samples, to the merge.
+    // Boruvka then sees a component without edge and reports the non-finite input. The weight is tested on its
+    // bits: under -ffast-math the comparisons alone may let a NaN weight through.
     void offer(Index component, const EdgeType& edge) {
+        if (!common::is_finite_value(std::get<2>(edge)) || !(std::get<2>(edge) < std::get<2>(edges_[component]))) {
+            return;
+        }
         if (!has_edge_[component]) {
             has_edge_[component] = 1;
             components_.emplace_back(component);
         }
-        if (std::get<2>(edge) < std::get<2>(edges_[component])) {
-            edges_[component] = edge;
-        }
+        edges_[component] = edge;
     }
 
     auto components() const -> const std::vector<Index>& {

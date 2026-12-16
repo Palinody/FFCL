@@ -119,6 +119,53 @@ TEST(CellAdjacencyTest, CursorWalkStopsAtTheEndOfARow) {
     }
 }
 
+// Long rows facing each other, with gaps: the cursor walk skips the cells of a target row that are behind
+// the reach on the last axis and stops at the first one past it, so each row is swept once rather than once
+// per cell of the row facing it. Its lists must still be exactly the brute-force ones, in two and three
+// dimensions.
+TEST(CellAdjacencyTest, CursorWalkOverLongRowsMatchesTheBruteForceAdjacency) {
+    for (const auto n_features : {std::size_t{2}, std::size_t{3}}) {
+        auto data = std::vector<float>{};
+        // rows 0.35 apart on the first axis (and two layers on the second one in 3-D), each a run of cells
+        // along the last axis with every seventh one missing
+        for (const auto row_position : {0.0F, 0.35F, 0.7F, 1.4F}) {
+            for (const auto layer_position : {0.0F, 0.6F}) {
+                if (n_features == 2 && layer_position > 0.0F) {
+                    continue;
+                }
+                for (std::size_t step = 0; step < 100; ++step) {
+                    if (step % 7 == 3) {
+                        continue;
+                    }
+                    data.push_back(row_position);
+                    if (n_features == 3) {
+                        data.push_back(layer_position);
+                    }
+                    data.push_back(0.25F * static_cast<float>(step));
+                }
+            }
+        }
+        auto grid = GridType{};
+        ASSERT_TRUE(grid.build(data.begin(), data.end(), n_features, GridType::Options().radius(0.5F)));
+
+        const auto expected = Fixture::brute_force_adjacency(grid);
+
+        auto adjacency = AdjacencyType{};
+        adjacency.build(grid, make_stencil(grid), AdjacencyType::Options().strategy(AdjacencyType::Strategy::cursors));
+
+        for (std::size_t cell = 0; cell < grid.size(); ++cell) {
+            auto expected_pairs = std::vector<std::pair<int, std::uint32_t>>{};
+            for (const auto neighbour : expected[cell]) {
+                expected_pairs.emplace_back(Fixture::cell_gap(grid, cell, neighbour), neighbour);
+            }
+            std::sort(expected_pairs.begin(), expected_pairs.end());
+
+            EXPECT_EQ(Fixture::adjacency_with_gaps(grid, Fixture::neighbours_of(adjacency, cell), cell), expected_pairs)
+                << "n_features " << n_features << " cell " << cell;
+        }
+    }
+}
+
 // The parallel build in chunks must produce the same lists as the sequential one.
 TEST(CellAdjacencyTest, ParallelBuildMatchesTheSequentialOne) {
     const auto n_features = std::size_t{3};

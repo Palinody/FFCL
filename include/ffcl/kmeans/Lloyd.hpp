@@ -31,7 +31,12 @@ class Lloyd {
 
     Lloyd(const Lloyd&) = delete;
 
+    // The sum of the distances from every sample to the centroid it is assigned to.
     auto total_deviation() const;
+
+    // The sum of the squared distances from every sample to the centroid it is assigned to: the
+    // quantity the restart driver ranks candidates on.
+    auto inertia() const;
 
     auto step();
 
@@ -87,6 +92,20 @@ Lloyd<SamplesIterator>::Lloyd(const DatasetDescriptorType& dataset_descriptor,
 template <typename SamplesIterator>
 auto Lloyd<SamplesIterator>::total_deviation() const {
     return loss_;
+}
+
+template <typename SamplesIterator>
+auto Lloyd<SamplesIterator>::inertia() const {
+    const auto [samples_range_first, samples_range_last, n_features] = dataset_descriptor_;
+
+    common::ignore_parameters(samples_range_last);
+
+    return kmeans::utils::assignment_distance_sum</*Squared=*/true>(
+        samples_range_first,
+        buffers_ptr_->samples_to_nearest_centroid_indices_.size(),
+        n_features,
+        centroids_,
+        buffers_ptr_->samples_to_nearest_centroid_indices_);
 }
 
 template <typename SamplesIterator>

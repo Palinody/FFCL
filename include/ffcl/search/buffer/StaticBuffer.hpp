@@ -223,11 +223,11 @@ class StaticBuffer {
         return DistanceType{};
     }
 
-    // Whether a box can still hold a candidate that improves a full buffer: the squared distance from the
-    // query's centroid to the closest point of the box, against the squared bound the buffer ranks by.
-    // This is the box-to-point lower bound the single-tree traversal prunes a sibling subtree with. It
-    // dominates the split-plane test, because the gap along the cut axis is one term of the sum and a
-    // node's box is tight.
+    // Whether a box can still hold a candidate that improves the buffer. A buffer with room left always can; a
+    // full one compares the squared distance from the query's centroid to the closest point of the box against
+    // the squared bound it ranks by. This is the box-to-point lower bound the single-tree traversal prunes a
+    // sibling subtree with. It dominates the split-plane test, because the gap along the cut axis is one term
+    // of the sum and a node's box is tight.
     //
     // Out of line on purpose: it is reached once per sibling test that survives the plane test, and
     // inlined into the recursive traversal its loop costs the 2- and 3-feature paths, which never call
@@ -237,6 +237,12 @@ class StaticBuffer {
         // a capacity of zero keeps nothing, so no box can improve it
         if (empty() && !remaining_capacity()) {
             return false;
+        }
+        // Not full: the ranking does not prune yet, and the furthest ranking is still the unreachable sentinel,
+        // the type's largest value, whose square in the union-find comparison below overflows an integer type.
+        // The traversal only asks a full buffer; this keeps a direct call defined.
+        if (remaining_capacity()) {
+            return true;
         }
         const auto squared_lower_bound =
             datastruct::bounds::box_squared_min_distance(centroid_begin(), centroid_end(), box);

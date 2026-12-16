@@ -17,7 +17,7 @@
 #include <omp.h>
 #endif
 
-namespace kmeans::utils {
+namespace ffcl::kmeans::utils {
 
 // Below this many samples the thread team costs more than the loop it splits.
 inline constexpr std::size_t kMinParallelSamples = 1024;
@@ -493,4 +493,38 @@ std::vector<typename std::iterator_traits<SamplesIterator>::value_type> nearest_
     return neighbor_distances;
 }
 
-}  // namespace kmeans::utils
+// The sum over the samples of the distance from the sample to the centroid it is assigned to, or of that
+// distance squared when `Squared`. The distance is the one the assignment compares with, so the squared
+// sum is the sum of squared Euclidean distances for floating point features (what scikit-learn calls the
+// inertia) and the sum of squared Manhattan distances for integral ones.
+template <bool Squared, typename SamplesIterator>
+auto assignment_distance_sum(const SamplesIterator& samples_range_first,
+                             std::size_t            n_samples,
+                             std::size_t            n_features,
+                             const std::vector<typename std::iterator_traits<SamplesIterator>::value_type>& centroids,
+                             const std::vector<std::size_t>& assignments) ->
+    typename std::iterator_traits<SamplesIterator>::value_type {
+    using ValueType = typename std::iterator_traits<SamplesIterator>::value_type;
+
+    auto sum = ValueType{};
+    for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
+        const auto sample_first = samples_range_first + static_cast<std::ptrdiff_t>(sample_index * n_features);
+        const auto centroid_first =
+            centroids.begin() + static_cast<std::ptrdiff_t>(assignments[sample_index] * n_features);
+
+        const auto distance =
+            ffcl::common::math::heuristics::auto_distance(sample_first,
+                                                          sample_first + static_cast<std::ptrdiff_t>(n_features),
+                                                          centroid_first,
+                                                          centroid_first + static_cast<std::ptrdiff_t>(n_features));
+
+        if constexpr (Squared) {
+            sum += distance * distance;
+        } else {
+            sum += distance;
+        }
+    }
+    return sum;
+}
+
+}  // namespace ffcl::kmeans::utils

@@ -19,6 +19,8 @@
 #include <array>
 #include <cstddef>
 #include <optional>
+#include <stdexcept>
+#include <string>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -39,7 +41,8 @@ class DualTreeTraverser : public SingleTreeTraverser<Indexer> {
 
     using SingleTreeTraverser<Indexer>::SingleTreeTraverser;
 
-    // The shortest edge of every component, from a query tree to the reference tree this traverser owns.
+    // The shortest edge of every component, from a query tree to the reference tree this traverser owns. Throws
+    // `std::invalid_argument` when the two trees do not have the same feature count.
     template <typename QueryIndexer>
     auto dtt_shortest_edge(const QueryIndexer&                     query_indexer,
                            const datastruct::UnionFind<IndexType>& union_find_const_ref,
@@ -76,6 +79,11 @@ template <typename QueryIndexer>
 auto DualTreeTraverser<Indexer>::dtt_shortest_edge(const QueryIndexer&                     query_indexer,
                                                    const datastruct::UnionFind<IndexType>& union_find_const_ref,
                                                    const DataType* squared_core_distances_ptr) const {
+    if (query_indexer.n_features() != this->indexer().n_features()) {
+        throw std::invalid_argument("FFCL: the query tree has " + std::to_string(query_indexer.n_features()) +
+                                    " features, the reference tree " + std::to_string(this->indexer().n_features()) +
+                                    ". A dual-tree query pairs samples with the same feature count.");
+    }
     auto edge_buffer =
         buffer::make_edge_buffer(query_indexer, this->indexer(), union_find_const_ref, squared_core_distances_ptr);
 

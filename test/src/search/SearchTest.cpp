@@ -1,8 +1,11 @@
 #include <gtest/gtest.h>
+#include <algorithm>
 
 #include "ffcl/datastruct/bounds/Ball.hpp"
 
+#include "ffcl/datastruct/UnionFind.hpp"
 #include "ffcl/search/ClosestPairOfSamples.hpp"
+#include "ffcl/search/DualTreeTraverser.hpp"
 #include "ffcl/search/SingleTreeTraverser.hpp"
 #include "ffcl/search/buffer/Unsorted.hpp"
 #include "ffcl/search/buffer/WithMemory.hpp"
@@ -11,7 +14,11 @@
 #include "base_fixtures/ClusteringFixtures.hpp"
 #include "base_fixtures/OracleFixtures.hpp"
 
+#include <cmath>
 #include <cstdint>
+#include <limits>
+#include <numeric>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <unordered_set>
@@ -141,13 +148,52 @@ TEST(SearchTest, WithUnionFindBufferSkipsSameComponentSamples) {
     EXPECT_NEAR(buffer.closest_distance(), std::sqrt(dType{2 * 9 * 9}), 1e-3f);  // (0,0) -> (9,9)
 }
 
-// The dual-tree traversal is the accelerated path of the Boruvka step: on a fixture this small it
-// must agree with the brute-force answer.
-TEST(SearchTest, BruteForceShortestEdgeIsExact) {
+// A query is one sample of the index: the walk and the leaf scans read `n_features()` coordinates from it, so a
+// shorter one is read past its end and a longer one is silently truncated. Both are rejected, in a single query,
+// in a batch and for a dual-tree query tree.
+TEST(SearchTest, AQueryWithAnotherFeatureCountIsRejected) {
     auto&      data       = Fixture::two_blobs();
     const auto n_features = std::size_t{2};
 
-    // disjoint sets: over a single set the traversal legitimately pairs a sample with itself
+    auto indices = Fixture::make_indices(data.size() / n_features);
+    auto tree    = Fixture::make_kdtree(data, indices, n_features);
+
+    const auto searcher = ffcl::search::SingleTreeTraverser<decltype(tree)>(tree);
+
+    auto one_feature    = std::vector<dType>{0};
+    auto three_features = std::vector<dType>{0, 0, 0};
+
+    using Buffer = ffcl::search::buffer::Unsorted<SamplesIterator>;
+
+    EXPECT_THROW(searcher(Buffer(one_feature.begin(), one_feature.end(), std::size_t{1})), std::invalid_argument);
+    EXPECT_THROW(searcher(Buffer(three_features.begin(), three_features.end(), std::size_t{1})), std::invalid_argument);
+
+    auto batch = std::vector<Buffer>{Buffer(searcher.features_range_first(0), searcher.features_range_last(0)),
+                                     Buffer(one_feature.begin(), one_feature.end())};
+    EXPECT_THROW(searcher(std::move(batch)), std::invalid_argument);
+
+    // a one-feature query tree against the two-feature reference tree
+    auto query_data    = std::vector<dType>{0, 1, 2, 3};
+    auto query_indices = Fixture::make_indices(query_data.size());
+    auto query_tree    = Fixture::make_kdtree(query_data, query_indices, std::size_t{1});
+
+    const auto dual_traverser         = ffcl::search::DualTreeTraverser<decltype(tree)>(std::move(tree));
+    const auto union_find             = ffcl::datastruct::UnionFind<std::size_t>(data.size() / n_features);
+    const auto squared_core_distances = std::vector<dType>(data.size() / n_features, dType{0});
+
+    EXPECT_THROW(dual_traverser.dtt_shortest_edge(query_tree, union_find, squared_core_distances.data()),
+                 std::invalid_argument);
+}
+
+// The dual-tree traversal is the accelerated path of the Boruvka step: on a fixture this small it
+// must agree with the brute-force answer. The two squares are two components, and the shortest edge out of each
+// is the bridge between them, whatever the leaf size.
+TEST(SearchTest, DualTreeShortestEdgeMatchesTheBruteForce) {
+    auto&      data       = Fixture::two_blobs();
+    const auto n_features = std::size_t{2};
+    const auto n_samples  = data.size() / n_features;
+
+    // disjoint sets: over a single set the brute force would pair a sample with itself
     auto query_indices     = Fixture::make_indices(4);
     auto reference_indices = std::vector<std::size_t>{4, 5, 6, 7};
 
@@ -163,7 +209,31 @@ TEST(SearchTest, BruteForceShortestEdgeIsExact) {
                                                                                      n_features);
 
     // the closest cross-square pair is (.5,.5) -> (9,9) at sqrt(144.5)
-    EXPECT_NEAR(std::get<2>(brute_force), 12.020815280171307, 1e-4);
+    ASSERT_NEAR(std::get<2>(brute_force), 12.020815280171307, 1e-4);
+
+    auto union_find = ffcl::datastruct::UnionFind<std::size_t>(n_samples);
+    for (std::size_t sample_index = 1; sample_index < 4; ++sample_index) {
+        union_find.merge(std::size_t{0}, sample_index);
+        union_find.merge(std::size_t{4}, sample_index + 4);
+    }
+    // zero core distances: the mutual reachability distance is the distance itself
+    const auto squared_core_distances = std::vector<dType>(n_samples, dType{0});
+
+    for (const std::size_t bucket_size : {1u, 2u, 8u}) {
+        auto indices = Fixture::make_indices(n_samples);
+        auto tree    = Fixture::make_kdtree(data, indices, n_features, bucket_size);
+
+        const auto traverser = ffcl::search::DualTreeTraverser<decltype(tree)>(std::move(tree));
+
+        // the edge weights are squared distances
+        const auto edges = traverser.dtt_shortest_edge(traverser.indexer(), union_find, squared_core_distances.data());
+
+        ASSERT_EQ(edges.size(), 2u) << "bucket size " << bucket_size;
+        for (const auto& edge : edges) {
+            EXPECT_NE(std::get<0>(edge) < 4, std::get<1>(edge) < 4) << "bucket size " << bucket_size;
+            EXPECT_NEAR(std::sqrt(std::get<2>(edge)), std::get<2>(brute_force), 1e-4) << "bucket size " << bucket_size;
+        }
+    }
 }
 
 // Integer features are ranked by the squared Manhattan distance, so the leaf scan's compile-time
@@ -600,6 +670,44 @@ TEST(SearchTest, WithMemoryAndWithUnionFindMatchBruteForce) {
                             << "WithUnionFind, features " << n_features << ", query " << query_index << ", k " << k;
                     }
                 }
+            }
+        }
+    }
+}
+
+// A ball wider than the square root of the feature type's maximum still holds every sample. The node test of the
+// radius walk squared the radius in the feature type: 65536 squared is 0 in 32 bits (and undefined behaviour in a
+// signed type), so the walk pruned every node but the query's own.
+TEST(SearchTest, AnIntegralBallWiderThanTheSquareRootOfTheMaximumHoldsEverySample) {
+    using IntegerType     = std::int32_t;
+    using IntegerIterator = std::vector<IntegerType>::iterator;
+    using BallViewType    = ffcl::datastruct::bounds::BallView<IntegerIterator>;
+
+    constexpr std::size_t kFeatures = 2;
+    constexpr std::size_t kSamples  = 200;
+
+    auto data = std::vector<IntegerType>(kSamples * kFeatures);
+    for (std::size_t index = 0; index < kSamples; ++index) {
+        data[index * kFeatures]     = static_cast<IntegerType>(index % 50);
+        data[index * kFeatures + 1] = static_cast<IntegerType>(index / 50);
+    }
+    auto every_index = std::vector<std::size_t>(kSamples);
+    std::iota(every_index.begin(), every_index.end(), std::size_t{0});
+
+    for (const std::size_t bucket_size : {1u, 4u, 40u}) {
+        auto indices  = Fixture::make_indices(kSamples);
+        auto tree     = Fixture::make_kdtree(data, indices, kFeatures, bucket_size);
+        auto searcher = ffcl::search::SingleTreeTraverser<decltype(tree)>(std::move(tree));
+
+        for (const auto radius : {IntegerType{65536}, IntegerType{100000}, std::numeric_limits<IntegerType>::max()}) {
+            for (const std::size_t query : {std::size_t{0}, kSamples - 1}) {
+                auto ball =
+                    BallViewType(searcher.features_range_first(query), searcher.features_range_last(query), radius);
+                auto buffer = searcher(ffcl::search::buffer::Unsorted<IntegerIterator, BallViewType>(std::move(ball)));
+                auto inside = buffer.indices();
+                std::sort(inside.begin(), inside.end());
+                EXPECT_EQ(inside, every_index)
+                    << "bucket " << bucket_size << ", radius " << radius << ", query " << query;
             }
         }
     }

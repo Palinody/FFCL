@@ -143,6 +143,11 @@ TEST(RangeImageTest, RejectsEmptyExtents) {
     EXPECT_THROW((RangeImageView<float>{empty.begin(), empty.end(), std::size_t{2}}), std::invalid_argument);
     EXPECT_THROW((RangeImageView<float>{data.begin(), std::size_t{0}, std::size_t{2}}), std::invalid_argument);
     EXPECT_THROW((RangeImageView<float>{data.begin(), std::size_t{2}, std::size_t{0}}), std::invalid_argument);
+    // the first iterator of an empty buffer is not dereferenceable: a checked iterator asserts on it
+    EXPECT_THROW((RangeImageView<float>{empty.begin(), std::size_t{0}, std::size_t{2}}), std::invalid_argument);
+    const auto no_classes = std::vector<std::uint8_t>{};
+    EXPECT_THROW((ffcl::datastruct::make_range_mask_view(no_classes.begin(), no_classes.end(), std::size_t{2})),
+                 std::invalid_argument);
 }
 
 // A 16-bit index cannot describe 300 x 300 pixels.
@@ -150,6 +155,22 @@ TEST(RangeImageTest, RejectsAPixelCountThatDoesNotFitTheIndex) {
     const auto data = std::vector<float>(300 * 300, 1.0f);
     EXPECT_THROW((RangeImageView<float, std::uint16_t>{data.begin(), std::size_t{300}, std::size_t{300}}),
                  std::invalid_argument);
+}
+
+// The row count of a buffer is checked before it is narrowed to the index type: 257 rows of 2 columns would
+// otherwise wrap to a one-row view of an 8-bit index, and 256 rows to an empty one.
+TEST(RangeImageTest, RejectsARowCountThatDoesNotFitTheIndex) {
+    const auto rows_257 = std::vector<float>(257 * 2, 1.0f);
+    EXPECT_THROW((RangeImageView<float, std::uint8_t>{rows_257.begin(), rows_257.end(), std::uint8_t{2}}),
+                 std::invalid_argument);
+    const auto classes = std::vector<std::uint8_t>(257 * 2, 1);
+    EXPECT_THROW((RangeMaskView<std::uint8_t, std::uint8_t>{classes.begin(), classes.end(), std::uint8_t{2}}),
+                 std::invalid_argument);
+
+    const auto rows_127 = std::vector<float>(127 * 2, 1.0f);
+    const auto view     = RangeImageView<float, std::uint8_t>{rows_127.begin(), rows_127.end(), std::uint8_t{2}};
+    EXPECT_EQ(view.n_rows(), 127u);
+    EXPECT_EQ(view.n_pixels(), 254u);
 }
 
 TEST(RangeImageTest, MaskViewKeepsTheClassIds) {

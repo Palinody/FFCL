@@ -2,9 +2,12 @@
 
 #include "ffcl/datastruct/range_image/PixelNeighbourhood.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <set>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 
@@ -67,10 +70,59 @@ TEST(PixelNeighbourhoodTest, RowAndColumnRoundTrip) {
 }
 
 TEST(PixelNeighbourhoodTest, RejectsAReachThatReachesAroundTheColumns) {
-    // a reach of 3 on 3 columns would reach the same column again
-    EXPECT_THROW((Neighbourhood{4, 3, false, PixelStencil::four_connected(3)}), std::invalid_argument);
-    EXPECT_THROW((Neighbourhood{4, 3, true, PixelStencil::four_connected(3)}), std::invalid_argument);
-    EXPECT_NO_THROW((Neighbourhood{4, 4, false, PixelStencil::four_connected(3)}));
+    // on 4 wrapped columns, the forward offsets 2 and 4 - 2 reach the same pair
+    EXPECT_THROW((Neighbourhood{4, 4, true, PixelStencil::four_connected(2)}), std::invalid_argument);
+    EXPECT_THROW((Neighbourhood{4, 3, true, PixelStencil::four_connected(2)}), std::invalid_argument);
+    EXPECT_THROW((Neighbourhood{4, 2, true, PixelStencil::four_connected(1)}), std::invalid_argument);
+    EXPECT_NO_THROW((Neighbourhood{4, 5, true, PixelStencil::four_connected(2)}));
+}
+
+TEST(PixelNeighbourhoodTest, AReachBeyondUnwrappedColumnsOnlyMissesNeighbours) {
+    const auto neighbourhood = Neighbourhood{4, 3, false, PixelStencil::four_connected(3)};
+
+    // right at distance 3 leaves the 3 columns, down at distance 3 stays in the 4 rows
+    EXPECT_EQ(neighbourhood.forward_neighbour(0, 0, 4), Neighbourhood::kNoNeighbour);
+    EXPECT_EQ(neighbourhood.forward_neighbour(0, 0, 5), 3u * 3u + 0u);
+}
+
+TEST(PixelNeighbourhoodTest, ASingleColumnStillHasVerticalNeighbours) {
+    const auto neighbourhood = Neighbourhood{5, 1, false, PixelStencil::four_connected()};
+
+    // the horizontal offset leaves the only column
+    EXPECT_EQ(neighbourhood.forward_neighbour(0, 0, 0), Neighbourhood::kNoNeighbour);
+    EXPECT_EQ(neighbourhood.forward_neighbour(0, 0, 1), 1u);
+}
+
+// Every neighbouring pair is exactly one (pixel, forward offset) pair, on every grid the neighbourhood accepts.
+TEST(PixelNeighbourhoodTest, EveryPairIsOneForwardOffset) {
+    for (const bool wraps : {false, true}) {
+        for (std::size_t n_columns = 1; n_columns <= 12; ++n_columns) {
+            for (std::size_t reach = 1; reach <= PixelStencil::kMaxReach; ++reach) {
+                for (const bool diagonals : {false, true}) {
+                    const auto stencil =
+                        diagonals ? PixelStencil::eight_connected(reach) : PixelStencil::four_connected(reach);
+                    if (wraps && 2 * reach >= n_columns) {
+                        EXPECT_THROW((Neighbourhood{3, n_columns, wraps, stencil}), std::invalid_argument);
+                        continue;
+                    }
+                    const auto neighbourhood = Neighbourhood{3, n_columns, wraps, stencil};
+                    auto       pairs         = std::set<std::pair<std::size_t, std::size_t>>();
+                    for (std::size_t pixel = 0; pixel < neighbourhood.n_pixels(); ++pixel) {
+                        for (std::size_t index = 0; index < neighbourhood.n_forward_offsets(); ++index) {
+                            const auto other = neighbourhood.forward_neighbour(pixel, index);
+                            if (other == Neighbourhood::kNoNeighbour) {
+                                continue;
+                            }
+                            EXPECT_NE(other, pixel);
+                            EXPECT_TRUE(pairs.insert({std::min(pixel, other), std::max(pixel, other)}).second)
+                                << "pair {" << pixel << ", " << other << "} twice, " << n_columns << " columns, reach "
+                                << reach << (wraps ? ", wrapped" : "");
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 TEST(PixelNeighbourhoodTest, ASingleRowStillHasHorizontalNeighbours) {

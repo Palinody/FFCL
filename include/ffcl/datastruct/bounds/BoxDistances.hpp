@@ -13,9 +13,12 @@
 
 #include "ffcl/datastruct/bounds/segment/distances/MinDistance.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <iterator>
+#include <limits>
 #include <type_traits>
 
 namespace ffcl::datastruct::bounds {
@@ -115,6 +118,79 @@ constexpr auto ball_min_distance(const FirstFeaturesIterator&  first_centroid_fi
                                                                             second_centroid_last);
 
     return std::max(ValueType{}, static_cast<ValueType>(centroids_distance) - (first_radius + second_radius));
+}
+
+// The largest d with d * d <= max(Value), for an integral Value: the largest Manhattan distance whose square the
+// integral metric (the squared Manhattan distance, computed in the feature type) can hold.
+template <typename Value>
+constexpr auto max_integral_manhattan_diameter() -> std::uint64_t {
+    static_assert(std::is_integral_v<Value>, "max_integral_manhattan_diameter: Value must be integral");
+
+    const auto    max_value = static_cast<std::uint64_t>(std::numeric_limits<Value>::max());
+    std::uint64_t root      = 0;
+    for (std::uint64_t step = std::uint64_t{1} << 31; step != 0; step >>= 1) {
+        if ((root + step) * (root + step) <= max_value) {
+            root += step;
+        }
+    }
+    return root;
+}
+
+// Whether every squared Manhattan distance between two points of an integral box, grown to hold the query point
+// when one is given (`query_first != query_last`), fits in the feature type: every distance between the query
+// and a sample of the box, and every gap between the query and a sub-box, is at most that box's Manhattan
+// diameter. The extents are measured in unsigned arithmetic, which cannot overflow, and the sum stops as soon as
+// it is too large. A box without a sample (a lower bound above its upper bound) fits. O(n_features).
+template <typename Box, typename FeaturesIterator>
+auto integral_manhattan_diameter_fits(const Box&              box,
+                                      const FeaturesIterator& query_first,
+                                      const FeaturesIterator& query_last) -> bool {
+    using BoxValueType   = typename Box::ValueType;
+    using QueryValueType = typename std::iterator_traits<FeaturesIterator>::value_type;
+    using ValueType      = std::common_type_t<BoxValueType, QueryValueType>;
+    using UnsignedType   = std::make_unsigned_t<ValueType>;
+
+    static_assert(std::is_integral_v<BoxValueType> && std::is_integral_v<QueryValueType>,
+                  "integral_manhattan_diameter_fits: the box and the query must be integral");
+
+    constexpr auto kMaxDiameter =
+        std::min(max_integral_manhattan_diameter<BoxValueType>(), max_integral_manhattan_diameter<QueryValueType>());
+
+    const bool    has_query = query_first != query_last;
+    auto          query_it  = query_first;
+    std::uint64_t diameter  = 0;
+
+    for (std::size_t feature_index = 0; feature_index < box.n_features(); ++feature_index) {
+        const auto& segment = box.segment_at(feature_index);
+
+        if (segment.upper_bound() < segment.lower_bound()) {
+            return true;
+        }
+        auto lower_bound = static_cast<ValueType>(segment.lower_bound());
+        auto upper_bound = static_cast<ValueType>(segment.upper_bound());
+
+        if (has_query) {
+            const auto query_value = static_cast<ValueType>(*query_it);
+            ++query_it;
+            lower_bound = std::min(lower_bound, query_value);
+            upper_bound = std::max(upper_bound, query_value);
+        }
+        const auto extent =
+            static_cast<std::uint64_t>(static_cast<UnsignedType>(upper_bound) - static_cast<UnsignedType>(lower_bound));
+        if (extent > kMaxDiameter - diameter) {
+            return false;
+        }
+        diameter += extent;
+    }
+    return true;
+}
+
+// The same test for the box alone.
+template <typename Box>
+auto integral_manhattan_diameter_fits(const Box& box) -> bool {
+    const typename Box::ValueType* no_query = nullptr;
+
+    return integral_manhattan_diameter_fits(box, no_query, no_query);
 }
 
 }  // namespace ffcl::datastruct::bounds

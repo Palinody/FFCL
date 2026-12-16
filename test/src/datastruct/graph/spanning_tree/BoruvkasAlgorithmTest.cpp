@@ -8,12 +8,15 @@
 #include <algorithm>
 #include <cstdint>
 #include <exception>
+#include <functional>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <vector>
 
 #if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED
 #include <omp.h>
+#include <tuple>
 #endif
 
 namespace {
@@ -448,6 +451,69 @@ TEST(BoruvkasAlgorithmTest, EmptyInputGivesAnEmptyTree) {
             EXPECT_TRUE(boruvka_mst(empty, 2, 2, variant, options).empty()) << name;
         } catch (const std::exception& error) {
             ADD_FAILURE() << name << " threw on an empty input: " << error.what();
+        }
+    }
+}
+
+// The minimum spanning tree spans every sample of the dataset the tree was built on, so a tree over four of six
+// samples is rejected: the searches never reach the two it does not index. A tree over none of them gives the
+// empty tree, like an empty dataset.
+TEST(BoruvkasAlgorithmTest, ATreeOverSomeOfTheSamplesIsRejected) {
+    using TreeType = ffcl::datastruct::KDTree<std::vector<std::size_t>::iterator, std::vector<dType>::iterator>;
+
+    auto data    = std::vector<dType>{0, 1, 2, 10, 11, 12};
+    auto some    = std::vector<std::size_t>{0, 1, 2, 3};
+    auto none    = std::vector<std::size_t>{};
+    auto options = TreeType::Options().bucket_size(1);
+
+    const auto make_tree = [&](std::vector<std::size_t>& indices) {
+        return TreeType(indices.begin(), indices.end(), data.begin(), data.end(), 1, options);
+    };
+    for (const std::size_t k : {1u, 2u}) {
+        const auto dual =
+            DualTreeBoruvka<TreeType>(typename DualTreeBoruvka<TreeType>::Options().k_nearest_neighbors(k));
+        const auto single =
+            SingleTreeBoruvka<TreeType>(typename SingleTreeBoruvka<TreeType>::Options().k_nearest_neighbors(k));
+
+        EXPECT_THROW(dual.make_tree_2(make_tree(some)), std::invalid_argument) << "k " << k;
+        EXPECT_THROW(single.make_tree(make_tree(some)), std::invalid_argument) << "k " << k;
+
+        EXPECT_TRUE(dual.make_tree_2(make_tree(none)).empty()) << "k " << k;
+        EXPECT_TRUE(single.make_tree(make_tree(none)).empty()) << "k " << k;
+    }
+}
+
+// FFCL used to specialise std::less for its edge type, std::tuple<std::size_t, std::size_t, float>, to compare the
+// weights only. A program may not specialise std::less for a standard type, and that one changed std::less,
+// std::set and std::map for every such tuple of a program that includes FFCL.
+TEST(MinimumSpanningTreeTest, IncludingFFCLLeavesTheOrderOfStandardTuplesAlone) {
+    const auto less = std::less<std::tuple<std::size_t, std::size_t, float>>{};
+
+    EXPECT_TRUE(less({0, 1, 5.0F}, {1, 0, 1.0F}));
+    EXPECT_FALSE(less({1, 0, 1.0F}, {0, 1, 5.0F}));
+}
+
+// Edges of equal weight keep their order through sort, whatever the standard library, so the single linkage tree,
+// and HDBSCAN on tied distances, only depend on the spanning tree.
+TEST(MinimumSpanningTreeTest, SortKeepsTheOrderOfEdgesOfEqualWeight) {
+    using ffcl::datastruct::mst::make_edge;
+
+    auto edges = ffcl::datastruct::mst::EdgesList<std::size_t, float>{};
+    for (std::size_t index = 0; index < 200; ++index) {
+        edges.push_back(make_edge(index, index + 1, static_cast<float>((index * 7) % 3)));
+    }
+    for (const auto& sorted :
+         {ffcl::datastruct::mst::sort_copy(edges),
+          ffcl::datastruct::mst::sort(ffcl::datastruct::mst::EdgesList<std::size_t, float>(edges))}) {
+        ASSERT_EQ(sorted.size(), edges.size());
+        for (std::size_t position = 1; position < sorted.size(); ++position) {
+            const auto& previous = sorted[position - 1];
+            const auto& current  = sorted[position];
+            ASSERT_LE(std::get<2>(previous), std::get<2>(current));
+            // the weights are small integers, exact in float
+            if (!(std::get<2>(previous) < std::get<2>(current))) {
+                EXPECT_LT(std::get<0>(previous), std::get<0>(current)) << "position " << position;
+            }
         }
     }
 }

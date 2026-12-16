@@ -55,6 +55,9 @@ class TreeDBSCAN {
 
     auto options() const -> const Options&;
 
+    // Every overload throws `std::invalid_argument` when the radius is negative or non-finite, or, over a grid
+    // index, when it is set and differs from the radius the grid was built with (an unset one adopts it).
+    //
     // Clusters the samples the index covers. Labels are indexed by sample index over the whole dataset;
     // the samples the index does not cover stay noise. The result has one label per indexed sample, in
     // ascending sample index.
@@ -83,16 +86,22 @@ class TreeDBSCAN {
     // feature type.
     void validate_options() const;
 
+    // The radius the queries are made with. A grid index answers only the radius its cells were sized for,
+    // so an unset radius adopts the index's own and a different one is rejected with
+    // `std::invalid_argument`, as `GridDBSCAN` does. Any other index takes the options' radius.
+    auto query_radius(const Indexer& indexer) const -> DataType;
+
     enum class SampleStatus : LabelType { noise = 0 };
 
     // The original frontier expansion, kept as the general fallback for a single thread. Labels are
     // indexed by sample index, over the whole dataset; the samples outside `subset` stay noise.
-    auto predict_frontier(const Indexer& indexer, const std::vector<std::size_t>& subset) const
+    auto predict_frontier(const Indexer& indexer, const std::vector<std::size_t>& subset, DataType radius) const
         -> std::vector<LabelType>;
 
     // The same clustering as `predict_frontier`, in three independent phases over the index: mark the
     // core samples, connect the core samples with a lock-free union-find, then assign the labels.
-    auto predict_phases(const Indexer& indexer, const std::vector<std::size_t>& subset) const -> std::vector<LabelType>;
+    auto predict_phases(const Indexer& indexer, const std::vector<std::size_t>& subset, DataType radius) const
+        -> std::vector<LabelType>;
 
     template <typename NeighborsIndices, typename VisitedIndices, typename Predictions>
     void predict_inner(const Indexer&    indexer,
@@ -100,7 +109,8 @@ class TreeDBSCAN {
                        VisitedIndices&   visited_indices,
                        Predictions&      predictions,
                        const LabelType&  cluster_label,
-                       const LabelType&  entry_point_index) const;
+                       const LabelType&  entry_point_index,
+                       DataType          radius) const;
 
     Options options_;
 };
@@ -135,6 +145,21 @@ void TreeDBSCAN<Indexer>::validate_options() const {
 }
 
 template <typename Indexer>
+auto TreeDBSCAN<Indexer>::query_radius(const Indexer& indexer) const -> DataType {
+    if constexpr (common::is_grid_index_v<Indexer>) {
+        if (!options_.radius_is_set_) {
+            return indexer.radius();
+        }
+        if (options_.radius_ < indexer.radius() || indexer.radius() < options_.radius_) {
+            throw std::invalid_argument("FFCL: the DBSCAN radius must equal the radius the grid index was built with.");
+        }
+    } else {
+        common::ignore_parameters(indexer);
+    }
+    return options_.radius_;
+}
+
+template <typename Indexer>
 auto TreeDBSCAN<Indexer>::predict(const Indexer& indexer) const -> std::vector<LabelType> {
     validate_options();
 
@@ -142,8 +167,8 @@ auto TreeDBSCAN<Indexer>::predict(const Indexer& indexer) const -> std::vector<L
     if (n_samples == 0) {
         return std::vector<LabelType>{};
     }
-    // The samples the index covers, in the order its leaves visit them. An index that does not report
-    // one is walked in index order.
+    // The samples the index covers, in the order its leaves visit them: all of them, a subset, or none. An
+    // index that does not report a tree order covers the whole dataset and is walked in index order.
     const auto indexed_samples = [&] {
         if constexpr (common::has_samples_in_tree_order_v<Indexer>) {
             return indexer.samples_in_tree_order();
@@ -151,7 +176,7 @@ auto TreeDBSCAN<Indexer>::predict(const Indexer& indexer) const -> std::vector<L
             return common::IteratorRange<typename std::vector<std::size_t>::const_iterator>{};
         }
     }();
-    const std::size_t n_indexed = indexed_samples.empty() ? n_samples : indexed_samples.size();
+    const std::size_t n_indexed = common::has_samples_in_tree_order_v<Indexer> ? indexed_samples.size() : n_samples;
 
     if (n_indexed == 0) {
         return std::vector<LabelType>{};
@@ -169,7 +194,10 @@ auto TreeDBSCAN<Indexer>::predict(const Indexer& indexer, const std::vector<std:
     -> std::vector<LabelType> {
     validate_options();
 
-    auto predictions = common::thread_count() > 1 ? predict_phases(indexer, subset) : predict_frontier(indexer, subset);
+    const auto radius = query_radius(indexer);
+
+    auto predictions = common::thread_count() > 1 ? predict_phases(indexer, subset, radius)
+                                                  : predict_frontier(indexer, subset, radius);
 
     if (subset.empty()) {
         return predictions;
@@ -189,7 +217,7 @@ auto TreeDBSCAN<Indexer>::predict(const SamplesIteratorType        samples_range
                                   const typename Indexer::Options& indexer_options) const -> std::vector<LabelType> {
     validate_options();
 
-    const std::size_t n_samples = common::get_n_samples(samples_range_first, samples_range_last, n_features);
+    const std::size_t n_samples = common::validate_sample_shape(samples_range_first, samples_range_last, n_features);
 
     if (n_samples == 0) {
         return std::vector<LabelType>{};
@@ -210,6 +238,15 @@ auto TreeDBSCAN<Indexer>::predict(const SamplesIteratorType        samples_range
                                      indexer_options);
 
         return predict(indexer);
+    } else if constexpr (common::is_grid_index_v<Indexer>) {
+        // the grid is sized for the DBSCAN radius unless the caller gave the index its own
+        auto grid_options = indexer_options;
+        if (!grid_options.radius_is_set_ && options_.radius_is_set_) {
+            grid_options.radius(options_.radius_);
+        }
+        const auto indexer = Indexer(samples_range_first, samples_range_last, n_features, grid_options);
+
+        return predict(indexer);
     } else {
         const auto indexer = Indexer(samples_range_first, samples_range_last, n_features, indexer_options);
 
@@ -218,8 +255,9 @@ auto TreeDBSCAN<Indexer>::predict(const SamplesIteratorType        samples_range
 }
 
 template <typename Indexer>
-auto TreeDBSCAN<Indexer>::predict_frontier(const Indexer& indexer, const std::vector<std::size_t>& subset) const
-    -> std::vector<LabelType> {
+auto TreeDBSCAN<Indexer>::predict_frontier(const Indexer&                  indexer,
+                                           const std::vector<std::size_t>& subset,
+                                           const DataType                  radius) const -> std::vector<LabelType> {
     // the size of the whole sample array: the labels and flags are addressed by sample index
     const std::size_t n_samples = indexer.n_samples();
     // the samples to cluster, in ascending index order: all of them, or the indexed subset
@@ -248,7 +286,7 @@ auto TreeDBSCAN<Indexer>::predict_frontier(const Indexer& indexer, const std::ve
             auto neighbors_indices = datastruct::SmallVector<LabelType, kInlineNeighbors>{};
             indexer.range_search(indexer.features_range_first(entry_point_candidate_index),
                                  indexer.features_range_last(entry_point_candidate_index),
-                                 options_.radius_,
+                                 radius,
                                  [&neighbors_indices](const LabelType& neighbor_index) {
                                      neighbors_indices.push_back(neighbor_index);
                                      return false;
@@ -272,7 +310,8 @@ auto TreeDBSCAN<Indexer>::predict_frontier(const Indexer& indexer, const std::ve
                               visited_indices,
                               predictions,
                               cluster_label,
-                              static_cast<LabelType>(entry_point_candidate_index));
+                              static_cast<LabelType>(entry_point_candidate_index),
+                              radius);
             } else {
                 predictions[entry_point_candidate_index] = static_cast<LabelType>(SampleStatus::noise);
             }
@@ -282,8 +321,9 @@ auto TreeDBSCAN<Indexer>::predict_frontier(const Indexer& indexer, const std::ve
 }
 
 template <typename Indexer>
-auto TreeDBSCAN<Indexer>::predict_phases(const Indexer& indexer, const std::vector<std::size_t>& subset) const
-    -> std::vector<LabelType> {
+auto TreeDBSCAN<Indexer>::predict_phases(const Indexer&                  indexer,
+                                         const std::vector<std::size_t>& subset,
+                                         const DataType                  radius) const -> std::vector<LabelType> {
     // the size of the whole sample array: the flags and labels are addressed by sample index
     const std::size_t n_samples = indexer.n_samples();
     // the samples to cluster, in ascending index order: all of them, or the indexed subset
@@ -291,7 +331,9 @@ auto TreeDBSCAN<Indexer>::predict_phases(const Indexer& indexer, const std::vect
     const auto        indexed_at = [&subset](std::size_t indexed_index) {
         return subset.empty() ? indexed_index : subset[indexed_index];
     };
-    const std::size_t core_threshold = options_.min_samples_ + 1;
+    // `min_samples + 1` would wrap to 0 for the largest `min_samples` and make every sample core, so the count is
+    // compared with `min_samples` itself, as the rule is written everywhere else
+    const std::size_t min_samples = options_.min_samples_;
 
     // The samples are visited in tree order, leaf after leaf: consecutive queries are spatially close and
     // walk the same nodes, which stay in cache. No phase depends on the visiting order. An index that
@@ -316,13 +358,12 @@ auto TreeDBSCAN<Indexer>::predict_phases(const Indexer& indexer, const std::vect
         const auto  sample_index = sample_at(order_index);
         std::size_t n_neighbours = 0;
 
-        indexer.range_search(
-            indexer.features_range_first(sample_index),
-            indexer.features_range_last(sample_index),
-            options_.radius_,
-            [&n_neighbours, core_threshold](const LabelType&) { return ++n_neighbours >= core_threshold; });
+        indexer.range_search(indexer.features_range_first(sample_index),
+                             indexer.features_range_last(sample_index),
+                             radius,
+                             [&n_neighbours, min_samples](const LabelType&) { return ++n_neighbours > min_samples; });
 
-        core[sample_index] = n_neighbours >= core_threshold ? char{1} : char{0};
+        core[sample_index] = n_neighbours > min_samples ? char{1} : char{0};
     });
 
     // --- phase 2: connectivity of the core samples --------------------------------------------------
@@ -339,7 +380,7 @@ auto TreeDBSCAN<Indexer>::predict_phases(const Indexer& indexer, const std::vect
         }
         indexer.range_search(indexer.features_range_first(sample_index),
                              indexer.features_range_last(sample_index),
-                             options_.radius_,
+                             radius,
                              [&](const LabelType& neighbour_index) {
                                  const auto neighbour_sample_index = static_cast<std::size_t>(neighbour_index);
 
@@ -393,7 +434,7 @@ auto TreeDBSCAN<Indexer>::predict_phases(const Indexer& indexer, const std::vect
         indexer.range_search(
             indexer.features_range_first(sample_index),
             indexer.features_range_last(sample_index),
-            options_.radius_,
+            radius,
             [&](const LabelType& neighbour_index) {
                 const auto neighbour_sample_index = static_cast<std::size_t>(neighbour_index);
 
@@ -421,7 +462,8 @@ void TreeDBSCAN<Indexer>::predict_inner(const Indexer&    indexer,
                                         VisitedIndices&   visited_indices,
                                         Predictions&      predictions,
                                         const LabelType&  cluster_label,
-                                        const LabelType&  entry_point_index) const {
+                                        const LabelType&  entry_point_index,
+                                        const DataType    radius) const {
     static_assert(
         std::is_same_v<decltype(std::declval<NeighborsIndices&>().push_back(std::declval<LabelType>())), void>,
         "NeighborsIndices must be a growable sequence of sample indices");
@@ -443,7 +485,7 @@ void TreeDBSCAN<Indexer>::predict_inner(const Indexer&    indexer,
             inner_neighbors_indices.clear();
             indexer.range_search(indexer.features_range_first(neighbor_index),
                                  indexer.features_range_last(neighbor_index),
-                                 options_.radius_,
+                                 radius,
                                  [&inner_neighbors_indices](const LabelType& inner_neighbor_index) {
                                      inner_neighbors_indices.push_back(inner_neighbor_index);
                                      return false;

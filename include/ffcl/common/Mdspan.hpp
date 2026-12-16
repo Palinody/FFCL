@@ -1,10 +1,13 @@
 #pragma once
 
-// `std::mdspan` and its companions, for a standard library that has no C++23 `<mdspan>`.
+// `ffcl::mdspan` and its companions, for a standard library that has no C++23 `<mdspan>`.
 //
 // This branch is C++17, so the fallback below is always what a translation unit gets: the standard header is
 // included when it exists and defines `__cpp_lib_mdspan`, and the local implementation fills the gap otherwise.
-// Everything above this header is written against `std::mdspan` and does not know which of the two it gets.
+// The names live in `namespace ffcl`, never in `namespace std`, which a program may not add declarations to;
+// with a standard `<mdspan>` they are using-declarations of the standard ones. The C++23 branch spells them the
+// same way. No library header includes it; a caller written against `ffcl::mdspan` does not know which of the
+// two it gets.
 //
 // The header existing is not enough: a standard library can ship `<mdspan>` and leave it empty below C++23 (as
 // libstdc++ does in C++17 and C++20 mode), so the feature-test macro the header defines decides.
@@ -28,7 +31,21 @@
 #define FFCL_HAS_STD_MDSPAN 1
 #endif
 
-#ifndef FFCL_HAS_STD_MDSPAN
+#ifdef FFCL_HAS_STD_MDSPAN
+
+namespace ffcl {
+
+using std::default_accessor;
+using std::dextents;
+using std::dynamic_extent;
+using std::extents;
+using std::layout_left;
+using std::layout_right;
+using std::mdspan;
+
+}  // namespace ffcl
+
+#else
 
 #include <array>
 #include <cstddef>
@@ -38,15 +55,17 @@
 #include <utility>
 
 // `std::dynamic_extent` comes from `<span>`, which is C++20. This branch is C++17 and has no `<span>` to include,
-// so the fallback defines the rank whose extent is given at run time itself. A C++20 translation unit that does
-// have `<span>` keeps the standard one.
+// so the fallback defines the marker of an extent given at run time itself. A C++20 translation unit that does
+// have `<span>` names the standard one.
 #if __cplusplus > 201703L
 #include <span>
 #endif
 
-namespace std {
+namespace ffcl {
 
-#ifndef __cpp_lib_span
+#ifdef __cpp_lib_span
+using std::dynamic_extent;
+#else
 inline constexpr std::size_t dynamic_extent = std::numeric_limits<std::size_t>::max();
 #endif
 
@@ -249,6 +268,6 @@ class mdspan {
     Accessor accessor_{};
 };
 
-}  // namespace std
+}  // namespace ffcl
 
 #endif  // FFCL_HAS_STD_MDSPAN

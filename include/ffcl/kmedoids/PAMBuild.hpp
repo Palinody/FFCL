@@ -14,7 +14,7 @@
 #include <tuple>
 #include <vector>
 
-namespace pam {
+namespace ffcl::pam {
 
 namespace detail {
 
@@ -77,7 +77,7 @@ auto build(std::size_t             n_samples,
 
 inline void validate_n_medoids(std::size_t n_samples, std::size_t n_medoids) {
     if (n_medoids == 0 || n_medoids > n_samples) {
-        throw std::invalid_argument("FFCL: pam::build needs 0 < n_medoids <= n_samples.");
+        throw std::invalid_argument("FFCL: ffcl::pam::build needs 0 < n_medoids <= n_samples.");
     }
 }
 
@@ -103,7 +103,8 @@ auto build(const SamplesIterator& samples_range_first,
                   std::vector<typename std::iterator_traits<SamplesIterator>::value_type>> {
     using DataType = typename std::iterator_traits<SamplesIterator>::value_type;
 
-    const std::size_t n_samples = ffcl::common::get_n_samples(samples_range_first, samples_range_last, n_features);
+    const std::size_t n_samples =
+        ffcl::common::validate_sample_shape(samples_range_first, samples_range_last, n_features);
 
     detail::validate_n_medoids(n_samples, n_medoids);
 
@@ -154,4 +155,4 @@ auto build(const ffcl::datastruct::PairwiseDistanceMatrix<SamplesIterator>& pair
         });
 }
 
-}  // namespace pam
+}  // namespace ffcl::pam

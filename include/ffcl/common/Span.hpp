@@ -25,12 +25,22 @@ class Span {
       : data_ptr_{data_ptr}
       , size_{size} {}
 
+    // The elements are indexed with the size of `T`, so, as for `std::span`, a buffer of another element type
+    // converts only by adding qualifiers (`Element (*)[]` to `T (*)[]`): a derived class's pointer converts to its
+    // base's, but indexing it as an array of the base reads the wrong elements.
+    template <
+        typename Element,
+        typename std::enable_if_t<!std::is_convertible_v<Element (*)[], T (*)[]> && std::is_convertible_v<Element*, T*>,
+                                  int> = 0>
+    Span(Element* data_ptr, std::size_t size) = delete;
+
     // Only an lvalue container converts: a view over a temporary would dangle as soon as the call returns.
     template <
         typename Container,
-        typename std::enable_if_t<std::is_convertible_v<decltype(std::declval<Container&>().data()), T*> &&
-                                      std::is_convertible_v<decltype(std::declval<Container&>().size()), std::size_t>,
-                                  int> = 0>
+        typename std::enable_if_t<
+            std::is_convertible_v<std::remove_pointer_t<decltype(std::declval<Container&>().data())> (*)[], T (*)[]> &&
+                std::is_convertible_v<decltype(std::declval<Container&>().size()), std::size_t>,
+            int> = 0>
     constexpr Span(Container& container) noexcept
       : data_ptr_{container.data()}
       , size_{static_cast<std::size_t>(container.size())} {}

@@ -7,10 +7,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <numeric>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -286,10 +289,111 @@ TEST(SilhouetteMethodTest, NonFiniteSamplesAreRejected) {
     }
 }
 
+// Every sample's label is read, so the label range must have one label per sample: two labels for four
+// samples were read past their end (ASan: heap-buffer-overflow). A negative label, such as the -1 noise
+// label of scikit-learn's DBSCAN, counted into a cluster size far past the end. Both are rejected by the
+// three entry points, whatever FFCL_VALIDATE_INPUT says.
+TEST(SilhouetteMethodTest, LabelsMustBeOnePerSampleAndNotNegative) {
+    const auto data = std::vector<double>{0, 0, 1, 1, 5, 5, 6, 6};
+
+    const auto expect_rejected = [&data](const auto& labels, const char* context) {
+        EXPECT_THROW(heuristics::silhouette(data.begin(), data.end(), 2, labels.begin(), labels.end()),
+                     std::invalid_argument)
+            << context;
+        EXPECT_THROW(heuristics::cohesion(data.begin(), data.end(), 2, labels.begin(), labels.end()),
+                     std::invalid_argument)
+            << context;
+        EXPECT_THROW(heuristics::separation(data.begin(), data.end(), 2, labels.begin(), labels.end()),
+                     std::invalid_argument)
+            << context;
+    };
+    expect_rejected(std::vector<std::size_t>{0, 1}, "two labels for four samples");
+    expect_rejected(std::vector<std::size_t>{0, 0, 1, 1, 1}, "five labels for four samples");
+    expect_rejected(std::vector<int>{-1, 0, 1, 1}, "a negative label");
+
+    const auto labels = std::vector<int>{0, 0, 1, 1};
+    EXPECT_EQ(heuristics::silhouette(data.begin(), data.end(), 2, labels.begin(), labels.end()).size(), 4u);
+}
+
+// The cluster sizes are counts and must not be held in the label type: with std::uint8_t labels a cluster
+// of 256 samples had size 0, and the mean score of 256 samples near 0 and 4 near 100 came out as 0
+// instead of 0.999.
+TEST(SilhouetteMethodTest, ClusterSizesDoNotOverflowTheLabelType) {
+    auto       data   = std::vector<double>{};
+    auto       narrow = std::vector<std::uint8_t>{};
+    auto       wide   = std::vector<std::size_t>{};
+    const auto append = [&](double value, std::uint8_t label) {
+        data.push_back(value);
+        narrow.push_back(label);
+        wide.push_back(label);
+    };
+    for (int index = 0; index < 256; ++index) {
+        append(0.001 * index, 0);
+    }
+    for (int index = 0; index < 4; ++index) {
+        append(100.0 + 0.001 * index, 1);
+    }
+    const auto sizes = heuristics::get_cluster_sizes(narrow.begin(), narrow.end());
+    ASSERT_EQ(sizes.size(), 2u);
+    EXPECT_EQ(static_cast<std::size_t>(sizes[0]), 256u);
+    EXPECT_EQ(static_cast<std::size_t>(sizes[1]), 4u);
+
+    const auto scores   = heuristics::silhouette(data.begin(), data.end(), 1, narrow.begin(), narrow.end());
+    const auto expected = silhouette_oracle(data, 1, wide);
+    EXPECT_NEAR(heuristics::get_average_silhouette(scores.begin(), scores.end()),
+                std::accumulate(expected.scores.begin(), expected.scores.end(), 0.0) / 260.0,
+                1e-12);
+}
+
+// Integral features still give fractional scores: the scores are means and ratios, and held in the
+// feature type the means were truncated and every score here came out as 1 (expected 0.78 to 0.90).
+TEST(SilhouetteMethodTest, IntegralFeaturesGiveFractionalScores) {
+    const auto data   = std::vector<int>{0, 1, 2, 10, 11, 13};
+    const auto labels = std::vector<std::size_t>{0, 0, 0, 1, 1, 1};
+
+    const auto scores = run_silhouette(data, 1, labels);
+    EXPECT_TRUE((std::is_same_v<std::decay_t<decltype(scores)>, std::vector<double>>))
+        << "integral features score in double";
+
+    const auto expected   = silhouette_oracle(data, 1, labels);
+    const auto cohesion   = heuristics::cohesion(data.begin(), data.end(), 1, labels.begin(), labels.end());
+    const auto separation = heuristics::separation(data.begin(), data.end(), 1, labels.begin(), labels.end());
+    for (std::size_t sample_index = 0; sample_index < scores.size(); ++sample_index) {
+        EXPECT_NEAR(scores[sample_index], expected.scores[sample_index], 1e-12) << "sample " << sample_index;
+        EXPECT_NEAR(cohesion[sample_index], expected.cohesion[sample_index], 1e-12) << "sample " << sample_index;
+        EXPECT_NEAR(separation[sample_index], expected.separation[sample_index], 1e-12) << "sample " << sample_index;
+    }
+}
+
 // The mean of no score is 0, not a division by zero.
 TEST(SilhouetteMethodTest, AverageOfAnEmptyRangeIsZero) {
     const auto scores = std::vector<float>{};
     EXPECT_EQ(heuristics::get_average_silhouette(scores.begin(), scores.end()), 0.0f);
+}
+
+// A label indexes the per-cluster buffers, which are sized from the largest label. A label above the sample count
+// is rejected rather than read: SIZE_MAX wrapped the bin count of the cluster sizes to zero, and the counting then
+// wrote past the end of the empty histogram; a huge label would size buffers far beyond the data. Labels numbered
+// from 1 (0 unused) reach n_samples and stay valid.
+TEST(SilhouetteMethodTest, LabelsAboveTheSampleCountAreRejected) {
+    const auto data = std::vector<double>{0, 1, 4, 5};
+
+    for (const auto& labels : {std::vector<std::size_t>{0, 0, 1, 5},
+                               std::vector<std::size_t>{0, 0, 1, std::numeric_limits<std::size_t>::max()}}) {
+        EXPECT_THROW(heuristics::silhouette(data.begin(), data.end(), 1, labels.begin(), labels.end()),
+                     std::invalid_argument);
+        EXPECT_THROW(heuristics::cohesion(data.begin(), data.end(), 1, labels.begin(), labels.end()),
+                     std::invalid_argument);
+        EXPECT_THROW(heuristics::separation(data.begin(), data.end(), 1, labels.begin(), labels.end()),
+                     std::invalid_argument);
+    }
+    const auto largest = std::vector<std::uint64_t>{0, 0, 1, std::numeric_limits<std::uint64_t>::max()};
+    EXPECT_THROW(heuristics::get_cluster_sizes(largest.begin(), largest.end()), std::invalid_argument);
+
+    const auto from_zero = std::vector<int>{0, 0, 1, 1};
+    const auto from_one  = std::vector<int>{1, 1, 4, 4};
+    EXPECT_EQ(heuristics::silhouette(data.begin(), data.end(), 1, from_zero.begin(), from_zero.end()),
+              heuristics::silhouette(data.begin(), data.end(), 1, from_one.begin(), from_one.end()));
 }
 
 }  // namespace

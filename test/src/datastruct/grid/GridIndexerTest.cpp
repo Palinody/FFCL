@@ -109,6 +109,49 @@ TEST(GridIndexerTest, RangeSearchStopsWhenTheVisitorAsks) {
 
 // A feature count above the cap, a zero radius and an empty sample set are refused: the constructor
 // throws so that a caller who asked for a grid learns it cannot have one.
+// The cells are sized from the grid's radius, so another query radius cannot be answered: a smaller one
+// used to return every sample of the query's own cell (beyond that radius), a larger one missed the
+// samples outside the cell neighbourhood. It is refused instead.
+TEST(GridIndexerTest, RangeSearchRefusesARadiusOrAQueryShapeOtherThanTheGridOne) {
+    auto data = std::vector<float>{0.0F, 0.0F, 0.3F, 0.0F, 0.6F, 0.0F, 3.0F, 0.0F};
+
+    const auto indexer = IndexerType(data.begin(), data.end(), 2, IndexerType::Options().radius(1.0F));
+
+    auto found   = std::vector<std::size_t>{};
+    auto collect = [&found](std::size_t sample_index) {
+        found.push_back(sample_index);
+        return false;
+    };
+    for (const auto radius : {0.1F, 4.0F, std::numeric_limits<float>::quiet_NaN()}) {
+        EXPECT_THROW(
+            indexer.range_search(indexer.features_range_first(0), indexer.features_range_last(0), radius, collect),
+            std::invalid_argument)
+            << "radius " << radius;
+    }
+    // and a query of another feature count (shape checks are always on)
+    EXPECT_THROW(
+        indexer.range_search(indexer.features_range_first(0), indexer.features_range_first(0) + 1, 1.0F, collect),
+        std::invalid_argument);
+
+    found.clear();
+    indexer.range_search(indexer.features_range_first(0), indexer.features_range_last(0), 1.0F, collect);
+    std::sort(found.begin(), found.end());
+    EXPECT_EQ(found, (std::vector<std::size_t>{0, 1, 2}));
+}
+
+// Integral features are ranked by the Manhattan distance, which the Euclidean cells do not bound: with
+// radius 5, (0,0) and (3,3) share a cell, so the grid reported them as neighbours although their Manhattan
+// distance is 6. The grid refuses integral features; DBSCAN runs them on the tree.
+TEST(GridIndexerTest, RefusesIntegralFeatures) {
+    using IntIndexerType = ffcl::datastruct::grid::GridIndexer<std::vector<int>::iterator>;
+
+    auto data = std::vector<int>{0, 0, 3, 3, 0, 1};
+
+    EXPECT_FALSE(IntIndexerType::can_build(2, 5));
+    EXPECT_THROW(IntIndexerType(data.begin(), data.end(), 2, IntIndexerType::Options().radius(5)),
+                 std::invalid_argument);
+}
+
 TEST(GridIndexerTest, RefusesTheGridsItCannotBuild) {
     auto data = Fixture::uniform_samples(/*n_samples=*/10, /*n_features=*/4, 0.0F, /*extent=*/1.0F);
 

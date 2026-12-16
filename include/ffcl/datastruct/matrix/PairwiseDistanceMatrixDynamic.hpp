@@ -53,7 +53,9 @@ PairwiseDistanceMatrixDynamic<SamplesIterator>::PairwiseDistanceMatrixDynamic(
     std::size_t            n_features)
   : samples_first_{samples_range_first}
   , samples_last_{samples_range_last}
-  , n_features_{n_features} {}
+  , n_features_{n_features} {
+    common::validate_sample_shape(samples_range_first, samples_range_last, n_features);
+}
 
 template <typename SamplesIterator>
 PairwiseDistanceMatrixDynamic<SamplesIterator>::PairwiseDistanceMatrixDynamic(

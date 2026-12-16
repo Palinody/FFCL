@@ -274,7 +274,10 @@ auto KDNodeView<IndicesIterator, Segment>::select_sibling_node(const QueryBuffer
 template <typename IndicesIterator, typename Segment>
 template <typename QueryBuffer>
 bool KDNodeView<IndicesIterator, Segment>::reaches_bound(const KDNodeView& node, const QueryBuffer& query_buffer) {
-    const auto bound_of_query = query_buffer.bound().centroid_to_furthest_bound_distance();
+    // The bound is squared in double, as Ball squares its radius: squared in an integral feature type, a radius
+    // of 65536 or more overflows (65536 squared is 0 in 32 bits, and undefined in a signed type) and the walk
+    // pruned every node but the query's own.
+    const auto bound_of_query = static_cast<double>(query_buffer.bound().centroid_to_furthest_bound_distance());
 
     // The squared gap from the query's centroid to the node's box, the same primitive the Boruvka pass
     // prunes with.
@@ -282,7 +285,7 @@ bool KDNodeView<IndicesIterator, Segment>::reaches_bound(const KDNodeView& node,
                                                                           query_buffer.centroid_end(),
                                                                           node.bound_);
 
-    return squared_gap <= bound_of_query * bound_of_query;
+    return static_cast<double>(squared_gap) <= bound_of_query * bound_of_query;
 }
 
 template <typename IndicesIterator, typename Segment>

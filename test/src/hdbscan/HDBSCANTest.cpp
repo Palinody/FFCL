@@ -8,14 +8,17 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <vector>
 
 #if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED
 #include <omp.h>
+#include <random>
 #endif
 
 namespace {
@@ -379,6 +382,279 @@ TEST(HDBSCANTest, ClustersAreNumberedByTheirSmallestSampleIndex) {
     EXPECT_GE(next_label, std::size_t{3}) << "expected at least two clusters";
     for (int run = 0; run < 30; ++run) {
         EXPECT_EQ(run_hdbscan(blobs.data, 3, HDBSCANSettings<float>{5, 20}), first) << "run " << run;
+    }
+}
+
+// Five samples 1 apart on a line: every merge is at distance 1, so the root's every event is at the same lambda
+// value and no split reaches min_cluster_size 3. The root is the only cluster, and every sample is still in it at
+// its last lambda value, the ones that leave at that lambda value included: all five are in the cluster (the
+// reference HDBSCAN with min_samples 1, min_cluster_size 3 and allow_single_cluster labels all five). Which of
+// the tied merges the tree takes first must not matter: not the sample order, not the traverser.
+TEST(HDBSCANTest, SingleClusterKeepsTheSamplesThatLeaveAtItsLastLambda) {
+    using TreeType     = Oracle::TreeType<double>;
+    const auto every   = std::vector<std::size_t>(5, 1);
+    const auto setting = HDBSCANSettings<double>{1, 3, true};
+
+    auto line = std::vector<double>{0, 1, 2, 3, 4};
+    EXPECT_EQ(run_hdbscan(line, 1, setting), every);
+    EXPECT_EQ((run_hdbscan<double, ffcl::search::SingleTreeTraverser<TreeType>>(line, 1, setting)), every);
+
+    auto reversed = std::vector<double>{4, 3, 2, 1, 0};
+    EXPECT_EQ(run_hdbscan(reversed, 1, setting), every);
+    EXPECT_EQ((run_hdbscan<double, ffcl::search::SingleTreeTraverser<TreeType>>(reversed, 1, setting)), every);
+}
+
+// A 3 x 3 grid with spacing 1: every merge is at distance 1 again. The tree build is randomised, so the order of
+// the tied merges changes from one build to the next; the labels must not.
+TEST(HDBSCANTest, TiedMergesGiveTheSameSingleClusterOnEveryBuild) {
+    auto grid = std::vector<double>{};
+    for (int row = 0; row < 3; ++row) {
+        for (int column = 0; column < 3; ++column) {
+            grid.insert(grid.end(), {static_cast<double>(row), static_cast<double>(column)});
+        }
+    }
+    for (int run = 0; run < 20; ++run) {
+        EXPECT_EQ(run_hdbscan(grid, 2, HDBSCANSettings<double>{1, 4, true}), std::vector<std::size_t>(9, 1))
+            << "run " << run;
+    }
+}
+
+// Duplicate samples merge at distance zero, an infinite lambda value: they never separate, so a group of
+// duplicates is infinitely stable. Two groups of five duplicates are two clusters, and so are groups at 0, 1 and
+// 100 three clusters, with and without allow_single_cluster (the reference HDBSCAN with min_samples 1 and
+// min_cluster_size 3 gives the same labels).
+TEST(HDBSCANTest, DuplicateSamplesAreInfinitelyStable) {
+    auto two_groups = std::vector<float>{};
+    for (int sample = 0; sample < 10; ++sample) {
+        const auto value = sample < 5 ? 0.0F : 10.0F;
+        two_groups.insert(two_groups.end(), {value, value});
+    }
+    const auto two_clusters = std::vector<std::size_t>{1, 1, 1, 1, 1, 2, 2, 2, 2, 2};
+    for (const bool allow_single_cluster : {false, true}) {
+        EXPECT_EQ(run_hdbscan(two_groups, 2, HDBSCANSettings<float>{1, 3, allow_single_cluster}), two_clusters)
+            << "allow_single_cluster " << allow_single_cluster;
+    }
+    auto three_groups = std::vector<float>{0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 100, 100, 100, 100, 100};
+    EXPECT_EQ(run_hdbscan(three_groups, 1, HDBSCANSettings<float>{1, 3, false}),
+              (std::vector<std::size_t>{1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3}));
+}
+
+// The hierarchy does not depend on the scale of the data: every lambda value is multiplied by the same factor,
+// and so is every stability. Two groups of four, scaled down to distances of 1e-8, are still two clusters.
+TEST(HDBSCANTest, ScalingTheSamplesDoesNotChangeTheClusters) {
+    for (const float scale : {1.0F, 1e-6F, 1e-8F}) {
+        auto samples = std::vector<float>{0, 1, 2, 3, 100, 101, 102, 103};
+        for (auto& value : samples) {
+            value *= scale;
+        }
+        EXPECT_EQ(run_hdbscan(samples, 1, HDBSCANSettings<float>{1, 3, true}),
+                  (std::vector<std::size_t>{1, 1, 1, 1, 2, 2, 2, 2}))
+            << "scale " << scale;
+    }
+}
+
+// The hierarchy spans every sample of the dataset the tree was built on. A tree over four of six samples is
+// rejected rather than clustered with made-up edges for the two it does not index; a tree over none of them gives
+// no label, like an empty dataset.
+TEST(HDBSCANTest, ATreeOverSomeOfTheSamplesIsRejected) {
+    using TreeType        = ffcl::datastruct::KDTree<std::vector<std::size_t>::iterator, std::vector<dType>::iterator>;
+    using DualTreeHDBSCAN = ffcl::HDBSCAN<TreeType>;
+    using SingleTreeHDBSCAN = ffcl::HDBSCAN<TreeType, ffcl::search::SingleTreeTraverser<TreeType>>;
+
+    auto data    = std::vector<dType>{0, 1, 2, 10, 11, 12};
+    auto some    = std::vector<std::size_t>{0, 1, 2, 3};
+    auto none    = std::vector<std::size_t>{};
+    auto options = TreeType::Options().bucket_size(1);
+
+    const auto make_tree = [&](std::vector<std::size_t>& indices) {
+        return TreeType(indices.begin(), indices.end(), data.begin(), data.end(), 1, options);
+    };
+    const auto dual   = DualTreeHDBSCAN(DualTreeHDBSCAN::Options().min_cluster_size(2));
+    const auto single = SingleTreeHDBSCAN(SingleTreeHDBSCAN::Options().min_cluster_size(2));
+
+    EXPECT_THROW(dual.predict(make_tree(some)), std::invalid_argument);
+    EXPECT_THROW(single.predict(make_tree(some)), std::invalid_argument);
+
+    EXPECT_TRUE(dual.predict(make_tree(none)).empty());
+    EXPECT_TRUE(single.predict(make_tree(none)).empty());
+}
+
+// Pairs of samples on a line, each pair further from the next than the previous one: the single linkage tree is a
+// chain as deep as there are pairs, and so is the condensed tree, each split peeling one pair off. A walk that
+// recursed once per level overflowed the call stack (from 2^15 pairs under ASan).
+TEST(HDBSCANTest, AHierarchyAsDeepAsItHasSamplesDoesNotOverflowTheStack) {
+    constexpr std::size_t kPairs = std::size_t{1} << 16;
+
+    auto data     = std::vector<double>{};
+    auto position = 0.0;
+    data.reserve(2 * kPairs);
+    for (std::size_t pair = 0; pair < kPairs; ++pair) {
+        data.push_back(position);
+        data.push_back(position + 0.5);
+        position += 1.5 + static_cast<double>(pair) / static_cast<double>(kPairs);
+    }
+    auto indices = Fixture::make_indices(data.size());
+
+    for (const bool allow_single_cluster : {false, true}) {
+        auto indexer = Fixture::make_kdtree(data, indices, 1);
+        using Tree   = decltype(indexer);
+        auto hdbscan = ffcl::HDBSCAN<Tree>(
+            typename ffcl::HDBSCAN<Tree>::Options().k_nearest_neighbors(1).min_cluster_size(2).allow_single_cluster(
+                allow_single_cluster));
+
+        const auto labels = hdbscan.predict(std::move(indexer));
+
+        ASSERT_EQ(labels.size(), data.size());
+        // the two samples of a pair are closer to each other than to anything else, so they always share a label
+        for (std::size_t pair = 0; pair < kPairs; ++pair) {
+            ASSERT_EQ(labels[2 * pair], labels[2 * pair + 1]) << "pair " << pair;
+        }
+        EXPECT_GT(Fixture::count_clusters(labels, std::size_t{0}), 0u);
+    }
+}
+
+// Runs the default (dual-tree) and the single-tree HDBSCAN and checks they agree.
+template <typename T>
+auto hdbscan_labels(std::vector<T>& data,
+                    std::size_t     n_features,
+                    std::size_t     k_nearest_neighbors,
+                    std::size_t     min_cluster_size,
+                    bool            allow_single_cluster,
+                    bool            return_leaf_nodes = false) -> std::vector<std::size_t> {
+    auto       indices = Fixture::make_indices(data.size() / n_features);
+    const auto dual    = [&] {
+        auto indexer = Fixture::make_kdtree(data, indices, n_features);
+        using Tree   = decltype(indexer);
+        return ffcl::HDBSCAN<Tree>(typename ffcl::HDBSCAN<Tree>::Options()
+                                       .k_nearest_neighbors(k_nearest_neighbors)
+                                       .min_cluster_size(min_cluster_size)
+                                       .allow_single_cluster(allow_single_cluster)
+                                       .return_leaf_nodes(return_leaf_nodes))
+            .predict(std::move(indexer));
+    }();
+    const auto single = [&] {
+        auto indexer = Fixture::make_kdtree(data, indices, n_features);
+        using Tree   = decltype(indexer);
+        using Single = ffcl::HDBSCAN<Tree, ffcl::search::SingleTreeTraverser<Tree>>;
+        return Single(typename Single::Options()
+                          .k_nearest_neighbors(k_nearest_neighbors)
+                          .min_cluster_size(min_cluster_size)
+                          .allow_single_cluster(allow_single_cluster)
+                          .return_leaf_nodes(return_leaf_nodes))
+            .predict(std::move(indexer));
+    }();
+    EXPECT_EQ(dual, single);
+    return dual;
+}
+
+// Finite samples whose squared distances overflow the feature type leave Boruvka without a finite edge between
+// the two ends. The "no edge found" sentinel, whose endpoints are SIZE_MAX, must never be stored as a component's
+// edge and merged: the dual-tree and the single-tree paths report the input instead. A chain whose neighbours
+// stay within range still gets its hierarchy: only the far pairs overflow there.
+TEST(HDBSCANTest, SquaredDistancesThatOverflowAreReportedNotRead) {
+    const auto maximum = std::numeric_limits<dType>::max();
+    auto       data    = std::vector<dType>{-maximum, maximum, -maximum, maximum, 0.5f * maximum, -0.5f * maximum};
+    auto       chain   = std::vector<dType>{0.0f, 1.0e19f, 2.0e19f, 3.0e19f, 3.1e19f, 3.2e19f};
+    auto       indices = Fixture::make_indices(data.size());
+
+    for (const std::size_t k_nearest_neighbors : {1u, 2u}) {
+        {
+            auto indexer = Fixture::make_kdtree(data, indices, 1, /*bucket_size=*/1);
+            using Tree   = decltype(indexer);
+            auto hdbscan = ffcl::HDBSCAN<Tree>(
+                typename ffcl::HDBSCAN<Tree>::Options().min_cluster_size(2).k_nearest_neighbors(k_nearest_neighbors));
+            EXPECT_THROW(hdbscan.predict(std::move(indexer)), std::runtime_error)
+                << "dual tree, k " << k_nearest_neighbors;
+
+            auto chain_tree = Fixture::make_kdtree(chain, indices, 1, /*bucket_size=*/1);
+            EXPECT_EQ(hdbscan.predict(std::move(chain_tree)).size(), chain.size())
+                << "dual tree, k " << k_nearest_neighbors;
+        }
+        {
+            auto indexer        = Fixture::make_kdtree(data, indices, 1, /*bucket_size=*/1);
+            using Tree          = decltype(indexer);
+            using SingleHDBSCAN = ffcl::HDBSCAN<Tree, ffcl::search::SingleTreeTraverser<Tree>>;
+            auto hdbscan        = SingleHDBSCAN(
+                typename SingleHDBSCAN::Options().min_cluster_size(2).k_nearest_neighbors(k_nearest_neighbors));
+            EXPECT_THROW(hdbscan.predict(std::move(indexer)), std::runtime_error)
+                << "single tree, k " << k_nearest_neighbors;
+
+            auto chain_tree = Fixture::make_kdtree(chain, indices, 1, /*bucket_size=*/1);
+            EXPECT_EQ(hdbscan.predict(std::move(chain_tree)).size(), chain.size())
+                << "single tree, k " << k_nearest_neighbors;
+        }
+    }
+}
+
+// Duplicate samples merge at distance zero, which the reference implementation scores as lambda = infinity: a
+// cluster of duplicates is infinitely stable, so {B, C} below must come out as two clusters, not one.
+TEST(HDBSCANTest, DuplicateSamplesAreTheMostStableClusters) {
+    // A = three copies of 0, B = five copies of 10, C = two copies of 13, interleaved in the sample order
+    auto data = std::vector<dType>{10.0f, 0.0f, 13.0f, 10.0f, 0.0f, 10.0f, 13.0f, 10.0f, 0.0f, 10.0f};
+
+    const auto labels = hdbscan_labels(data, 1, /*k_nearest_neighbors=*/1, /*min_cluster_size=*/2, false);
+
+    EXPECT_EQ(labels, (std::vector<std::size_t>{1, 2, 3, 1, 2, 1, 3, 1, 2, 1}));
+}
+
+// The hierarchy only depends on the ratios of the distances, so scaling the samples must not change the
+// clusters, even when the levels fall below the float epsilon.
+TEST(HDBSCANTest, ScalingTheSamplesKeepsTheClusters) {
+    for (const bool allow_single_cluster : {false, true}) {
+        auto       data = Fixture::two_blobs_with_outliers();
+        const auto expected =
+            hdbscan_labels(data, 2, /*k_nearest_neighbors=*/2, /*min_cluster_size=*/3, allow_single_cluster);
+        ASSERT_EQ(Fixture::count_clusters(expected, std::size_t{0}), 2u);
+
+        for (const auto scale : {1.0e-9f, 1.0e-15f, 1.0e9f}) {
+            auto scaled = data;
+            for (auto& value : scaled) {
+                value *= scale;
+            }
+            EXPECT_EQ(hdbscan_labels(scaled, 2, 2, 3, allow_single_cluster), expected)
+                << "scale " << scale << ", allow_single_cluster " << allow_single_cluster;
+        }
+    }
+}
+
+// With `allow_single_cluster` the root's samples are those that leave it at its last lambda value or later. The
+// runts r1 and r2 are as far from A and B as A is from B, so they stay; r0 left earlier and is noise. The three
+// merges at that distance tie: CondensedClusterTreeTest pins the rule over every order, this checks the end
+// result through the whole pipeline.
+TEST(HDBSCANTest, SingleClusterKeepsTheRuntsThatLeaveAtItsLastLambdaValue) {
+    // r0 = -10, r1 = -2, A = {0, 1, 2}, B = {4, 5, 6}, r2 = 8, in a shuffled sample order
+    auto data = std::vector<dType>{4.0f, -2.0f, 0.0f, 8.0f, 5.0f, -10.0f, 1.0f, 6.0f, 2.0f};
+
+    const auto labels = hdbscan_labels(data, 1, /*k_nearest_neighbors=*/1, /*min_cluster_size=*/3, true);
+
+    EXPECT_EQ(labels, (std::vector<std::size_t>{1, 1, 1, 1, 1, 0, 1, 1, 1}));
+}
+
+// HDBSCAN against the reference definition (Oracle::hdbscan, written after the reference implementation's
+// condensed tree, selection and labelling) on data without tied distances: uniform reals, 1 to 4 features,
+// min_cluster_size from 2 to 8, allow_single_cluster on and off, excess-of-mass and leaf selection. k is 1: a
+// larger k ties mutual reachability distances to the core distances, and with tied merges the single linkage
+// tree, in the reference implementation as here, depends on the order they are taken in.
+TEST(HDBSCANTest, MatchesTheReferenceDefinitionOnDataWithoutTies) {
+    auto engine = std::mt19937{4321};
+
+    for (std::uint32_t trial = 0; trial < 120; ++trial) {
+        const auto n_features       = static_cast<std::size_t>(1 + engine() % 4);
+        const auto n_samples        = static_cast<std::size_t>(2 + engine() % 70);
+        const auto min_cluster_size = static_cast<std::size_t>(2 + engine() % 7);
+        auto       data             = Oracle::uniform_reals<double>(n_samples, n_features, 100 + trial);
+
+        for (const bool allow_single_cluster : {false, true}) {
+            for (const bool leaf_selection : {false, true}) {
+                const auto expected =
+                    Oracle::hdbscan(data, n_features, 1, min_cluster_size, allow_single_cluster, leaf_selection);
+                EXPECT_EQ(hdbscan_labels(data, n_features, 1, min_cluster_size, allow_single_cluster, leaf_selection),
+                          expected)
+                    << "trial " << trial << ": " << n_samples << " samples, " << n_features
+                    << " features, min_cluster_size " << min_cluster_size << ", allow_single_cluster "
+                    << allow_single_cluster << ", leaf " << leaf_selection;
+            }
+        }
     }
 }
 

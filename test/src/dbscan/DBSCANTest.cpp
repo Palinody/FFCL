@@ -16,6 +16,7 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED
@@ -889,6 +890,26 @@ TEST(DBSCANTest, IndexerOverASubsetClustersOnlyTheIndexedSamples) {
     }
 }
 
+// An index over no sample of a non-empty dataset has no label to return. Its empty tree order used to be
+// read as "no tree order available", so the whole sample array was clustered instead: one label per sample
+// of the array came back, and the grid shortcut even put the four samples of a square into one cluster.
+TEST(DBSCANTest, IndexerOverNoSampleReturnsNoLabel) {
+    using TreeType = Oracle::TreeType<float>;
+
+    auto data = Fixture::two_blobs();
+
+    // two features take the grid shortcut for a whole-dataset index, four the tree path
+    for (const std::size_t n_features : {2u, 4u}) {
+        auto indices = std::vector<std::size_t>{};
+        auto tree    = TreeType(indices.begin(), indices.end(), data.begin(), data.end(), n_features);
+
+        const auto options = typename ffcl::DBSCAN<TreeType>::Options().radius(20.0F).min_samples(1);
+
+        EXPECT_TRUE(ffcl::DBSCAN<TreeType>(options).predict(tree).empty()) << "features " << n_features;
+        EXPECT_TRUE(ffcl::dbscan::TreeDBSCAN<TreeType>(options).predict(tree).empty()) << "features " << n_features;
+    }
+}
+
 // Runs `run` with one thread and with four, so both tree algorithms (the frontier and the phases) and
 // both grid schedules are exercised, and checks that they agree. Returns the one-thread labels.
 template <typename Run>
@@ -943,6 +964,35 @@ TEST(DBSCANTest, IndexerOverASubsetMatchesTheSubsetClusteredAlone) {
             EXPECT_EQ(labels, expected) << "features " << n_features << ", min_samples " << min_samples;
         }
     }
+}
+
+// The tree strategy used directly, without the dispatcher, follows the same subset rule (a mutation that
+// made it cluster the whole sample array survived every other test).
+TEST(DBSCANTest, TreeStrategyOverASubsetClustersOnlyTheIndexedSamples) {
+    using TreeType = Oracle::TreeType<float>;
+
+    const auto n_features = std::size_t{4};
+    auto       data       = Oracle::lattice_samples<float>(400, n_features, 913, 16);
+    const auto radius     = lattice_radius<float>(0.03 * static_cast<double>(n_features));
+
+    // every other sample, listed in descending order
+    auto indices     = std::vector<std::size_t>{};
+    auto subset_data = std::vector<float>{};
+    for (std::size_t sample_index = 0; sample_index < data.size() / n_features; sample_index += 2) {
+        indices.insert(indices.begin(), sample_index);
+        subset_data.insert(subset_data.end(),
+                           data.begin() + static_cast<std::ptrdiff_t>(sample_index * n_features),
+                           data.begin() + static_cast<std::ptrdiff_t>((sample_index + 1) * n_features));
+    }
+    const auto expected = Oracle::dbscan(subset_data, n_features, static_cast<double>(radius), 2);
+
+    const auto labels = labels_with_one_and_four_threads([&] {
+        auto tree = TreeType(indices.begin(), indices.end(), data.begin(), data.end(), n_features);
+        return ffcl::dbscan::TreeDBSCAN<TreeType>(
+                   ffcl::dbscan::TreeDBSCAN<TreeType>::Options().radius(radius).min_samples(2))
+            .predict(tree);
+    });
+    EXPECT_EQ(labels, expected);
 }
 
 // Two samples exactly `radius` apart along one axis, in 2-D (the grid path) and in 4-D (the tree path,
@@ -1093,12 +1143,302 @@ TEST(DBSCANTest, AGridRadiusThatDiffersFromTheDbscanRadiusIsRejected) {
     EXPECT_NO_THROW(defaulted.predict(grid));
 }
 
+// TreeDBSCAN runs over any radius index, a grid included. A grid answers only the radius its cells were
+// sized for: the samples of the query's own cell come back without a distance test, and only the cells
+// within the grid's radius are visited. A TreeDBSCAN radius that differed from the grid's, or an unset one
+// (the 0.1 default), silently gave wrong labels. A different radius is rejected and an unset one adopts the
+// grid's, as GridDBSCAN does; from the samples, the grid is built with the DBSCAN radius.
+TEST(DBSCANTest, TreeStrategyOverAGridUsesTheGridRadius) {
+    using GridIndexerType = ffcl::datastruct::grid::GridIndexer<std::vector<float>::iterator>;
+    using TreeDBSCANType  = ffcl::dbscan::TreeDBSCAN<GridIndexerType>;
+    using OptionsType     = TreeDBSCANType::Options;
+
+    for (const std::size_t n_features : {1u, 2u, 3u}) {
+        auto data = Oracle::lattice_samples<float>(300, n_features, static_cast<std::uint32_t>(990 + n_features), 16);
+        const auto radius   = lattice_radius<float>(0.02 * static_cast<double>(n_features));
+        const auto expected = Oracle::dbscan(data, n_features, static_cast<double>(radius), 3);
+
+        const auto grid =
+            GridIndexerType(data.begin(), data.end(), n_features, GridIndexerType::Options().radius(radius));
+
+        const auto adopted = labels_with_one_and_four_threads(
+            [&] { return TreeDBSCANType(OptionsType().min_samples(3)).predict(grid); });
+        EXPECT_EQ(adopted, expected) << "unset radius, features " << n_features;
+
+        EXPECT_EQ(TreeDBSCANType(OptionsType().radius(radius).min_samples(3)).predict(grid), expected)
+            << "same radius, features " << n_features;
+
+        EXPECT_THROW(TreeDBSCANType(OptionsType().radius(2.0F * radius).min_samples(3)).predict(grid),
+                     std::invalid_argument)
+            << "features " << n_features;
+        EXPECT_THROW(TreeDBSCANType(OptionsType().radius(0.5F * radius).min_samples(3)).predict(grid),
+                     std::invalid_argument)
+            << "features " << n_features;
+
+        EXPECT_EQ(
+            TreeDBSCANType(OptionsType().radius(radius).min_samples(3)).predict(data.begin(), data.end(), n_features),
+            expected)
+            << "from the samples, features " << n_features;
+    }
+}
+
+// The grid stores the row and the last-axis coordinate of a cell in 32 bits. A last axis of more than 2^32
+// cells wrapped those coordinates, and the adjacency, which sweeps the cells of a row in last-axis order,
+// then missed the neighbours on either side of the wrap: two samples half a radius apart were noise. Such a
+// grid is not built, so the runtime dispatcher and the tree indexer's grid shortcut take the tree.
+TEST(DBSCANTest, ALastAxisOfMoreThan2Pow32CellsFallsBackToTheTree) {
+    using GridIndexerType = ffcl::datastruct::grid::GridIndexer<std::vector<double>::iterator>;
+
+    for (const std::size_t n_features : {1u, 2u}) {
+        // radius 1: the cell width is 0.9 / sqrt(n_features) and the reach two cells, so the padded
+        // last-axis coordinate of x is floor(x / width) + 2, which reaches 2^32 at x = (2^32 - 2) * width
+        const auto cell_width = 0.9 / std::sqrt(static_cast<double>(n_features));
+        const auto wrap       = (4294967296.0 - 2.0) * cell_width;
+
+        auto data                = std::vector<double>(3 * n_features, 0.0);
+        data[2 * n_features - 1] = wrap - 0.3;
+        data[3 * n_features - 1] = wrap + 0.2;
+
+        const auto expected = Oracle::dbscan(data, n_features, 1.0, 1);
+        ASSERT_EQ(expected, (std::vector<std::size_t>{0, 1, 1}));
+
+        EXPECT_THROW(GridIndexerType(data.begin(), data.end(), n_features, GridIndexerType::Options().radius(1.0)),
+                     std::invalid_argument)
+            << "features " << n_features;
+
+        const auto dbscan = ffcl::DBSCAN<>(ffcl::DBSCAN<>::Options<double>().radius(1.0).min_samples(1));
+        EXPECT_EQ(dbscan.predict(data.begin(), data.end(), n_features), expected) << "features " << n_features;
+
+        EXPECT_EQ(dbscan_from_samples(data, n_features, 1.0, 1), expected) << "features " << n_features;
+        EXPECT_EQ(dbscan_from_tree(data,
+                                   n_features,
+                                   1.0,
+                                   1,
+                                   Oracle::tree_options<double>(Oracle::AxisPolicy::highest_variance,
+                                                                Oracle::SplitPolicy::quickselect_median,
+                                                                16)),
+                  expected)
+            << "features " << n_features;
+    }
+}
+
+// A grid-typed DBSCAN over integral features cannot build its grid (see
+// GridIndexerTest.RefusesIntegralFeatures): it throws instead of labelling (0,0) and (3,3) as one cluster
+// at radius 5, while the runtime dispatcher takes the tree and gets the Manhattan answer.
+TEST(DBSCANTest, AGridOverIntegralFeaturesIsRefused) {
+    using IntGridIndexerType = ffcl::datastruct::grid::GridIndexer<std::vector<int>::iterator>;
+
+    auto data = std::vector<int>{0, 0, 3, 3, 0, 1};
+
+    const auto options = ffcl::dbscan::Options<int>().radius(5).min_samples(1);
+
+    EXPECT_THROW((void)ffcl::DBSCAN<IntGridIndexerType>(options).predict(data.begin(), data.end(), 2),
+                 std::invalid_argument);
+    EXPECT_EQ(ffcl::DBSCAN<>(options).predict(data.begin(), data.end(), 2), (std::vector<std::size_t>{1, 0, 1}));
+}
+
 // The runtime dispatcher keeps the integral default radius of 1, under which duplicates are neighbours.
 TEST(DBSCANTest, RuntimeDispatchKeepsTheIntegralDefaultRadius) {
     auto data = std::vector<std::int32_t>{3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 3};
 
     const auto dbscan = ffcl::DBSCAN<>();
     EXPECT_EQ(dbscan.predict(data.begin(), data.end(), 2), (std::vector<std::size_t>{1, 1, 1, 1, 1, 1, 0}));
+}
+
+// `max_features` and `min_parallel_samples` only choose how the labels are computed (grid or tree, the
+// sequential frontier or the parallel phases), never which labels come out: every combination gives the
+// oracle's labels, through the runtime dispatcher, the tree-typed samples-first entry point and a grid
+// index, in float and double.
+template <typename T>
+void expect_strategy_options_never_change_the_labels() {
+    using TreeType        = Oracle::TreeType<T>;
+    using GridIndexerType = ffcl::datastruct::grid::GridIndexer<typename std::vector<T>::iterator>;
+
+    for (const std::size_t n_features : {1u, 2u, 3u, 4u}) {
+        auto       data = Oracle::lattice_samples<T>(300, n_features, static_cast<std::uint32_t>(900 + n_features), 16);
+        const auto radius = lattice_radius<T>(0.02 * static_cast<double>(n_features));
+
+        const auto expected = Oracle::dbscan(data, n_features, static_cast<double>(radius), 3);
+
+        for (const std::size_t max_features : {0u, 1u, 3u, 8u}) {
+            for (const auto min_parallel_samples : {std::size_t{0}, std::size_t{1}, std::size_t{1} << 30}) {
+                const auto context = std::string{"features "} + std::to_string(n_features) + ", max_features " +
+                                     std::to_string(max_features) + ", min_parallel_samples " +
+                                     std::to_string(min_parallel_samples);
+
+                const auto options = ffcl::dbscan::Options<T>()
+                                         .radius(radius)
+                                         .min_samples(3)
+                                         .max_features(max_features)
+                                         .min_parallel_samples(min_parallel_samples);
+
+                EXPECT_EQ(ffcl::DBSCAN<>(options).predict(data.begin(), data.end(), n_features), expected)
+                    << "DBSCAN<>, " << context;
+                EXPECT_EQ(ffcl::DBSCAN<TreeType>(options).predict(data.begin(), data.end(), n_features), expected)
+                    << "DBSCAN<KDTree>, " << context;
+
+                if (n_features <= max_features) {
+                    const auto grid = GridIndexerType(data.begin(),
+                                                      data.end(),
+                                                      n_features,
+                                                      typename GridIndexerType::Options()
+                                                          .radius(radius)
+                                                          .max_features(max_features)
+                                                          .min_parallel_samples(min_parallel_samples));
+                    EXPECT_EQ(ffcl::DBSCAN<GridIndexerType>(options).predict(grid), expected)
+                        << "DBSCAN<GridIndexer>, " << context;
+                }
+            }
+        }
+    }
+}
+
+TEST(DBSCANTest, StrategyOptionsNeverChangeTheLabelsForFloatFeatures) {
+    expect_strategy_options_never_change_the_labels<float>();
+}
+
+TEST(DBSCANTest, StrategyOptionsNeverChangeTheLabelsForDoubleFeatures) {
+    expect_strategy_options_never_change_the_labels<double>();
+}
+
+// No neighbourhood holds more than the largest `min_samples`, so every sample is noise. The parallel tree
+// phases used to count against `min_samples + 1`, which wraps to 0 there and made every sample core.
+TEST(DBSCANTest, TheLargestMinSamplesMakesEverySampleNoise) {
+    auto       data        = gapped_grid_4d(/*n_side=*/3);
+    const auto n_features  = std::size_t{4};
+    const auto min_samples = std::numeric_limits<std::size_t>::max();
+    const auto noise       = std::vector<std::size_t>(data.size() / n_features, 0);
+
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED
+    const auto previous_threads = omp_get_max_threads();
+    omp_set_num_threads(1);
+#endif
+    const auto frontier_labels = Fixture::run_dbscan(data, n_features, 1.05F, min_samples);
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED
+    omp_set_num_threads(4);
+#endif
+    const auto phase_labels = Fixture::run_dbscan(data, n_features, 1.05F, min_samples);
+    const auto dispatcher_labels =
+        ffcl::DBSCAN<>(ffcl::DBSCAN<>::Options<dType>().radius(1.05F).min_samples(min_samples))
+            .predict(data.begin(), data.end(), n_features);
+    const auto grid_labels = ffcl::DBSCAN<>(ffcl::DBSCAN<>::Options<dType>().radius(1.05F).min_samples(min_samples))
+                                 .predict(data.begin(), data.end(), 2);
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED
+    omp_set_num_threads(previous_threads);
+#endif
+    EXPECT_EQ(frontier_labels, noise);
+    EXPECT_EQ(phase_labels, noise);
+    EXPECT_EQ(dispatcher_labels, noise);
+    EXPECT_EQ(grid_labels, std::vector<std::size_t>(data.size() / 2, 0));
+}
+
+// `DBSCAN<>` keeps the radius as a double and converts it to the samples' feature type. A radius above
+// float's range does not convert (undefined behaviour), and a positive one below float's smallest value
+// rounds to zero, so duplicate samples stop being neighbours. Both must behave as the radius says:
+// everything is a neighbour of everything, or only the duplicates are. (Float distances are squared in
+// float, so the samples stay close enough for their squares to be finite.)
+TEST(DBSCANTest, ARadiusOutsideTheFeatureRangeKeepsItsMeaning) {
+    auto data = std::vector<float>{0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 3.0f, 4.0f, 1.0e18f, -1.0e18f};
+
+    for (const std::size_t n_features : {1u, 2u}) {
+        for (const auto radius : {1.0e300, std::numeric_limits<double>::max(), 1.0e-60}) {
+            for (const std::size_t min_samples : {0u, 1u}) {
+                const auto expected = Oracle::dbscan(data, n_features, radius, min_samples);
+                for (const std::size_t max_features : {0u, 3u}) {
+                    const auto dbscan = ffcl::DBSCAN<>(ffcl::DBSCAN<>::Options<double>()
+                                                           .radius(radius)
+                                                           .min_samples(min_samples)
+                                                           .max_features(max_features));
+                    EXPECT_EQ(dbscan.predict(data.begin(), data.end(), n_features), expected)
+                        << n_features << " features, radius " << radius << ", min_samples " << min_samples
+                        << ", max_features " << max_features;
+                }
+            }
+        }
+    }
+    // the radii really are outside float's range: everything is one cluster, or only the duplicates are
+    EXPECT_EQ(Oracle::dbscan(data, 2, 1.0e300, 1), (std::vector<std::size_t>{1, 1, 1, 1, 1}));
+    EXPECT_EQ(Oracle::dbscan(data, 2, 1.0e-60, 1), (std::vector<std::size_t>{1, 1, 0, 0, 0}));
+
+    // An integral distance is an integer: a radius of 0.5 keeps exactly the duplicates as neighbours (it used to
+    // truncate to 0, which keeps none), and a radius above the type's range keeps everything.
+    auto integers = std::vector<int>{0, 0, 0, 0, 3, 4};
+    for (const auto& [radius, expected] : {std::make_pair(0.5, std::vector<std::size_t>{1, 1, 0}),
+                                           std::make_pair(1.0e300, std::vector<std::size_t>{1, 1, 1})}) {
+        const auto dbscan = ffcl::DBSCAN<>(ffcl::DBSCAN<>::Options<double>().radius(radius).min_samples(1));
+        EXPECT_EQ(dbscan.predict(integers.begin(), integers.end(), 2), expected) << "integral, radius " << radius;
+    }
+}
+
+// `max_features` lets a caller send more than three features to the grid, which then must still measure
+// every feature. The cell neighbourhood the grid enumerates has (2 reach + 1)^d offsets, 43 million at
+// eight features, so from eight features on the grid is refused and the dispatcher takes the tree.
+TEST(DBSCANTest, AMaxFeaturesAboveThreeStillMeasuresEveryFeature) {
+    using GridIndexerType = ffcl::datastruct::grid::GridIndexer<std::vector<double>::iterator>;
+    using GridType        = typename GridIndexerType::GridType;
+
+    for (const std::size_t n_features : {4u, 5u, 7u, 8u}) {
+        auto data = Oracle::lattice_samples<double>(300, n_features, static_cast<std::uint32_t>(90 + n_features), 16);
+
+        auto most_clusters = std::size_t{0};
+        for (const auto relative_squared_radius : {0.01, 0.02, 0.04}) {
+            const auto radius      = lattice_radius<double>(relative_squared_radius * static_cast<double>(n_features));
+            const auto expected    = Oracle::dbscan(data, n_features, radius, 2);
+            const auto context     = std::to_string(n_features) + " features, radius " + std::to_string(radius);
+            most_clusters          = std::max(most_clusters, *std::max_element(expected.begin(), expected.end()));
+            const auto min_samples = std::size_t{2};
+
+            const auto dispatcher = ffcl::DBSCAN<>(
+                ffcl::DBSCAN<>::Options<double>().radius(radius).min_samples(min_samples).max_features(n_features));
+            EXPECT_EQ(dispatcher.predict(data.begin(), data.end(), n_features), expected) << "DBSCAN<>, " << context;
+
+            auto       grid  = GridType{};
+            const bool built = grid.build(data.begin(),
+                                          data.end(),
+                                          n_features,
+                                          typename GridType::Options().radius(radius).max_features(n_features));
+            EXPECT_EQ(built, n_features <= 7) << context;
+            if (built) {
+                const auto indexer =
+                    GridIndexerType(data.begin(),
+                                    data.end(),
+                                    n_features,
+                                    typename GridIndexerType::Options().radius(radius).max_features(n_features));
+                EXPECT_EQ(ffcl::DBSCAN<GridIndexerType>(
+                              ffcl::dbscan::Options<double>().radius(radius).min_samples(min_samples))
+                              .predict(indexer),
+                          expected)
+                    << "DBSCAN<GridIndexer>, " << context;
+            }
+        }
+        // several clusters, so that a distance measured on some features only cannot give the same labels
+        EXPECT_GT(most_clusters, std::size_t{2}) << n_features << " features";
+    }
+}
+
+// The tree phases only run in parallel from 1024 samples on (`TreeDBSCAN::kMinParallelSamples`), so the
+// 256-sample four-dimensional test above runs them on one thread even with four threads available. This
+// one clusters 1296 samples, so every phase really runs on several threads and ThreadSanitizer sees the
+// accesses of phase 3, where a core sample once rewrote its own root's label while other threads read it.
+TEST(DBSCANTest, TreePhasesRunInParallelAboveTheThreshold) {
+    auto       data       = gapped_grid_4d(/*n_side=*/6);
+    const auto n_features = std::size_t{4};
+    const auto radius     = 1.05F;
+    ASSERT_GE(data.size() / n_features, std::size_t{1024});
+
+    for (const auto min_samples : {std::size_t{2}, std::size_t{7}}) {
+        const auto expected = reference_dbscan(data, n_features, radius, min_samples);
+
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED
+        const auto previous_threads = omp_get_max_threads();
+        omp_set_num_threads(4);
+#endif
+        const auto phase_labels = Fixture::run_dbscan(data, n_features, radius, min_samples);
+#if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED
+        omp_set_num_threads(previous_threads);
+#endif
+        EXPECT_EQ(phase_labels, expected) << "min_samples " << min_samples;
+    }
 }
 
 }  // namespace

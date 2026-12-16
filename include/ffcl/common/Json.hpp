@@ -2,14 +2,14 @@
 
 // The JSON file writer the two tree serialisers share.
 //
-// Both trees build the same thing: one JSON object, parsed into a document and then written to a file
-// through an output stream. Only the contents of the object differ, so the caller fills it in through a
-// callback.
+// Both trees build the same thing: one JSON object written to a file. Only the contents of the object differ, so
+// the caller fills it in through a callback.
 
 #include "ffcl/common/RapidJson.hpp"
 
 #include <filesystem>
 #include <fstream>
+#include <ios>
 
 namespace ffcl::common {
 
@@ -24,15 +24,12 @@ void write_json_file(const std::filesystem::path& filepath, const Fill& fill) {
     fill(writer);
     writer.EndObject();
 
-    rapidjson::Document document;
-    document.Parse(buffer.GetString());
-
+    // The buffer already holds the compact JSON text. It used to be parsed into a document and written out again,
+    // which changed nothing but recursed once per nesting level in both rapidjson's reader and its writer: a single
+    // linkage tree as deep as it has samples overflowed the call stack there.
     std::ofstream output_file(filepath);
 
-    rapidjson::OStreamWrapper                    output_stream_wrapper(output_file);
-    rapidjson::Writer<rapidjson::OStreamWrapper> file_writer(output_stream_wrapper);
-
-    document.Accept(file_writer);
+    output_file.write(buffer.GetString(), static_cast<std::streamsize>(buffer.GetSize()));
 
     output_file.close();
 }

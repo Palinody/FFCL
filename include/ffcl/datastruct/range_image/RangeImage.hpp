@@ -97,8 +97,9 @@ auto is_positive_finite(const Float& value) -> bool {
 
 namespace detail {
 
-// `std::to_address`, which is C++20. A pointer is returned as it is; a standard iterator exposes its element
-// through `operator->`, which does not dereference the iterator and so is safe on an empty range.
+// `std::to_address`, which is C++20, for a dereferenceable iterator. A pointer is returned as it is; a standard
+// iterator exposes its element through `operator->`. A checked iterator (libstdc++'s debug mode) asserts in
+// `operator->` that it is dereferenceable, so this is never called on the first iterator of an empty range.
 template <typename T>
 constexpr auto to_address(T* pointer) noexcept -> T* {
     return pointer;
@@ -140,7 +141,7 @@ class RangeImageView {
     template <typename IteratorType,
               typename std::enable_if_t<is_contiguous_iterator_v<IteratorType, ValueType>, int> = 0>
     RangeImageView(IteratorType first, Index n_rows, Index n_columns, const double& scale)
-      : data_{detail::to_address(first)}
+      : data_{n_rows == 0 || n_columns == 0 ? nullptr : detail::to_address(first)}
       , n_rows_{n_rows}
       , n_columns_{n_columns}
       , scale_{checked_scale(scale)} {
@@ -157,7 +158,7 @@ class RangeImageView {
     template <typename IteratorType,
               typename std::enable_if_t<is_contiguous_iterator_v<IteratorType, ValueType>, int> = 0>
     RangeImageView(IteratorType first, IteratorType last, Index n_columns, const double& scale)
-      : data_{detail::to_address(first)}
+      : data_{first == last ? nullptr : detail::to_address(first)}
       , n_rows_{n_rows_of(first, last, n_columns)}
       , n_columns_{n_columns}
       , scale_{checked_scale(scale)} {
@@ -230,7 +231,12 @@ class RangeImageView {
             throw std::invalid_argument(
                 "RangeImageView: the buffer must hold a whole number of rows of `n_columns` values.");
         }
-        return static_cast<Index>(n_values / static_cast<std::size_t>(n_columns));
+        // the row count is checked before it is narrowed to the index type, which would wrap it
+        const auto n_rows = n_values / static_cast<std::size_t>(n_columns);
+        if (n_rows > static_cast<std::size_t>(std::numeric_limits<Index>::max())) {
+            throw std::invalid_argument("RangeImageView: the pixel count does not fit in the index type.");
+        }
+        return static_cast<Index>(n_rows);
     }
 
     static auto checked_scale(const double& scale) -> double {

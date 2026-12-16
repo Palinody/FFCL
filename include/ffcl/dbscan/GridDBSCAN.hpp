@@ -198,7 +198,7 @@ auto GridDBSCAN<GridIndexer>::predict(const SamplesIteratorType            sampl
     -> std::vector<LabelType> {
     validate_options();
 
-    if (samples_range_first == samples_range_last) {
+    if (common::validate_sample_shape(samples_range_first, samples_range_last, n_features) == 0) {
         return std::vector<LabelType>{};
     }
     auto grid_options = indexer_options;

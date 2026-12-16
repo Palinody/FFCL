@@ -2,6 +2,10 @@
 
 #include "ffcl/datastruct/graph/spanning_tree/ComponentShortestEdges.hpp"
 
+#include <cstddef>
+#include <limits>
+#include <vector>
+
 namespace {
 
 using Reducer = ffcl::datastruct::mst::ComponentShortestEdges<std::size_t, float>;
@@ -41,6 +45,25 @@ TEST(ComponentShortestEdgesTest, ListsEveryComponentThatWasOfferedAnEdgeOnce) {
     EXPECT_EQ(reducer.components(), (std::vector<std::size_t>{3, 1}));
     EXPECT_TRUE(reducer.has_edge(3));
     EXPECT_FALSE(reducer.has_edge(0));
+}
+
+// An infinite or NaN weight (non-finite samples with FFCL_VALIDATE_INPUT off) is not an edge: the component
+// must stay without one rather than list the infinity sentinel, whose endpoints are not sample indices.
+TEST(ComponentShortestEdgesTest, AnInfiniteOrNaNWeightIsNotAnEdge) {
+    auto reducer = Reducer(4);
+
+    reducer.offer(0, make_edge(std::size_t{0}, std::size_t{1}, std::numeric_limits<float>::quiet_NaN()));
+    reducer.offer(1, make_edge(std::size_t{1}, std::size_t{0}, std::numeric_limits<float>::infinity()));
+
+    EXPECT_TRUE(reducer.empty());
+    EXPECT_FALSE(reducer.has_edge(0));
+    EXPECT_FALSE(reducer.has_edge(1));
+    EXPECT_TRUE(reducer.edges().empty());
+
+    reducer.offer(0, make_edge(std::size_t{0}, std::size_t{2}, 3.0f));
+
+    EXPECT_EQ(reducer.components(), (std::vector<std::size_t>{0}));
+    EXPECT_EQ(std::get<1>(reducer.edge(0)), std::size_t{2});
 }
 
 TEST(ComponentShortestEdgesTest, ClearForgetsEveryCandidate) {

@@ -382,7 +382,8 @@ void CellAdjacency<Grid>::build_cursors(const GridType& grid, const CellStencil&
             const auto row_gap       = row_offset_gaps[offset_index];
 
             if (row_key_delta == 0) {
-                // the row against itself
+                // The row against itself. The cells of a row are sorted along the last axis, so the first
+                // cell beyond the reach ends the walk: every later one is further still.
                 for (std::size_t cell_index = 0; cell_index < n_cells; ++cell_index) {
                     for (auto other_cell_index = cell_index + 1;
                          other_cell_index < n_cells && grid.cell_row()[other_cell_index] == grid.cell_row()[cell_index];
@@ -390,7 +391,7 @@ void CellAdjacency<Grid>::build_cursors(const GridType& grid, const CellStencil&
                         const auto last_gap =
                             grid.last_axis_gap(grid.cell_last()[cell_index], grid.cell_last()[other_cell_index]);
                         if (last_gap < 0) {
-                            continue;
+                            break;
                         }
                         const auto gap = row_gap + last_gap;
                         if (!stencil.reachable(gap)) {
@@ -407,14 +408,20 @@ void CellAdjacency<Grid>::build_cursors(const GridType& grid, const CellStencil&
                 return;
             }
 
-            // One forward-only cursor per row offset: the target row only ever moves forward
-            // while the cells are walked in key order. The inner loop stops at the end of the
-            // target row, otherwise a cell at the end of a row would list cells from the start
-            // of the next one.
+            // One forward-only cursor per row offset: the cells are walked in key order, so the
+            // target row only ever moves forward, and within one target row so does the first cell
+            // within reach on the last axis. The cursor skips the cells behind that reach and the
+            // inner loop stops at the first cell past it, so a long row is swept once instead of once
+            // per cell of the row facing it. It also stops at the end of the target row, otherwise a
+            // cell at the end of a row would list cells from the start of the next one.
+            const auto  reach  = static_cast<std::ptrdiff_t>(grid.reach());
             std::size_t cursor = 0;
             for (std::size_t cell_index = 0; cell_index < n_cells; ++cell_index) {
                 const auto target_row = static_cast<std::ptrdiff_t>(grid.cell_row()[cell_index]) + row_key_delta;
-                while (cursor < n_cells && static_cast<std::ptrdiff_t>(grid.cell_row()[cursor]) < target_row) {
+                const auto centre     = static_cast<std::ptrdiff_t>(grid.cell_last()[cell_index]);
+                while (cursor < n_cells && (static_cast<std::ptrdiff_t>(grid.cell_row()[cursor]) < target_row ||
+                                            (static_cast<std::ptrdiff_t>(grid.cell_row()[cursor]) == target_row &&
+                                             static_cast<std::ptrdiff_t>(grid.cell_last()[cursor]) < centre - reach))) {
                     ++cursor;
                 }
                 for (auto other_cell_index = cursor;
@@ -424,7 +431,7 @@ void CellAdjacency<Grid>::build_cursors(const GridType& grid, const CellStencil&
                     const auto last_gap =
                         grid.last_axis_gap(grid.cell_last()[cell_index], grid.cell_last()[other_cell_index]);
                     if (last_gap < 0) {
-                        continue;
+                        break;
                     }
                     const auto gap = row_gap + last_gap;
                     if (!stencil.reachable(gap)) {

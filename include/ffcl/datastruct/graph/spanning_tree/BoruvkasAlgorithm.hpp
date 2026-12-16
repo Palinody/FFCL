@@ -20,6 +20,8 @@
 #include <cmath>
 #include <cstddef>
 #include <memory>
+#include <stdexcept>
+#include <string>
 #include <tuple>
 #include <vector>
 
@@ -96,6 +98,10 @@ class BoruvkasAlgorithm {
     BoruvkasAlgorithm<Traverser>& set_options(const Options& options);
 
     // The single-tree Boruvka path: one search per sample per step.
+    //
+    // Both paths span every sample of the dataset the tree was built on, so the tree must index all of them:
+    // a tree over some of the samples only throws `std::invalid_argument` (copy the subset's samples into a
+    // dataset of their own instead). A tree over none of them, like an empty dataset, gives the empty tree.
     template <typename ForwardedIndexer>
     auto make_tree(ForwardedIndexer&& indexer) const;
 
@@ -113,6 +119,11 @@ class BoruvkasAlgorithm {
     auto make_tree_2(ForwardedIndexer&& indexer) const;
 
   private:
+    // Whether the tree indexes none of the samples. Throws `std::invalid_argument` when it indexes some of them
+    // but not all.
+    template <typename ForwardedIndexer>
+    static auto indexes_no_sample(const ForwardedIndexer& indexer) -> bool;
+
     void step_sequential(const Traverser& traverser, MSTBuilderType& mst_builder) const;
 
     // `core_distances` is null for the plain Euclidean MST and set for the mutual reachability one.
@@ -169,6 +180,20 @@ template <typename Traverser>
 BoruvkasAlgorithm<Traverser>& BoruvkasAlgorithm<Traverser>::set_options(const Options& options) {
     options_ = options;
     return *this;
+}
+
+template <typename Traverser>
+template <typename ForwardedIndexer>
+auto BoruvkasAlgorithm<Traverser>::indexes_no_sample(const ForwardedIndexer& indexer) -> bool {
+    const auto n_indexed = indexer.samples_in_tree_order().size();
+
+    if (n_indexed != 0 && n_indexed != indexer.n_samples()) {
+        throw std::invalid_argument(
+            "FFCL: the minimum spanning tree needs a tree over every sample, the tree indexes " +
+            std::to_string(n_indexed) + " of " + std::to_string(indexer.n_samples()) +
+            ". Build the tree over all the indices, or over a copy of the subset's samples.");
+    }
+    return n_indexed == 0;
 }
 
 template <typename Traverser>
@@ -257,9 +282,9 @@ auto BoruvkasAlgorithm<Traverser>::make_tree(ForwardedIndexer&& indexer) const {
 
     MSTBuilderType mst_builder(indexer.n_samples());
 
-    // An empty input and a single sample have no edge: return the empty tree before the core distances
-    // and the search are set up for them.
-    if (indexer.n_samples() < 2) {
+    // An empty input, a tree over no sample and a single sample have no edge: return the empty tree before
+    // the core distances and the search are set up for them.
+    if (indexes_no_sample(indexer) || indexer.n_samples() < 2) {
         return std::move(mst_builder).minimum_spanning_tree();
     }
 
@@ -483,9 +508,9 @@ template <typename ForwardedIndexer,
 auto BoruvkasAlgorithm<Traverser>::make_tree_2(ForwardedIndexer&& indexer) const {
     MSTBuilderType forest(indexer.n_samples());
 
-    // An empty input and a single sample have no edge: return the empty tree before the core distances
-    // and the search are set up for them.
-    if (indexer.n_samples() < 2) {
+    // An empty input, a tree over no sample and a single sample have no edge: return the empty tree before
+    // the core distances and the search are set up for them.
+    if (indexes_no_sample(indexer) || indexer.n_samples() < 2) {
         return std::move(forest).minimum_spanning_tree();
     }
 
