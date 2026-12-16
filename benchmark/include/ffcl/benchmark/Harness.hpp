@@ -20,6 +20,7 @@
 #include <fstream>
 #include <functional>
 #include <iomanip>
+#include <iterator>
 #include <numeric>
 #include <sstream>
 #include <string>
@@ -68,6 +69,29 @@ inline auto fixed_init_indices(std::size_t count, std::size_t n_samples) -> std:
         indices[index] = (index * 1237 + 11) % n_samples;
     }
     return indices;
+}
+
+// Those positions as coordinates: the feature rows of the fixed indices, flattened row-major. This is
+// the shape KMeans' centroids initializer returns, and KMedoids takes the indices directly.
+template <typename SamplesIterator>
+inline auto fixed_init_rows(const SamplesIterator& samples_range_first,
+                            const SamplesIterator& samples_range_last,
+                            std::size_t            n_features,
+                            std::size_t            count)
+    -> std::vector<typename std::iterator_traits<SamplesIterator>::value_type> {
+    using Data = typename std::iterator_traits<SamplesIterator>::value_type;
+
+    const auto n_samples =
+        static_cast<std::size_t>(std::distance(samples_range_first, samples_range_last)) / n_features;
+
+    auto rows = std::vector<Data>{};
+    rows.reserve(count * n_features);
+    for (const auto index : fixed_init_indices(count, n_samples)) {
+        rows.insert(rows.end(),
+                    samples_range_first + static_cast<std::ptrdiff_t>(index * n_features),
+                    samples_range_first + static_cast<std::ptrdiff_t>((index + 1) * n_features));
+    }
+    return rows;
 }
 
 struct Measurement {

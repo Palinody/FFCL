@@ -18,12 +18,27 @@ import math
 import os
 import sys
 
-SIZES = [10000]
-DIMS = [1, 2, 3, 4, 10]
-THREADS = [1, 6]
-KS = [2, 5, 10]
+
+
+def _from_environment(name, default):
+    """A comma separated list from the environment, or the default.
+
+    The full matrix above is measured on a quiet six-core desktop. A shared four-vCPU CI runner cannot
+    afford it, so the workflow narrows the matrix through these variables instead of keeping a second
+    copy of the cell list. The defaults are the published tables, unchanged.
+    """
+    value = os.environ.get(name)
+    if not value:
+        return default
+    return [int(field) for field in value.split(",") if field.strip()]
+
+
+SIZES = _from_environment("FFCL_MATRIX_SIZES", [10000])
+DIMS = _from_environment("FFCL_MATRIX_DIMS", [1, 2, 3, 4, 10])
+THREADS = _from_environment("FFCL_MATRIX_THREADS", [1, 6])
+KS = _from_environment("FFCL_MATRIX_KS", [2, 5, 10])
 # The two rows that are quadratic or worse in the sample count.
-CAP_SAMPLES = 5000
+CAP_SAMPLES = int(os.environ.get("FFCL_MATRIX_CAP_SAMPLES") or 5000)
 CAP_ALGORITHMS = ("kmedoids", "mst_single")
 
 REFERENCE_LEAF = 40
@@ -61,6 +76,39 @@ DATASETS = [
     "no_structure",
     "unbalanced_blobs",
 ]
+
+# The reference libraries in the order the report's columns use, so that a selection is printed and
+# rendered in a stable order. `matrix.py libraries` prints the subset a CI run keeps.
+SELECTED_REFERENCES_ORDER = [
+    "pico_tree",
+    "arborx",
+    "pdbscan",
+    "wangyiqiu",
+    "mlpack",
+    "sklearn",
+    "clustering",
+    "eleobert",
+    "nanoflann",
+    "flann",
+    "scipy",
+    "hdbscan",
+    "sklearn_extra",
+]
+
+# The label a CI run names a library by, and the id the cell keys use. Only pico differs: the label
+# is short because it is a `bench:pico` GitHub label, the id is the repository's name.
+CI_LIBRARY_LABELS = {
+    "pico": "pico_tree",
+    "arborx": "arborx",
+    "pdbscan": "pdbscan",
+    "wangyiqiu": "wangyiqiu",
+    "mlpack": "mlpack",
+    "sklearn": "sklearn",
+    "clustering": "clustering",
+    "eleobert": "eleobert",
+    "nanoflann": "nanoflann",
+    "flann": "flann",
+}
 
 # algorithm -> stages that carry the measurement, per library. The stage is what the C++ harness and
 # the Python reference script emit; the table scripts group on (algorithm, stage).
@@ -233,6 +281,32 @@ def datasets_dir(n_samples, dim):
     return os.path.join("benchmark", "bin", f"datasets_n{n_samples}_{dim}d", "inputs")
 
 
+def selected_libraries():
+    """The reference libraries to measure.
+
+    Empty means every library SELECTED_REFERENCES names. FFCL_MATRIX_LIBRARIES narrows it, which is
+    how the CI job builds only the libraries a pull request can plausibly have moved. Both the short
+    label (`pico`) and the cell-key id (`pico_tree`) are accepted.
+    """
+    value = os.environ.get("FFCL_MATRIX_LIBRARIES")
+    if not value:
+        return None
+    names = {field.strip() for field in value.split(",") if field.strip()}
+    return {CI_LIBRARY_LABELS.get(name, name) for name in names}
+
+
+def ffcl_partner(ref_cell):
+    """The FFCL cell a reference cell is compared against.
+
+    Same algorithm, k, dimension, sample count and thread count; the library is `ffcl` and the leaf
+    size is FFCL's own, because the two sides are different tree implementations and each keeps its
+    default.
+    """
+    algorithm = ref_cell["algorithm"]
+    leaf = leaf_for(ref_cell["n"]) if algorithm in TREE_ALGORITHMS else 0
+    return cell_key("ffcl", algorithm, ref_cell["k"], ref_cell["dim"], ref_cell["n"], ref_cell["threads"], leaf)
+
+
 def ffcl_cells():
     """Every FFCL cell of the matrix, as (key, dict) pairs."""
     cells = []
@@ -263,13 +337,16 @@ def ffcl_cells():
 
 def reference_cells():
     """Every measured reference cell, as (key, dict) pairs."""
+    only = selected_libraries()
     cells = []
     for n in SIZES:
         for dim in DIMS:
             for threads in THREADS:
                 for algorithm, libraries in SELECTED_REFERENCES.items():
                     for library in libraries:
-                        if threads == 6 and library not in PARALLEL_LIBRARIES:
+                        if only is not None and library not in only:
+                            continue
+                        if threads > 1 and library not in PARALLEL_LIBRARIES:
                             continue
                         if library == "wangyiqiu" and dim < 2:
                             continue
@@ -296,11 +373,43 @@ def python_reference_libraries():
     return {"sklearn", "scipy", "hdbscan", "sklearn_extra"}
 
 
+def ffcl_pairs():
+    """(a_key, b_key) pairs for the FFCL-only comparison: the same cell on both sides."""
+    return [(key, key) for key, _ in ffcl_cells()]
+
+
+def reference_pairs():
+    """(ffcl_key, reference_key) pairs for the reference comparison.
+
+    The FFCL partner is measured in the same session, so the ratio is a same-job ratio and does not
+    depend on the host CPU.
+    """
+    return [(ffcl_partner(cell), key) for key, cell in reference_cells()]
+
+
+def _print_pairs(pairs):
+    for a_key, b_key in pairs:
+        print(a_key, b_key)
+
+
 if __name__ == "__main__":
     which = sys.argv[1] if len(sys.argv) > 1 else "ffcl"
     if which == "ffcl":
         for key, _ in ffcl_cells():
             print(key)
-    else:
+    elif which == "refs":
         for key, _ in reference_cells():
             print(key)
+    elif which == "pairs-ffcl":
+        _print_pairs(ffcl_pairs())
+    elif which == "pairs-refs":
+        _print_pairs(reference_pairs())
+    elif which == "libraries":
+        # The libraries reference_cells() actually keeps, as the labels the workflow passes to
+        # install_references.sh --only.
+        libraries = {cell["library"] for _, cell in reference_cells()}
+        for label, library in CI_LIBRARY_LABELS.items():
+            if library in libraries:
+                print(label)
+    else:
+        raise SystemExit(f"unknown matrix '{which}': use ffcl, refs, pairs-ffcl, pairs-refs or libraries")

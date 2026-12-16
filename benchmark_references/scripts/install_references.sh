@@ -9,6 +9,12 @@
 # installed tree behind.
 #
 # Options:
+#   --only LIST      clone and build only these libraries, comma separated (default: all)
+#                    LIST is any of nanoflann,pico,flann,mlpack,arborx,pdbscan,wangyiqiu,
+#                    clustering,eleobert,sklearn. `arborx` brings Kokkos with it, `clustering`
+#                    brings citor, and `sklearn` is the Python virtual environment. The CI job
+#                    narrows the set to the libraries a pull request can plausibly have moved, which
+#                    is what keeps a KMeans-only change from paying for the ArborX build.
 #   --dry-run        print the commands instead of running them
 #   --apt            install missing system packages with sudo apt-get
 #   --jobs N, -j N   parallel build jobs (default: nproc)
@@ -24,11 +30,13 @@ set -euo pipefail
 REFS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PREFIX="$REFS/install"
 VENV="$REFS/.venv"
-JOBS="$(nproc 2>/dev/null || echo 4)"
+JOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 DRY_RUN=false
 USE_APT=false
 SKIP_PYTHON=false
 VERIFY=true
+# Empty means every library.
+SELECTED=""
 
 # Pinned to the revisions the committed tables were measured with, so a re-run reproduces them.
 NANOFLANN_REF=v1.9.0
@@ -38,9 +46,28 @@ KOKKOS_REF=5.3.0
 ARBORX_REF=1fc2cc9dbb09197a3b1e22b90fc5934495329d2a  # 2.1.99
 PDBSCAN_REF=5c7fdd568e4f0fc0327280bc4a78c994fefb571e  # v1.0.0
 WANGYIQIU_HDBSCAN_REF=e120dcfbd20283542d5bcd359cf6a1c10296058b
+# The three below are pinned to the tips the adapters were written against; neither project tags
+# releases often enough to pin a version.
+CLUSTERING_REF=20aff9870c01a2df71182afe7b33426561bdcc27        # Lallapallooza/clustering
+CITOR_REF=d7f1ba47183d06b356ee60a74c45bf5148b43eb9             # Lallapallooza/citor, its thread pool
+ELEOBERT_REF=b3a5ed5e9ffee748408c8a71b45f2720c48018b2        # eleobert/dbscan
 
-# FLANN and armadillo are linked; ensmallen is the header mlpack needs and lz4 is FLANN's.
-APT_PACKAGES="libflann-dev libarmadillo-dev libensmallen-dev liblz4-dev libblas-dev liblapack-dev"
+# The names --only accepts, in the order the report's columns use.
+ALL_LIBRARIES="pico arborx pdbscan wangyiqiu mlpack sklearn clustering eleobert nanoflann flann"
+
+# FLANN and armadillo are linked; ensmallen is the header mlpack needs and lz4 is FLANN's. Only the
+# adapters that need them are installed.
+APT_PACKAGES_FLANN="libflann-dev liblz4-dev libblas-dev liblapack-dev"
+APT_PACKAGES_MLPACK="libarmadillo-dev libensmallen-dev libblas-dev liblapack-dev"
+
+# wanted <library>: is it in the --only selection? Empty selection means everything.
+wanted() {
+    [ -z "$SELECTED" ] && return 0
+    case " $SELECTED " in
+        *" $1 "*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
 
 step() { printf '\n==> %s\n' "$*"; }
 info() { printf '    %s\n' "$*"; }
@@ -58,7 +85,7 @@ run() {
 }
 
 usage() {
-    sed -n '2,21p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # clone_at <name> <url> <ref> <marker file> [submodules]
@@ -116,14 +143,22 @@ check_tools() {
 
 check_system_packages() {
     step "checking the system packages"
+    local packages=""
+    wanted flann && packages="$packages $APT_PACKAGES_FLANN"
+    wanted mlpack && packages="$packages $APT_PACKAGES_MLPACK"
+    packages="$(printf '%s\n' $packages | sort -u | paste -sd' ' -)"
+    if [ -z "${packages// /}" ]; then
+        info "no system package is needed by the selection"
+        return
+    fi
     if ! command -v dpkg-query >/dev/null 2>&1; then
-        info "dpkg-query is not available, cannot check $APT_PACKAGES"
+        info "dpkg-query is not available, cannot check $packages"
         return
     fi
 
     local missing=()
     local pkg
-    for pkg in $APT_PACKAGES; do
+    for pkg in $packages; do
         if dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "install ok installed"; then
             info "$pkg: installed"
         else
@@ -215,7 +250,8 @@ install_python() {
 }
 
 # Configure the reference project and read back which adapters its CMakeLists.txt picked up. This is
-# the only check that covers all seven libraries at once, and it is how a missing one is caught.
+# the only check that covers every library at once, and it is how a missing one is caught. Only the
+# selected adapters are checked, so a narrowed run does not fail on the ones it deliberately skipped.
 verify() {
     step "configuring benchmark_references/build to check what was found"
     if $DRY_RUN; then
@@ -238,14 +274,27 @@ verify() {
         "arborx:refbench: ArborX"
         "pdbscan:refbench: pdbscan"
         "wangyiqiu hdbscan:refbench: wangyiqiu hdbscan"
+        "clustering:refbench: clustering"
+        "eleobert:refbench: eleobert dbscan"
     )
     local missing=()
-    local pair name message
+    local found=0
+    local pair name message key
     for pair in "${pairs[@]}"; do
         name="${pair%%:*}"
         message="${pair#*:}"
+        # nanoflann, flann and the rest are named after the --only key, except pico_tree and the two
+        # that carry a suffix
+        key="${name%% *}"
+        case "$key" in
+            pico_tree) key=pico ;;
+            wangyiqiu) key=wangyiqiu ;;
+            eleobert) key=eleobert ;;
+        esac
+        wanted "$key" || continue
         if grep -qxF "$message" "$log"; then
             info "adapter $name: found"
+            found=$((found + 1))
         else
             missing+=("$name")
         fi
@@ -254,7 +303,7 @@ verify() {
         die "these adapters were not found: ${missing[*]}
        See $log; the reference build would silently skip them."
     fi
-    info "all seven adapters found"
+    info "$found adapter(s) found"
 }
 
 main() {
@@ -264,6 +313,10 @@ main() {
             --apt) USE_APT=true ;;
             --skip-python) SKIP_PYTHON=true ;;
             --no-verify) VERIFY=false ;;
+            --only)
+                SELECTED="$(printf '%s' "${2:?--only needs a list}" | tr ',' ' ')"
+                shift
+                ;;
             --jobs | -j)
                 JOBS="${2:?--jobs needs a number}"
                 shift
@@ -284,10 +337,23 @@ main() {
         shift
     done
 
+    local library
+    for library in $SELECTED; do
+        case " $ALL_LIBRARIES " in
+            *" $library "*) ;;
+            *) die "unknown --only library '$library'; pick from: $ALL_LIBRARIES" ;;
+        esac
+    done
+
     printf 'FFCL reference libraries\n'
     printf '  repository: %s\n' "$REFS"
     printf '  prefix:     %s\n' "$PREFIX"
     printf '  jobs:       %s\n' "$JOBS"
+    local selected=()
+    for library in $ALL_LIBRARIES; do
+        wanted "$library" && selected+=("$library")
+    done
+    printf '  libraries:  %s\n' "${selected[*]:-none}"
     if [ "$PREFIX" != "$REFS/install" ]; then
         info "note: benchmark_references/CMakeLists.txt looks in $REFS/install;"
         info "      pass -DKokkos_DIR and -DArborX_DIR yourself for a different prefix"
@@ -297,28 +363,45 @@ main() {
     check_tools
     check_system_packages
 
-    step "header-only libraries, cloned only"
-    clone_at nanoflann https://github.com/jlblancoc/nanoflann "$NANOFLANN_REF" include/nanoflann.hpp
-    clone_at pico_tree https://github.com/Jaybro/pico_tree "$PICO_TREE_REF" \
-        src/pico_tree/pico_tree/kd_tree.hpp
+    if wanted nanoflann || wanted pico; then
+        step "header-only libraries, cloned only"
+        wanted nanoflann &&
+            clone_at nanoflann https://github.com/jlblancoc/nanoflann "$NANOFLANN_REF" include/nanoflann.hpp
+        wanted pico &&
+            clone_at pico_tree https://github.com/Jaybro/pico_tree "$PICO_TREE_REF" \
+                src/pico_tree/pico_tree/kd_tree.hpp
+    fi
 
-    step "libraries built from source"
-    clone_at kokkos https://github.com/kokkos/kokkos "$KOKKOS_REF" CMakeLists.txt
-    install_kokkos
-    clone_at ArborX https://github.com/arborx/ArborX "$ARBORX_REF" CMakeLists.txt
-    install_arborx
+    if wanted arborx; then
+        step "libraries built from source"
+        clone_at kokkos https://github.com/kokkos/kokkos "$KOKKOS_REF" CMakeLists.txt
+        install_kokkos
+        clone_at ArborX https://github.com/arborx/ArborX "$ARBORX_REF" CMakeLists.txt
+        install_arborx
+    fi
 
     # mlpack 4 is header-only: the adapter compiles it straight from the clone against the system
-    # armadillo and ensmallen. pdbscan and wangyiqiu hdbscan ship their sources and are compiled by the
-    # reference project too; wangyiqiu hdbscan needs its parlay submodule.
+    # armadillo and ensmallen. pdbscan, wangyiqiu hdbscan, clustering and eleobert ship their sources
+    # and are compiled by the reference project too; wangyiqiu hdbscan needs its parlay submodule and
+    # clustering needs citor beside it.
     step "libraries compiled by the reference project, cloned only"
-    clone_at mlpack https://github.com/mlpack/mlpack "$MLPACK_REF" src/mlpack/core.hpp
-    clone_at dbscan https://github.com/wangyiqiu/dbscan-python "$PDBSCAN_REF" include/dbscan/capi.h
-    clone_at hdbscan https://github.com/wangyiqiu/hdbscan "$WANGYIQIU_HDBSCAN_REF" \
-        include/hdbscan/hdbscan.h yes
+    wanted mlpack &&
+        clone_at mlpack https://github.com/mlpack/mlpack "$MLPACK_REF" src/mlpack/core.hpp
+    wanted pdbscan &&
+        clone_at dbscan https://github.com/wangyiqiu/dbscan-python "$PDBSCAN_REF" include/dbscan/capi.h
+    wanted wangyiqiu &&
+        clone_at hdbscan https://github.com/wangyiqiu/hdbscan "$WANGYIQIU_HDBSCAN_REF" \
+            include/hdbscan/hdbscan.h yes
+    wanted clustering &&
+        clone_at clustering https://github.com/Lallapallooza/clustering "$CLUSTERING_REF" \
+            include/clustering/dbscan.h
+    wanted clustering &&
+        clone_at citor https://github.com/Lallapallooza/citor "$CITOR_REF" include/citor/thread_pool.h
+    wanted eleobert &&
+        clone_at eleobert https://github.com/eleobert/dbscan "$ELEOBERT_REF" dbscan.hpp
 
-    if $SKIP_PYTHON; then
-        step "Python references: skipped (--skip-python)"
+    if $SKIP_PYTHON || ! wanted sklearn; then
+        step "Python references: skipped"
     else
         install_python
     fi
@@ -329,7 +412,7 @@ main() {
 
     printf '\nDone. Next:\n'
     printf '    cmake --build %s/build -j%s\n' "$REFS" "$JOBS"
-    printf '    FFCL_PYTHON=%s/bin/python %s/scripts/run_references.sh %s/build <matrix-dir>\n' \
+    printf '    FFCL_PYTHON=%s/bin/python %s/scripts/run_cells.sh %s/build\n' \
         "$VENV" "$REFS" "$REFS"
 }
 
