@@ -8,6 +8,9 @@
 #
 #   FFCL_CPUS="0 2 4 6 8 10"   use this CPU list instead of the detected one
 #
+# macOS has neither lscpu nor taskset: there is no pinning to do, so `ffcl_pin` runs the command
+# unpinned and the CPU list is only used to count cores.
+#
 # shellcheck shell=bash
 
 # One CPU per physical core, in topology order.
@@ -40,4 +43,54 @@ ffcl_cpus() {
 # Single CPU used for the busy-wait between runs.
 ffcl_first_cpu() {
     ffcl_cpus 1
+}
+
+# The index-th CPU of the topology list, 0-based. The parallel single-thread phase of run_pairs.sh
+# gives every worker its own core this way.
+ffcl_core() {
+    ffcl_cpus 1024 | tr ',' '\n' | sed -n "$(($1 + 1))p"
+}
+
+# How many CPUs the machine really has, and how many threads a row may use. A shared four-vCPU CI
+# runner cannot run a six-thread row: it would oversubscribe, and the time would measure the scheduler
+# rather than the code. `min(requested, available)` keeps the row, at the width the host can honour.
+ffcl_available_cpus() {
+    local count=""
+    if [ -n "${FFCL_CPUS:-}" ]; then
+        count="$(printf '%s\n' $FFCL_CPUS | grep -c .)"
+    elif command -v nproc >/dev/null 2>&1; then
+        count="$(nproc)"
+    elif command -v sysctl >/dev/null 2>&1; then
+        # macOS: every CPU is its own core and there is no SMT to split
+        count="$(sysctl -n hw.ncpu 2>/dev/null || true)"
+    elif command -v getconf >/dev/null 2>&1; then
+        count="$(getconf _NPROCESSORS_ONLN 2>/dev/null || true)"
+    fi
+    case "$count" in
+        '' | *[!0-9]*) count=1 ;;
+    esac
+    [ "$count" -gt 0 ] || count=1
+    printf '%s\n' "$count"
+}
+
+ffcl_max_threads() {
+    local available
+    available="$(ffcl_available_cpus)"
+    if [ -n "${FFCL_MAX_THREADS:-}" ]; then
+        available="$FFCL_MAX_THREADS"
+    elif [ -n "${OMP_NUM_THREADS:-}" ]; then
+        available="$OMP_NUM_THREADS"
+    fi
+    printf '%s\n' "$available"
+}
+
+# Run a command pinned to <cpus>, or unpinned where taskset does not exist (macOS).
+ffcl_pin() {
+    local cpus="$1"
+    shift
+    if command -v taskset >/dev/null 2>&1 && [ -n "$cpus" ]; then
+        taskset -c "$cpus" "$@"
+    else
+        "$@"
+    fi
 }

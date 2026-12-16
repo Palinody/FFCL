@@ -287,9 +287,9 @@ def findings(cells):
         )
         out.append(
             f"FFCL is fastest in **{wins} of {comparable}** comparable cells, median rank "
-            f"**{sorted(ranks)[len(ranks) // 2]}**, median "
+            f"**{sorted(ranks)[len(ranks) // 2]}**, geometric mean "
             f"**{math.exp(sum(math.log(x) for x in off_best) / len(off_best)):.2f}×** off the best "
-            "measured library."
+            "measured library (FFCL time ÷ the fastest time in the cell, 1.00 where FFCL wins)."
         )
         out.append("")
         out.append(
@@ -326,7 +326,7 @@ def findings(cells):
         out.append("")
 
     # Head to head per row, the geometric mean of library/ffcl over every measured cell, in the same
-    # direction as the tables: below 1 means FFCL is faster.
+    # direction as the tables: below 1 means the library is faster than FFCL.
     out.append("### By workload")
     out.append("")
     out.append("| workload | against | mean ratio (library ÷ FFCL) | cells |")
@@ -349,7 +349,7 @@ def findings(cells):
                 )
     out.append("")
     out.append(
-        "A ratio below 1 means FFCL is faster than that library on those rows, above 1 slower — the "
+        "A ratio below 1 means that library is faster than FFCL on those rows, above 1 slower — the "
         "same direction as the tables."
     )
     out.append("")

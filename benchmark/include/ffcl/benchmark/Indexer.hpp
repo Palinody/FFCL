@@ -98,7 +98,7 @@ auto make_view(std::vector<float>& data, std::size_t n_features) -> Samples {
 // copy the samples first.
 template <samples_view Samples>
 auto make_const_view(const std::vector<float>& data, std::size_t n_features) {
-    using View = std::mdspan<const float, typename Samples::extents_type, std::layout_right>;
+    using View = ffcl::mdspan<const float, typename Samples::extents_type, ffcl::layout_right>;
 
     if constexpr (static_n_samples_v<Samples> != dynamic_extent) {
         return View(data.data());
@@ -120,9 +120,14 @@ auto make_const_view(const std::vector<float>& data, std::size_t n_features) {
 //
 // FFCL_SPLIT_RULE=median selects the other configuration (highest-variance axis, median split, depth
 // log2(n) * 4). It is 2 to 3% faster for DBSCAN at 3-D and 4-D and 7% faster for the dual-tree MST at 4-D.
-template <samples_view Samples>
-auto make_indexer_options(std::size_t n_samples, std::size_t bucket_size) -> typename IndexerFor<Samples>::Options {
-    using IndexerType = IndexerFor<Samples>;
+//
+// The options are those of a tree over `Indices`, by default the index span of `IndexerFor<Samples>`. A tree's
+// policies are typed on its index span, so a caller that builds its own tree (DBSCAN<>, over
+// `std::span<std::size_t>` whatever the view's extents) asks for the options of that tree.
+template <samples_view Samples, typename Indices = IndicesSpanFor<Samples>>
+auto make_indexer_options(std::size_t n_samples, std::size_t bucket_size) ->
+    typename datastruct::KDTree<Indices, Samples>::Options {
+    using IndexerType = datastruct::KDTree<Indices, Samples>;
     using OptionsType = typename IndexerType::Options;
     using IndicesType = typename IndexerType::IndicesSpanType;
 

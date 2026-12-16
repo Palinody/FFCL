@@ -6,6 +6,8 @@
 #                the packages listed in benchmark_references/README.md
 #   FFCL_CPUS    explicit CPU list to pin to, e.g. "0 2 4 6 8 10" (default: one CPU per physical
 #                core, read from the machine's topology by cpu_topology.sh)
+#   FFCL_SPIN_SECONDS  busy-wait before a run (default: 1, may be fractional). The CI runner sets it
+#                lower: its runs are back to back, so the core never has time to go idle anyway.
 #
 # Sourced by benchmark/scripts/run_cells.sh and benchmark_references/scripts/run_cells.sh.
 #
@@ -17,8 +19,16 @@ FFCL_PYTHON="${FFCL_PYTHON:-python3}"
 . "$(dirname "${BASH_SOURCE[0]}")/cpu_topology.sh"
 
 # One second of busy work on the first pinned CPU, so the next run does not start on an idling core.
+# EPOCHREALTIME is read in microseconds with the decimal point stripped, which keeps the loop fork
+# free; LC_ALL=C keeps the separator a dot.
 ffcl_spin() {
-    taskset -c "$(ffcl_first_cpu)" bash -c 'end=$((SECONDS+1)); while [ $SECONDS -lt $end ]; do :; done'
+    local micros
+    micros="$(awk -v seconds="${FFCL_SPIN_SECONDS:-1}" 'BEGIN { printf "%d", seconds * 1000000 }')"
+    [ "$micros" -gt 0 ] || return 0
+    ffcl_pin "$(ffcl_first_cpu)" bash -c "
+        export LC_ALL=C
+        end=\$(( \${EPOCHREALTIME/./} + $micros ))
+        while [ \$(( \${EPOCHREALTIME/./} )) -lt \$end ]; do :; done"
 }
 
 # Thread settings for a row measured on <threads> threads. OpenMP reads OMP_NUM_THREADS, parlay reads

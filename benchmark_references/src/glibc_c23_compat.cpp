@@ -7,6 +7,10 @@
 // there.
 #include <cstdlib>
 
+// glibc 2.38 added the C23 entry points natively, and there strtol() *is* __isoc23_strtol. Defining the
+// wrappers on such a glibc makes std::strtol call itself, so they are only needed on older ones.
+#if defined(__GLIBC__) && !__GLIBC_PREREQ(2, 38)
+
 extern "C" {
 
 long __isoc23_strtol(const char* nptr, char** endptr, int base) {
@@ -23,3 +27,5 @@ unsigned long long __isoc23_strtoull(const char* nptr, char** endptr, int base) 
 }
 
 }  // extern "C"
+
+#endif  // __GLIBC__ && !__GLIBC_PREREQ(2, 38)

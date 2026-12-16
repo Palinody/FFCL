@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <ostream>
+#include <span>
 
 namespace ffcl::benchmark {
 
@@ -45,8 +46,11 @@ void run_dbscan_cell(const Cell& cell, std::ostream& results) {
                 dbscan.set_options(
                     DBSCAN<>::Options().radius(static_cast<double>(k_dbscan_radius)).min_samples(min_samples));
 
-                const auto predictions = dbscan.predict(make_view<Samples>(samples, dataset.n_features),
-                                                        make_indexer_options<Samples>(dataset.n_samples, cell.leaf));
+                // DBSCAN<> builds its fallback tree over a dynamic index span, also for a fully static view, so
+                // the options are those of that tree rather than of IndexerFor<Samples>
+                const auto predictions =
+                    dbscan.predict(make_view<Samples>(samples, dataset.n_features),
+                                   make_indexer_options<Samples, std::span<std::size_t>>(dataset.n_samples, cell.leaf));
                 (void)predictions;
             });
         });

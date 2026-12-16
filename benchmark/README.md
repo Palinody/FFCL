@@ -4,7 +4,7 @@ FFCL alone, in milliseconds. Every number is a pure function of the cell files u
 
 ## How to read this
 
-- **Machine**: Intel(R) Core(TM) i5-9600KF CPU @ 3.70GHz, 6 physical cores, 6 hardware threads (no SMT), governor `performance`.
+- **Machine**: Intel(R) Core(TM) i9-9900KF CPU @ 3.60GHz, 8 physical cores, 16 hardware threads (SMT on), governor `performance`.
 - **Timing**: each workload runs 3 times per dataset; a table cell is the geometric mean over the 7 datasets of the per-dataset mean, in **ms**. Only the mean is shown. A multi-thread cell is the best of 3 whole runs, ranked by median.
 - **Datasets**: the 7 generated sets of `MakeClusteringDatasets.py`, 10 000 samples each, at 1, 2, 3, 4 and 10 features. `kmedoids` and the single-tree MST are capped at 5 000 samples.
 - **Leaf size**: `max(16, sqrt(n)/3)` — 33 at 10 000 samples and 23 at the 5 000-sample cap.
@@ -35,45 +35,45 @@ Every row is cumulative: it is timed **from the raw dataset to the algorithm's r
 
 | workload | n = 10000 |
 |---|---|
-| build | 0.582911 |
-| knn | 0.290554 |
-| radius | 3.90 |
-| dbscan | 0.316718 |
-| mst k=2 | 9.12 |
-| mst k=5 | 9.97 |
-| mst k=10 | 9.30 |
-| dendrogram k=2 | 9.85 |
-| dendrogram k=5 | 10.6 |
-| dendrogram k=10 | 9.99 |
-| condensed k=2 | 9.85 |
-| condensed k=5 | 10.7 |
-| condensed k=10 | 9.94 |
-| hdbscan k=2 | 10.1 |
-| hdbscan k=5 | 10.9 |
-| hdbscan k=10 | 10.1 |
-| kmeans | 2.69 |
+| build | 0.544919 |
+| knn | 0.260553 |
+| radius | 3.96 |
+| dbscan | 0.356773 |
+| mst k=2 | 8.21 |
+| mst k=5 | 8.82 |
+| mst k=10 | 8.25 |
+| dendrogram k=2 | 8.77 |
+| dendrogram k=5 | 9.58 |
+| dendrogram k=10 | 8.91 |
+| condensed k=2 | 8.78 |
+| condensed k=5 | 9.57 |
+| condensed k=10 | 8.92 |
+| hdbscan k=2 | 9.06 |
+| hdbscan k=5 | 9.87 |
+| hdbscan k=10 | 9.20 |
+| kmeans | 2.64 |
 
 ### 6 threads
 
 | workload | n = 10000 |
 |---|---|
-| build | 0.586374 |
-| knn | 0.062811 |
-| radius | 0.724019 |
-| dbscan | 0.413177 |
-| mst k=2 | 3.78 |
-| mst k=5 | 3.96 |
-| mst k=10 | 3.72 |
-| dendrogram k=2 | 4.75 |
-| dendrogram k=5 | 4.64 |
-| dendrogram k=10 | 4.29 |
-| condensed k=2 | 4.54 |
-| condensed k=5 | 4.77 |
-| condensed k=10 | 4.46 |
-| hdbscan k=2 | 4.73 |
-| hdbscan k=5 | 4.80 |
-| hdbscan k=10 | 4.52 |
-| kmeans | 0.778261 |
+| build | 0.511686 |
+| knn | 0.056623 |
+| radius | 0.699960 |
+| dbscan | 0.398243 |
+| mst k=2 | 3.57 |
+| mst k=5 | 3.83 |
+| mst k=10 | 3.42 |
+| dendrogram k=2 | 4.33 |
+| dendrogram k=5 | 4.26 |
+| dendrogram k=10 | 4.01 |
+| condensed k=2 | 4.24 |
+| condensed k=5 | 4.51 |
+| condensed k=10 | 4.20 |
+| hdbscan k=2 | 4.49 |
+| hdbscan k=5 | 4.76 |
+| hdbscan k=10 | 4.41 |
+| kmeans | 0.715305 |
 
 ## 2-D
 
@@ -81,45 +81,45 @@ Every row is cumulative: it is timed **from the raw dataset to the algorithm's r
 
 | workload | n = 10000 |
 |---|---|
-| build | 0.700335 |
-| knn | 0.345487 |
-| radius | 1.14 |
-| dbscan | 1.72 |
-| mst k=2 | 15.9 |
-| mst k=5 | 16.5 |
-| mst k=10 | 15.1 |
-| dendrogram k=2 | 16.5 |
-| dendrogram k=5 | 17.2 |
-| dendrogram k=10 | 15.7 |
-| condensed k=2 | 16.6 |
-| condensed k=5 | 17.1 |
-| condensed k=10 | 15.7 |
-| hdbscan k=2 | 16.7 |
-| hdbscan k=5 | 17.3 |
+| build | 0.611052 |
+| knn | 0.344085 |
+| radius | 1.07 |
+| dbscan | 1.78 |
+| mst k=2 | 15.1 |
+| mst k=5 | 15.7 |
+| mst k=10 | 14.5 |
+| dendrogram k=2 | 15.9 |
+| dendrogram k=5 | 16.7 |
+| dendrogram k=10 | 15.5 |
+| condensed k=2 | 16.3 |
+| condensed k=5 | 16.7 |
+| condensed k=10 | 15.5 |
+| hdbscan k=2 | 16.2 |
+| hdbscan k=5 | 17.0 |
 | hdbscan k=10 | 15.8 |
-| kmeans | 2.56 |
+| kmeans | 3.56 |
 
 ### 6 threads
 
 | workload | n = 10000 |
 |---|---|
-| build | 0.660890 |
-| knn | 0.073404 |
-| radius | 0.228696 |
-| dbscan | 0.919389 |
-| mst k=2 | 5.40 |
-| mst k=5 | 5.35 |
-| mst k=10 | 5.39 |
-| dendrogram k=2 | 6.07 |
-| dendrogram k=5 | 6.13 |
-| dendrogram k=10 | 6.26 |
-| condensed k=2 | 5.97 |
-| condensed k=5 | 6.09 |
-| condensed k=10 | 6.35 |
-| hdbscan k=2 | 6.42 |
-| hdbscan k=5 | 6.09 |
-| hdbscan k=10 | 6.20 |
-| kmeans | 0.863383 |
+| build | 0.577496 |
+| knn | 0.071621 |
+| radius | 0.186882 |
+| dbscan | 0.921345 |
+| mst k=2 | 4.86 |
+| mst k=5 | 4.99 |
+| mst k=10 | 4.68 |
+| dendrogram k=2 | 5.50 |
+| dendrogram k=5 | 5.53 |
+| dendrogram k=10 | 5.28 |
+| condensed k=2 | 5.52 |
+| condensed k=5 | 5.75 |
+| condensed k=10 | 5.37 |
+| hdbscan k=2 | 5.95 |
+| hdbscan k=5 | 5.98 |
+| hdbscan k=10 | 5.56 |
+| kmeans | 0.909095 |
 
 ## 3-D
 
@@ -127,45 +127,45 @@ Every row is cumulative: it is timed **from the raw dataset to the algorithm's r
 
 | workload | n = 10000 |
 |---|---|
-| build | 0.706395 |
-| knn | 0.488768 |
-| radius | 0.809732 |
-| dbscan | 5.08 |
-| mst k=2 | 29.4 |
-| mst k=5 | 28.9 |
-| mst k=10 | 25.8 |
-| dendrogram k=2 | 29.9 |
-| dendrogram k=5 | 29.3 |
-| dendrogram k=10 | 26.5 |
-| condensed k=2 | 30.2 |
-| condensed k=5 | 29.4 |
-| condensed k=10 | 26.3 |
-| hdbscan k=2 | 30.2 |
-| hdbscan k=5 | 29.6 |
-| hdbscan k=10 | 26.5 |
-| kmeans | 4.73 |
+| build | 0.648885 |
+| knn | 0.566031 |
+| radius | 0.792224 |
+| dbscan | 4.50 |
+| mst k=2 | 30.5 |
+| mst k=5 | 29.4 |
+| mst k=10 | 27.1 |
+| dendrogram k=2 | 31.6 |
+| dendrogram k=5 | 30.3 |
+| dendrogram k=10 | 27.9 |
+| condensed k=2 | 31.5 |
+| condensed k=5 | 30.3 |
+| condensed k=10 | 28.0 |
+| hdbscan k=2 | 31.9 |
+| hdbscan k=5 | 31.4 |
+| hdbscan k=10 | 28.3 |
+| kmeans | 5.59 |
 
 ### 6 threads
 
 | workload | n = 10000 |
 |---|---|
-| build | 0.695504 |
-| knn | 0.100789 |
-| radius | 0.142516 |
-| dbscan | 2.94 |
-| mst k=2 | 8.25 |
-| mst k=5 | 7.78 |
-| mst k=10 | 7.36 |
-| dendrogram k=2 | 8.60 |
-| dendrogram k=5 | 8.44 |
-| dendrogram k=10 | 8.19 |
-| condensed k=2 | 8.61 |
-| condensed k=5 | 8.40 |
-| condensed k=10 | 8.10 |
-| hdbscan k=2 | 8.57 |
-| hdbscan k=5 | 8.49 |
-| hdbscan k=10 | 8.19 |
-| kmeans | 1.04 |
+| build | 0.617318 |
+| knn | 0.111067 |
+| radius | 0.140240 |
+| dbscan | 2.49 |
+| mst k=2 | 7.84 |
+| mst k=5 | 7.60 |
+| mst k=10 | 7.21 |
+| dendrogram k=2 | 8.50 |
+| dendrogram k=5 | 8.14 |
+| dendrogram k=10 | 7.85 |
+| condensed k=2 | 8.46 |
+| condensed k=5 | 8.27 |
+| condensed k=10 | 7.83 |
+| hdbscan k=2 | 8.71 |
+| hdbscan k=5 | 8.54 |
+| hdbscan k=10 | 7.97 |
+| kmeans | 1.17 |
 
 ## 4-D
 
@@ -173,45 +173,45 @@ Every row is cumulative: it is timed **from the raw dataset to the algorithm's r
 
 | workload | n = 10000 |
 |---|---|
-| build | 0.744544 |
-| knn | 0.802636 |
-| radius | 0.668637 |
-| dbscan | 7.59 |
-| mst k=2 | 58.4 |
-| mst k=5 | 54.2 |
-| mst k=10 | 49.3 |
-| dendrogram k=2 | 59.5 |
-| dendrogram k=5 | 55.3 |
-| dendrogram k=10 | 49.0 |
-| condensed k=2 | 59.0 |
-| condensed k=5 | 55.0 |
-| condensed k=10 | 49.2 |
-| hdbscan k=2 | 59.8 |
-| hdbscan k=5 | 55.1 |
-| hdbscan k=10 | 49.1 |
-| kmeans | 5.54 |
+| build | 0.688816 |
+| knn | 0.916797 |
+| radius | 0.659442 |
+| dbscan | 6.78 |
+| mst k=2 | 55.8 |
+| mst k=5 | 52.3 |
+| mst k=10 | 48.0 |
+| dendrogram k=2 | 56.5 |
+| dendrogram k=5 | 52.7 |
+| dendrogram k=10 | 48.9 |
+| condensed k=2 | 55.9 |
+| condensed k=5 | 52.7 |
+| condensed k=10 | 49.0 |
+| hdbscan k=2 | 56.3 |
+| hdbscan k=5 | 53.1 |
+| hdbscan k=10 | 49.0 |
+| kmeans | 7.77 |
 
 ### 6 threads
 
 | workload | n = 10000 |
 |---|---|
-| build | 0.737309 |
-| knn | 0.210015 |
-| radius | 0.129315 |
-| dbscan | 2.91 |
-| mst k=2 | 14.1 |
-| mst k=5 | 15.0 |
-| mst k=10 | 13.0 |
-| dendrogram k=2 | 14.8 |
-| dendrogram k=5 | 14.7 |
-| dendrogram k=10 | 13.7 |
-| condensed k=2 | 15.8 |
-| condensed k=5 | 15.4 |
-| condensed k=10 | 13.0 |
-| hdbscan k=2 | 14.3 |
-| hdbscan k=5 | 15.2 |
-| hdbscan k=10 | 12.9 |
-| kmeans | 1.41 |
+| build | 0.654094 |
+| knn | 0.174450 |
+| radius | 0.115771 |
+| dbscan | 2.50 |
+| mst k=2 | 12.6 |
+| mst k=5 | 12.0 |
+| mst k=10 | 10.9 |
+| dendrogram k=2 | 13.3 |
+| dendrogram k=5 | 12.7 |
+| dendrogram k=10 | 11.5 |
+| condensed k=2 | 13.2 |
+| condensed k=5 | 12.7 |
+| condensed k=10 | 11.5 |
+| hdbscan k=2 | 13.5 |
+| hdbscan k=5 | 12.9 |
+| hdbscan k=10 | 11.7 |
+| kmeans | 1.49 |
 
 ## 10-D
 
@@ -219,45 +219,45 @@ Every row is cumulative: it is timed **from the raw dataset to the algorithm's r
 
 | workload | n = 10000 |
 |---|---|
-| build | 0.920937 |
-| knn | 14.0 |
-| radius | 0.931731 |
-| dbscan | 10.2 |
-| mst k=2 | 539 |
-| mst k=5 | 494 |
-| mst k=10 | 431 |
-| dendrogram k=2 | 555 |
-| dendrogram k=5 | 496 |
-| dendrogram k=10 | 436 |
-| condensed k=2 | 550 |
-| condensed k=5 | 498 |
-| condensed k=10 | 427 |
-| hdbscan k=2 | 556 |
-| hdbscan k=5 | 484 |
-| hdbscan k=10 | 421 |
-| kmeans | 13.5 |
+| build | 0.878515 |
+| knn | 14.2 |
+| radius | 0.885107 |
+| dbscan | 9.58 |
+| mst k=2 | 516 |
+| mst k=5 | 466 |
+| mst k=10 | 414 |
+| dendrogram k=2 | 513 |
+| dendrogram k=5 | 461 |
+| dendrogram k=10 | 413 |
+| condensed k=2 | 515 |
+| condensed k=5 | 467 |
+| condensed k=10 | 419 |
+| hdbscan k=2 | 515 |
+| hdbscan k=5 | 464 |
+| hdbscan k=10 | 412 |
+| kmeans | 12.9 |
 
 ### 6 threads
 
 | workload | n = 10000 |
 |---|---|
-| build | 0.914401 |
-| knn | 2.49 |
-| radius | 0.165380 |
-| dbscan | 4.08 |
-| mst k=2 | 117 |
-| mst k=5 | 102 |
-| mst k=10 | 87.9 |
-| dendrogram k=2 | 124 |
-| dendrogram k=5 | 104 |
-| dendrogram k=10 | 89.0 |
-| condensed k=2 | 118 |
-| condensed k=5 | 103 |
-| condensed k=10 | 89.0 |
-| hdbscan k=2 | 119 |
-| hdbscan k=5 | 104 |
-| hdbscan k=10 | 89.1 |
-| kmeans | 2.80 |
+| build | 0.864045 |
+| knn | 2.53 |
+| radius | 0.154933 |
+| dbscan | 3.55 |
+| mst k=2 | 106 |
+| mst k=5 | 93.5 |
+| mst k=10 | 81.7 |
+| dendrogram k=2 | 107 |
+| dendrogram k=5 | 94.2 |
+| dendrogram k=10 | 82.5 |
+| condensed k=2 | 107 |
+| condensed k=5 | 94.1 |
+| condensed k=10 | 82.5 |
+| hdbscan k=2 | 107 |
+| hdbscan k=5 | 94.1 |
+| hdbscan k=10 | 82.5 |
+| kmeans | 2.66 |
 
 ## Capped rows, 5 000 samples
 
@@ -267,21 +267,21 @@ The single-tree MST is quadratic in the sample count and KMedoids builds a full 
 
 | dim | mst_single k=2 | kmedoids |
 |---|---|---|
-| 1 | 28.2 | 243 |
-| 2 | 15.2 | 205 |
-| 3 | 27.3 | 219 |
-| 4 | 53.4 | 206 |
-| 10 | 283 | 222 |
+| 1 | 26.1 | 233 |
+| 2 | 16.3 | 207 |
+| 3 | 38.2 | 200 |
+| 4 | 65.4 | 209 |
+| 10 | 267 | 215 |
 
 ### 6 threads
 
 | dim | mst_single k=2 | kmedoids |
 |---|---|---|
-| 1 | 28.1 | 78.0 |
-| 2 | 14.1 | 75.4 |
-| 3 | 25.9 | 77.0 |
-| 4 | 49.7 | 74.8 |
-| 10 | 245 | 71.6 |
+| 1 | 24.4 | 73.1 |
+| 2 | 15.2 | 70.3 |
+| 3 | 35.0 | 68.7 |
+| 4 | 59.3 | 66.0 |
+| 10 | 218 | 65.5 |
 
 ## What this replaced
 

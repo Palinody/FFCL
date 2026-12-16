@@ -12,6 +12,8 @@
 #include "ffcl/benchmark/Cell.hpp"
 #include "ffcl/benchmark/Dataset.hpp"
 
+#include "ffcl/common/Views.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -68,6 +70,19 @@ inline auto fixed_init_indices(std::size_t count, std::size_t n_samples) -> std:
         indices[index] = (index * 1237 + 11) % n_samples;
     }
     return indices;
+}
+
+// Those positions as coordinates: the feature rows of the fixed indices, flattened row-major. This is
+// the shape KMeans' centroids initializer returns, and KMedoids takes the indices directly.
+template <samples_view Samples>
+inline auto fixed_init_rows(const Samples& samples, std::size_t count) -> std::vector<feature_type_t<Samples>> {
+    auto rows = std::vector<feature_type_t<Samples>>{};
+    rows.reserve(count * n_features(samples));
+    for (const auto index : fixed_init_indices(count, n_samples(samples))) {
+        const auto features = row(samples, index);
+        rows.insert(rows.end(), features.begin(), features.end());
+    }
+    return rows;
 }
 
 struct Measurement {
