@@ -19,7 +19,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # Both released lines. A feature branch gets its run from the pull request that targets one of
+    # them, which is where the matrix is worth paying for.
+    branches: [main, ffcl-gcc16]
   pull_request:
   schedule:
     - cron: "0 3 * * 1"
