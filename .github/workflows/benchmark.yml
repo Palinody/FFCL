@@ -1,0 +1,547 @@
+# The benchmark jobs, in CI.
+#
+# These live in their own workflow because they need triggers the correctness matrix must not have: a
+# run when a label is added, and a nightly cron. Folding them into ci.yml would have re-run every
+# correctness job on every label edit and every night.
+#
+# What a shared runner can and cannot tell us.
+#
+# GitHub's free runners are four vCPU (three or four on macOS), shared, with no control over the CPU
+# governor, and the x86 fleet mixes Xeon and EPYC hosts. Absolute milliseconds are therefore not
+# comparable across runs, and not even across two jobs on the same day. What does survive is a ratio
+# between two measurements taken minutes apart in the same job, on the same host, alternating. Every
+# job below measures a baseline and a candidate that way and reports candidate ÷ baseline. Nothing is
+# ever compared against a number stored in a file.
+#
+# Threads are clamped to what the host has: the matrix asks for one and six threads, and a four-vCPU
+# runner runs the six-thread rows at four, on both sides, with the width recorded in the report.
+#
+# Expected wall time.
+#   benchmark-ffcl        ~10 min on the x86 runner, ~15 on macOS: two builds of about two minutes,
+#                         the datasets in under one, and 684 cell runs (114 cells, two sides, three
+#                         repetitions) at four in parallel.
+#   benchmark-references  ~15 min warm, ~60-75 min cold. The measurement is 915 cell runs, but the
+#                         FFCL baseline is shared by every library, so it is about 300 runs per
+#                         repetition. Kokkos and ArborX are the cold half: 30-45 min from scratch,
+#                         cached on the hash of install_references.sh, so only the first run of a
+#                         change to that script pays for them.
+#   Both are well inside the 360 min job limit; the explicit timeout-minutes is there so a hung build
+#                         fails in an hour rather than in six. The figures are extrapolated from a
+#                         six-core desktop measured at 3 min 25 s (FFCL) and 1 min 4 s per repetition
+#                         (references, ArborX excluded), not from a runner.
+#
+# A note on the cron. GitHub only fires `schedule` for the workflow on the repository's default branch,
+# so the nightly here runs for `main`. `ffcl-gcc16` carries the same workflow but its cron is inert
+# until that branch becomes the default; its pull requests are benchmarked normally.
+#
+# The Linux rows run in the official `gcc:16` container on `ubuntu-24.04`, the same image the
+# correctness matrix uses, so the benchmark and the tests build with one compiler. macOS uses the
+# Xcode clang and libc++ with libomp from Homebrew, like the macOS correctness job.
+#
+# Nothing here fails the pull request on a regression. A four-vCPU shared runner cannot be a gate: the
+# report is the deliverable, and a cell above 1.05x is flagged, not enforced.
+
+name: Benchmark
+
+on:
+  pull_request:
+    # `labeled` is what makes the `performance` label start the reference job without a new push.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  schedule:
+    # Nightly, so a regression that slipped through a pull request is caught within a day. The run
+    # compares the default branch against itself as it stood 24 hours earlier.
+    - cron: "17 4 * * *"
+
+concurrency:
+  group: benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # The dataset generator needs numpy, scikit-learn and pandas; the compiler and the build tools come
+  # from the gcc:16 image through ci/install-toolchain.sh.
+  PYTHON_PACKAGES: python3-numpy python3-sklearn python3-pandas
+  # The CI matrix: three dimensions, one and six threads (clamped at run time), 10 000 samples plus
+  # the 5 000 the quadratic rows are capped at. Small enough for four vCPUs, wide enough that a change
+  # to one kernel shows up somewhere.
+  FFCL_MATRIX_DIMS: "2,3,4"
+  FFCL_MATRIX_THREADS: "1,6"
+  FFCL_MATRIX_KS: "2,5,10"
+  # The runs are back to back, so the core never idles long enough to downclock.
+  FFCL_SPIN_SECONDS: "0.2"
+
+jobs:
+  # --- FFCL against itself: base branch against pull request head -----------------------------------------
+  #
+  # One definition, three runners. The ratios are only comparable within an architecture, so each row
+  # posts its own comment and says so.
+  benchmark-ffcl:
+    name: ffcl / ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    # The arm64 Linux runner is the one this workflow could not be tried on before it was written, so
+    # it is advisory until it has passed once. It is not dropped: aarch64 is the audit's untested
+    # platform and this is the run that closes it.
+    continue-on-error: ${{ matrix.soft }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: x86_64-linux
+            container: gcc:16
+            soft: false
+          - os: ubuntu-24.04-arm
+            arch: arm64-linux
+            container: gcc:16
+            soft: true
+          - os: macos-latest
+            arch: arm64-macos
+            container: ""
+            soft: false
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Install the toolchain
+        if: runner.os == 'Linux'
+        run: |
+          ./ci/install-toolchain.sh g++
+          apt-get install -y --no-install-recommends $PYTHON_PACKAGES
+      - name: Install libomp
+        if: runner.os == 'macOS'
+        run: brew install libomp
+
+      - name: Check out the head
+        uses: actions/checkout@v4
+        with:
+          path: head
+          fetch-depth: 0
+      - name: Resolve the base revision
+        id: base
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "ref=${{ github.event.pull_request.base.sha }}" >>"$GITHUB_OUTPUT"
+          else
+            # Nightly: the default branch as it stood a day ago, so the run covers everything that
+            # landed since the last one. A repository younger than a day falls back to the parent.
+            sha="$(git -C head rev-list -1 --before='24 hours ago' HEAD || true)"
+            [ -n "$sha" ] || sha="$(git -C head rev-parse HEAD~1)"
+            echo "ref=$sha" >>"$GITHUB_OUTPUT"
+          fi
+      - name: Check out the base
+        uses: actions/checkout@v4
+        with:
+          path: base
+          ref: ${{ steps.base.outputs.ref }}
+          fetch-depth: 0
+
+      # The x86 fleet is mixed, so a surprising number needs the host it came from next to it.
+      - name: Record the host
+        run: |
+          {
+            echo "arch:   ${{ matrix.arch }}"
+            echo "host:   $(lscpu 2>/dev/null | grep -m1 'Model name' || sysctl -n machdep.cpu.brand_string)"
+            echo "cpus:   $(nproc 2>/dev/null || sysctl -n hw.ncpu)"
+            echo "flags:  -O3 -march=native (FFCL_NATIVE_ARCH=ON; the binary runs on this host only)"
+            echo "kernel: $(uname -sr)"
+          } | tee "$RUNNER_TEMP/host.txt"
+
+      - name: Python for the datasets
+        id: python
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            python3 -m venv "$RUNNER_TEMP/venv"
+            "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet --upgrade pip
+            "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet numpy scikit-learn pandas
+            echo "python=$RUNNER_TEMP/venv/bin/python" >>"$GITHUB_OUTPUT"
+          else
+            echo "python=python3" >>"$GITHUB_OUTPUT"
+          fi
+
+      # Generated once and shared by both checkouts: the datasets are 7 files per (n, dim) and the two
+      # sides must read byte-identical inputs.
+      - name: Generate the datasets
+        run: |
+          for n in 10000 5000; do
+            for d in 2 3 4; do
+              FFCL_MAKE_MNIST=0 FFCL_N_SAMPLES="$n" FFCL_N_FEATURES="$d" \
+                FFCL_DATASETS_ROOT="$RUNNER_TEMP/datasets/datasets_n${n}_${d}d" \
+                "${{ steps.python.outputs.python }}" head/benchmark/scripts/MakeClusteringDatasets.py >/dev/null
+            done
+          done
+
+      # Cache both build trees. The key is the source hash of the side it belongs to, so a cache is
+      # never reused across a change to that side's sources; the restore key picks the newest older
+      # cache and lets CMake work out what actually changed.
+      - name: Cache the base build
+        uses: actions/cache@v4
+        with:
+          path: base/benchmark/build
+          key: bench-${{ matrix.arch }}-base-${{ hashFiles('base/include/**', 'base/src/**', 'base/benchmark/**', 'base/CMakeLists.txt', 'base/cmake/**') }}
+          restore-keys: bench-${{ matrix.arch }}-base-
+      - name: Cache the head build
+        uses: actions/cache@v4
+        with:
+          path: head/benchmark/build
+          key: bench-${{ matrix.arch }}-head-${{ hashFiles('head/include/**', 'head/src/**', 'head/benchmark/**', 'head/CMakeLists.txt', 'head/cmake/**') }}
+          restore-keys: bench-${{ matrix.arch }}-head-
+
+      # The two sides are built with the same compiler and the same flags, or the ratio measures the
+      # toolchain instead of the code. macOS keeps its own clang and takes libomp from Homebrew.
+      - name: Configure and build the base
+        run: |
+          extra=""
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            export CXX=g++ CC=gcc
+          else
+            extra="-DOpenMP_ROOT=$(brew --prefix libomp)"
+          fi
+          cmake -S base -B base/benchmark/build -G Ninja -DMODE=benchmark -DCMAKE_BUILD_TYPE=Release \
+            -DTHREADS_ENABLED=true -DFFCL_NATIVE_ARCH=ON $extra
+          cmake --build base/benchmark/build -j "$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
+
+      - name: Configure and build the head
+        run: |
+          extra=""
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            export CXX=g++ CC=gcc
+          else
+            extra="-DOpenMP_ROOT=$(brew --prefix libomp)"
+          fi
+          cmake -S head -B head/benchmark/build -G Ninja -DMODE=benchmark -DCMAKE_BUILD_TYPE=Release \
+            -DTHREADS_ENABLED=true -DFFCL_NATIVE_ARCH=ON $extra
+          cmake --build head/benchmark/build -j "$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
+
+      # The head's scripts drive the run: they are the ones the pull request is proposing. The base
+      # only contributes its binary, so a cell the base does not know about fails on that side and is
+      # reported as a dash rather than taking the job down.
+      - name: Run the pairs
+        env:
+          FFCL_DATASETS_ROOT: ${{ runner.temp }}/datasets
+        run: |
+          "${{ steps.python.outputs.python }}" head/benchmark/scripts/matrix.py pairs-ffcl \
+            >"$RUNNER_TEMP/pairs.txt"
+          FFCL_JOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu)" \
+            head/benchmark/scripts/run_pairs.sh base/benchmark/build head/benchmark/build \
+            "$RUNNER_TEMP/pairs.txt" "$RUNNER_TEMP/out" 3
+
+      - name: Render the report
+        if: always()
+        run: |
+          {
+            echo "<!-- ffcl-benchmark:${{ matrix.arch }} -->"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/host.txt" 2>/dev/null || echo "host: unknown (the run failed before it was recorded)"
+            echo '```'
+            echo
+            echo "**Ratios are comparable within ${{ matrix.arch }} only.** A different architecture,"
+            echo "or a different host in the same architecture, moves the absolute milliseconds by more"
+            echo "than the code does. \`head ÷ base\`: below 1.00 is faster, above 1.05 is flagged."
+            echo
+            "${{ steps.python.outputs.python }}" head/benchmark/scripts/compare_tables.py \
+              --out "$RUNNER_TEMP/out" --pairs "$RUNNER_TEMP/out/pairs.effective" --mode ffcl \
+              --title "FFCL benchmark, ${{ matrix.arch }}" \
+              --json "$RUNNER_TEMP/out/summary.json" || true
+          } >"$RUNNER_TEMP/report.md"
+          cat "$RUNNER_TEMP/report.md" >>"$GITHUB_STEP_SUMMARY"
+
+      # Sticky: the marker is what makes this an update of the previous run instead of a new comment
+      # on every push. One marker per architecture, so the three rows do not overwrite each other.
+      - name: Post the sticky comment
+        if: >-
+          always() && github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/github-script@v7
+        env:
+          REPORT: ${{ runner.temp }}/report.md
+          MARKER: "<!-- ffcl-benchmark:${{ matrix.arch }} -->"
+          ARCH: ${{ matrix.arch }}
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = process.env.MARKER;
+            let report = '';
+            try {
+              report = fs.readFileSync(process.env.REPORT, 'utf8');
+            } catch (error) {
+              report = `${marker}\n#### FFCL benchmark, ${process.env.ARCH}\n\nThe run did not produce a report; see the job log.`;
+            }
+            const body = report.startsWith(marker) ? report : `${marker}\n${report}`;
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+              per_page: 100,
+            });
+            const existing = comments.find((comment) => comment.body && comment.body.startsWith(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }
+
+  # --- FFCL against the reference libraries ---------------------------------------------------------------
+  #
+  # x86 only: building Kokkos and ArborX for arm64 is not worth the time, and the architecture story is
+  # told by the FFCL job above.
+  #
+  # Which libraries are built is decided in two steps, and the log prints both so it is obvious why a
+  # library was or was not measured:
+  #   1. the paths the pull request touches, mapped to the workloads they can move;
+  #   2. the `bench:` labels, which override the mapping: `bench:none` beats everything, `bench:all`
+  #      beats the individual `bench:<library>` labels, and those beat the paths.
+  benchmark-references:
+    name: references
+    runs-on: ubuntu-24.04
+    container: gcc:16
+    timeout-minutes: 90
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'pull_request' &&
+       contains(github.event.pull_request.labels.*.name, 'performance') &&
+       !contains(github.event.pull_request.labels.*.name, 'bench:none'))
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install the toolchain
+        run: |
+          ./ci/install-toolchain.sh g++
+          apt-get install -y --no-install-recommends $PYTHON_PACKAGES \
+            libflann-dev liblz4-dev libarmadillo-dev libensmallen-dev libblas-dev liblapack-dev \
+            python3-venv
+
+      - name: Choose the libraries
+        id: select
+        env:
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          all="arborx pico flann nanoflann pdbscan wangyiqiu clustering eleobert mlpack sklearn"
+
+          # What the paths ask for. A nightly run has no pull request to diff, so it takes everything.
+          by_path=""
+          changed=""
+          if [ -z "$BASE_SHA" ]; then
+            by_path="$all"
+          else
+            changed="$(git diff --name-only "$BASE_SHA"...HEAD || true)"
+          fi
+          add() { by_path="$by_path $*"; }
+          if printf '%s\n' "$changed" | grep -qE '^(include/ffcl/search/|include/ffcl/datastruct/tree/)'; then
+            add pico nanoflann flann arborx
+          fi
+          if printf '%s\n' "$changed" | grep -qE '^(include/ffcl/dbscan/|include/ffcl/datastruct/grid/)'; then
+            add pdbscan arborx wangyiqiu clustering eleobert
+          fi
+          if printf '%s\n' "$changed" | grep -qE '^(include/ffcl/hdbscan/|include/ffcl/datastruct/graph/)'; then
+            add arborx wangyiqiu clustering
+          fi
+          if printf '%s\n' "$changed" | grep -qE '^include/ffcl/kmeans/'; then
+            add mlpack sklearn clustering
+          fi
+          if printf '%s\n' "$changed" | grep -qE '^include/ffcl/kmedoids/'; then
+            add mlpack sklearn
+          fi
+          # Anything that can move every workload, including the benchmark harness itself.
+          if printf '%s\n' "$changed" | grep -qE '^(include/ffcl/common/|CMakeLists.txt|cmake/|benchmark/|benchmark_references/)'; then
+            by_path="$all"
+          fi
+          by_path="$(printf '%s\n' $by_path | sort -u | paste -sd, -)"
+
+          # What the labels ask for.
+          by_label=""
+          if printf '%s' "$LABELS" | grep -q 'bench:all'; then
+            by_label="$all"
+          else
+            for label in $LABELS; do
+              case "$label" in
+                bench:pico | bench:arborx | bench:flann | bench:nanoflann | bench:pdbscan | \
+                  bench:wangyiqiu | bench:clustering | bench:eleobert | bench:mlpack | bench:sklearn)
+                  by_label="$by_label ${label#bench:}"
+                  ;;
+              esac
+            done
+          fi
+          by_label="$(printf '%s\n' $by_label | sort -u | paste -sd, -)"
+
+          selected="${by_label:-$by_path}"
+          echo "path filter:  ${by_path:-none}"
+          echo "labels:       ${by_label:-none}"
+          echo "selected:     ${selected:-none}"
+          echo "libs=$selected" >>"$GITHUB_OUTPUT"
+          echo "hash=$(printf '%s' "$selected" | sha256sum | cut -c1-12)" >>"$GITHUB_OUTPUT"
+
+      # The clones, the Kokkos/ArborX install prefix, the Python environment and the reference build
+      # tree. Keyed on the install script, because that is where the pinned revisions live: a change to
+      # it is the only thing that can invalidate a clone. The selection is part of the key too, so a
+      # KMeans-only run does not evict the ArborX cache.
+      - name: Cache the reference libraries
+        uses: actions/cache@v4
+        with:
+          path: |
+            benchmark_references/ArborX
+            benchmark_references/kokkos
+            benchmark_references/mlpack
+            benchmark_references/nanoflann
+            benchmark_references/pico_tree
+            benchmark_references/dbscan
+            benchmark_references/hdbscan
+            benchmark_references/clustering
+            benchmark_references/citor
+            benchmark_references/eleobert
+            benchmark_references/install
+            benchmark_references/.venv
+            benchmark_references/build
+          key: refs-${{ hashFiles('benchmark_references/scripts/install_references.sh') }}-${{ steps.select.outputs.hash }}
+          restore-keys: |
+            refs-${{ hashFiles('benchmark_references/scripts/install_references.sh') }}-
+            refs-
+
+      - name: Install the reference libraries
+        env:
+          LIBS: ${{ steps.select.outputs.libs }}
+        run: |
+          if [ -z "$LIBS" ]; then
+            echo "no library selected; nothing to install"
+            exit 0
+          fi
+          ./benchmark_references/scripts/install_references.sh --only "$LIBS" -j "$(nproc)"
+
+      - name: Configure and build the reference adapters
+        env:
+          LIBS: ${{ steps.select.outputs.libs }}
+        run: |
+          # Every option is passed explicitly: the build directory is cached, so an option left over
+          # from a previous selection would otherwise stay on.
+          flags=""
+          for library in arborx nanoflann flann pico_tree mlpack clustering eleobert; do
+            label="$library"
+            [ "$library" = "pico_tree" ] && label=pico
+            case ",$LIBS," in
+              *",$label,"*) flags="$flags -DREFBENCH_${library^^}=ON" ;;
+              *) flags="$flags -DREFBENCH_${library^^}=OFF" ;;
+            esac
+          done
+          cmake -S benchmark_references -B benchmark_references/build -G Ninja $flags
+          cmake --build benchmark_references/build -j "$(nproc)"
+
+      - name: Configure and build the FFCL benchmark
+        run: |
+          export CXX=g++ CC=gcc
+          cmake -S . -B benchmark/build -G Ninja -DMODE=benchmark -DCMAKE_BUILD_TYPE=Release \
+            -DTHREADS_ENABLED=true -DFFCL_NATIVE_ARCH=ON
+          cmake --build benchmark/build -j "$(nproc)"
+
+      - name: Generate the datasets
+        run: |
+          for n in 10000 5000; do
+            for d in 2 3 4; do
+              FFCL_MAKE_MNIST=0 FFCL_N_SAMPLES="$n" FFCL_N_FEATURES="$d" \
+                FFCL_DATASETS_ROOT="$RUNNER_TEMP/datasets/datasets_n${n}_${d}d" \
+                python3 benchmark/scripts/MakeClusteringDatasets.py >/dev/null
+            done
+          done
+
+      # The previous run's ratios, so the comment can say what moved. A cache entry per run, with
+      # restore-keys picking the newest older one: the store is a cache, not a database, and on a pull
+      # request it is scoped to that pull request, which is the comparison a reviewer wants anyway.
+      - name: Restore the previous ratios
+        uses: actions/cache/restore@v4
+        with:
+          path: benchmark_references/bin/results/ci
+          key: refs-results-${{ github.run_id }}
+          restore-keys: refs-results-
+
+      - name: Run the pairs
+        env:
+          LIBS: ${{ steps.select.outputs.libs }}
+          FFCL_DATASETS_ROOT: ${{ runner.temp }}/datasets
+        run: |
+          if [ -z "$LIBS" ]; then
+            echo "no library selected; skipping the measurement"
+            exit 0
+          fi
+          FFCL_MATRIX_LIBRARIES="$LIBS" python3 benchmark/scripts/matrix.py pairs-refs \
+            >"$RUNNER_TEMP/pairs.txt"
+          FFCL_JOBS="$(nproc)" \
+            benchmark/scripts/run_pairs.sh benchmark/build benchmark_references/build \
+            "$RUNNER_TEMP/pairs.txt" "$RUNNER_TEMP/out" 3
+
+      - name: Render the report
+        if: always()
+        env:
+          LIBS: ${{ steps.select.outputs.libs }}
+        run: |
+          {
+            echo "<!-- refs-benchmark -->"
+            echo "#### FFCL against the reference libraries"
+            echo
+            echo '```'
+            lscpu | grep -m1 'Model name' || true
+            echo "flags: -O3 -march=native"
+            echo "libraries: ${LIBS:-none}"
+            echo '```'
+            echo
+            echo "\`library ÷ ffcl\`: below 1.00 means the library is faster. Ratios are measured in this"
+            echo "job only, against an FFCL built and run in the same session."
+            echo
+            mkdir -p benchmark_references/bin/results/ci
+            python3 benchmark/scripts/compare_tables.py \
+              --out "$RUNNER_TEMP/out" --pairs "$RUNNER_TEMP/out/pairs.effective" --mode refs \
+              --title "FFCL against the references" \
+              --previous benchmark_references/bin/results/ci/summary.json \
+              --json benchmark_references/bin/results/ci/summary.json || true
+          } >"$RUNNER_TEMP/report.md"
+          cat "$RUNNER_TEMP/report.md" >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Store the ratios for the next run
+        uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: benchmark_references/bin/results/ci
+          key: refs-results-${{ github.run_id }}
+
+      - name: Post the sticky comment
+        if: >-
+          always() && github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/github-script@v7
+        env:
+          REPORT: ${{ runner.temp }}/report.md
+          MARKER: "<!-- refs-benchmark -->"
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = process.env.MARKER;
+            let report = '';
+            try {
+              report = fs.readFileSync(process.env.REPORT, 'utf8');
+            } catch (error) {
+              report = `${marker}\n#### FFCL against the reference libraries\n\nThe run did not produce a report; see the job log.`;
+            }
+            const body = report.startsWith(marker) ? report : `${marker}\n${report}`;
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+              per_page: 100,
+            });
+            const existing = comments.find((comment) => comment.body && comment.body.startsWith(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }

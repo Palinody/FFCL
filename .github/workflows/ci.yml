@@ -1,0 +1,284 @@
+name: CI
+
+# The matrix of the audit, on GitHub's hosted runners. Nothing here is a benchmark: the timing tables
+# are measured on a quiet machine, not on a shared virtual one.
+#
+# Where the compilers come from.
+#   - g++ 11, 13, 15 and 16 run in the official `gcc:N` containers. The tag pins the exact compiler, the
+#     images are published for amd64 and arm64 (so the same rows can be run on `ubuntu-24.04-arm`), and
+#     the ubuntu-toolchain-r/test PPA is not needed: its package set for a given release changes and
+#     lags behind a new GCC. If a `gcc:16` tag is not published yet, `gcc:15` covers the same rows.
+#   - clang 21 comes from apt.llvm.org on the ubuntu-24.04 runner, which already has git, cmake, ninja
+#     and python3. The audit's own image used the same packages.
+#   - macOS uses the Xcode clang and libc++ with libomp from Homebrew.
+#   - Windows uses MSVC. It is the one platform this workflow could not be tried on before it was
+#     written, so the job is advisory (`continue-on-error`) until it has passed once.
+#
+# The build directories are cached, keyed on the compiler and the sources, so a push rebuilds only the
+# translation units it changed.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 3 * * 1"
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CMAKE_BUILD_PARALLEL_LEVEL: 4
+
+jobs:
+  # -----------------------------------------------------------------------------------------------------------------
+  #  g++ 11, 13, 15 and 16 on the C++17 branch, plus the Debug, no-validation and install rows
+  # -----------------------------------------------------------------------------------------------------------------
+  gcc:
+    name: gcc / ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc-11
+            image: gcc:11
+            args: -DCMAKE_BUILD_TYPE=Release -DTHREADS_ENABLED=true
+          - name: gcc-13
+            image: gcc:13
+            args: -DCMAKE_BUILD_TYPE=Release -DTHREADS_ENABLED=true
+          - name: gcc-15
+            image: gcc:15
+            args: -DCMAKE_BUILD_TYPE=Release -DTHREADS_ENABLED=true
+          - name: gcc-16
+            image: gcc:16
+            args: -DCMAKE_BUILD_TYPE=Release -DTHREADS_ENABLED=true
+            install-check: true
+          - name: gcc-16-debug
+            image: gcc:16
+            args: -DCMAKE_BUILD_TYPE=Debug -DTHREADS_ENABLED=true
+          - name: gcc-16-novalidate
+            image: gcc:16
+            args: -DCMAKE_BUILD_TYPE=Release -DFFCL_VALIDATE_INPUT=OFF
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain
+        run: ./ci/install-toolchain.sh g++
+
+      - uses: actions/cache@v4
+        with:
+          path: build-ci
+          key: ${{ runner.os }}-${{ matrix.name }}-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'test/**') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.name }}-
+
+      - name: Configure
+        run: cmake -S . -B build-ci -G Ninja -DMODE=gtest -DCMAKE_CXX_COMPILER=g++ ${{ matrix.args }}
+
+      - name: Build
+        run: cmake --build build-ci
+
+      - name: Test
+        run: ctest --test-dir build-ci --output-on-failure -j 4
+
+      - name: Install and build a find_package consumer
+        if: matrix.install-check
+        run: CXX=g++ ./scripts/check-install.sh -DTHREADS_ENABLED=true
+
+  # -----------------------------------------------------------------------------------------------------------------
+  #  clang 21, with libstdc++ and with libc++, and the sanitizer run
+  # -----------------------------------------------------------------------------------------------------------------
+  clang:
+    name: clang / ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: clang-21
+            libcxx: false
+            args: -DCMAKE_BUILD_TYPE=Release -DTHREADS_ENABLED=true
+            install-check: true
+          - name: clang-21-libcxx
+            libcxx: true
+            args: -DCMAKE_BUILD_TYPE=Release -DTHREADS_ENABLED=true -DCMAKE_CXX_FLAGS=-stdlib=libc++
+          - name: clang-21-asan-ubsan
+            libcxx: true
+            args: -DCMAKE_BUILD_TYPE=Release -DFFCL_SANITIZE=address,undefined -DCMAKE_CXX_FLAGS=-stdlib=libc++
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain
+        run: ./ci/install-toolchain.sh clang++-21 ${{ matrix.libcxx && 'libcxx' || '' }}
+
+      - uses: actions/cache@v4
+        with:
+          path: build-ci
+          key: ${{ runner.os }}-${{ matrix.name }}-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'test/**') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.name }}-
+
+      - name: Configure
+        run: >-
+          cmake -S . -B build-ci -G Ninja -DMODE=gtest -DCMAKE_CXX_COMPILER=clang++-21 ${{ matrix.args }}
+
+      - name: Build
+        run: cmake --build build-ci
+
+      - name: Test
+        run: ctest --test-dir build-ci --output-on-failure -j 4
+
+      - name: Install and build a find_package consumer
+        if: matrix.install-check
+        run: CXX=clang++-21 ./scripts/check-install.sh -DTHREADS_ENABLED=true
+
+  # -----------------------------------------------------------------------------------------------------------------
+  #  The four build types, with the flag check per type
+  # -----------------------------------------------------------------------------------------------------------------
+  build-types:
+    name: build types
+    runs-on: ubuntu-24.04
+    container: gcc:16
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain
+        run: ./ci/install-toolchain.sh g++
+
+      - uses: actions/cache@v4
+        with:
+          path: build-check-*
+          key: ${{ runner.os }}-build-types-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'test/**') }}
+          restore-keys: |
+            ${{ runner.os }}-build-types-
+
+      - name: Configure, build and check every build type
+        run: CXX=g++ ./scripts/check-build-types.sh
+
+  # -----------------------------------------------------------------------------------------------------------------
+  #  Formatting: the whole tree, clang-format 23
+  # -----------------------------------------------------------------------------------------------------------------
+  format:
+    name: clang-format 23
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install clang-format 23
+        run: |
+          pipx install clang-format==23.1.5
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Check the tree
+        run: |
+          clang-format --version
+          # include/ffcl/third_party/rapidjson sets DisableFormat, so it is skipped by clang-format itself
+          git ls-files '*.hpp' '*.cpp' | xargs clang-format --dry-run --Werror
+
+  # -----------------------------------------------------------------------------------------------------------------
+  #  A one-minute fuzz smoke run from the hand-written seeds
+  # -----------------------------------------------------------------------------------------------------------------
+  fuzz:
+    name: fuzz smoke (60 s)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain
+        run: ./ci/install-toolchain.sh clang++-21
+
+      - uses: actions/cache@v4
+        with:
+          path: fuzz/build
+          key: ${{ runner.os }}-fuzz-${{ hashFiles('CMakeLists.txt', 'include/**', 'fuzz/**') }}
+          restore-keys: |
+            ${{ runner.os }}-fuzz-
+
+      - name: Configure and build the fuzz target
+        run: |
+          cmake -S . -B fuzz/build -G Ninja -DFFCL_FUZZ=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++-21
+          cmake --build fuzz/build
+
+      - name: Fuzz for a minute
+        run: |
+          mkdir -p fuzz/corpus
+          ./fuzz/build/ffcl_fuzz_clustering -max_total_time=60 fuzz/corpus fuzz/seeds
+
+  # -----------------------------------------------------------------------------------------------------------------
+  #  macOS: the Xcode clang and libc++, Release and Debug
+  # -----------------------------------------------------------------------------------------------------------------
+  macos:
+    name: macos / ${{ matrix.build_type }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        build_type: [Release, Debug]
+    steps:
+      - uses: actions/checkout@v4
+
+      # The Xcode clang has no OpenMP runtime of its own; Homebrew's libomp is the one it can use.
+      - name: Install libomp
+        run: brew install libomp
+
+      - uses: actions/cache@v4
+        with:
+          path: build-ci
+          key: ${{ runner.os }}-macos-${{ matrix.build_type }}-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'test/**') }}
+          restore-keys: |
+            ${{ runner.os }}-macos-${{ matrix.build_type }}-
+
+      - name: Configure
+        run: |
+          cmake -S . -B build-ci -G Ninja -DMODE=gtest \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DTHREADS_ENABLED=true \
+            -DOpenMP_CXX_FLAGS="-Xpreprocessor -fopenmp -I$(brew --prefix libomp)/include" \
+            -DOpenMP_CXX_LIB_NAMES=omp \
+            -DOpenMP_omp_LIBRARY="$(brew --prefix libomp)/lib/libomp.dylib"
+
+      - name: Build
+        run: cmake --build build-ci
+
+      - name: Test
+        run: ctest --test-dir build-ci --output-on-failure -j 4
+
+  # -----------------------------------------------------------------------------------------------------------------
+  #  Windows / MSVC. Advisory: see the note at the top of the file.
+  # -----------------------------------------------------------------------------------------------------------------
+  windows:
+    name: windows / msvc
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - uses: actions/cache@v4
+        with:
+          path: build-ci
+          key: ${{ runner.os }}-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'test/**') }}
+          restore-keys: |
+            ${{ runner.os }}-msvc-
+
+      - name: Configure
+        run: cmake -S . -B build-ci -G Ninja -DMODE=gtest -DCMAKE_BUILD_TYPE=Release -DTHREADS_ENABLED=true
+
+      - name: Build
+        run: cmake --build build-ci
+
+      - name: Test
+        run: ctest --test-dir build-ci --output-on-failure -j 4

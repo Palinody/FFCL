@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.14)
 
-project(ffcl)
+# The version is what `find_package(ffcl 0.1)` checks against; bump it at a release. The package had no
+# version until the install rules needed one.
+project(ffcl VERSION 0.1.0 LANGUAGES CXX)
 
 # =============================================================================
 #  FFCL
@@ -12,12 +14,13 @@ project(ffcl)
 #    benchmark/       dataset-driven measurements of FFCL
 #    benchmark_references/  the comparison against other libraries (own CMake project)
 #
-#  Every build directory lives under build/:
+#  Each part builds in a build/ directory of its own:
 #
 #    library:     cmake -B build .                        && cmake --build build
+#    install:     cmake --install build --prefix <dir>    (then find_package(ffcl) and ffcl::ffcl in your project)
 #    unit tests:  cmake -B test/build -DMODE=gtest .      && cmake --build test/build && ctest --test-dir test/build
 #    benchmark:   cmake -B benchmark/build -DMODE=benchmark . && cmake --build benchmark/build
-#                 ./benchmark/build/ffcl_benchmark all
+#                 ./benchmark/build/ffcl_benchmark cell <key>   (one cell per run; see benchmark/README.md)
 #
 #  The comparison against other libraries is a separate project in benchmark_references/.
 #
@@ -26,16 +29,23 @@ project(ffcl)
 #  from CMake's per-configuration flags. RelWithDebInfo is the usual ROS 2 / colcon build type.
 #  scripts/check-build-types.sh builds all four and checks their flags.
 #
+#  MSVC is supported through the same options, with the flags in their MSVC spelling (/W4 /WX,
+#  /std:c++17, /openmp:llvm, /O2). The Windows CI job builds and runs the tests with it.
+#
 #  Options:
 #    -DVERBOSE=true          print per-stage timings
 #    -DTHREADS_ENABLED=true  parallelise the independent loops with OpenMP
 #    -DFFCL_NATIVE_ARCH=ON   add -march=native (off by default: a binary built here must run on a
 #                            Jetson or another robot computer, not only on the build host)
 #    -DFFCL_SANITIZE=address,undefined  build the library, tests and benchmark with ASan and UBSan
-#    -DFFCL_VALIDATE_INPUT=OFF  skip the non-finite sample and query check (the caller guarantees it)
+#    -DFFCL_VALIDATE_INPUT=OFF  skip the non-finite sample and query checks and the integral
+#                               distance-overflow checks (the caller guarantees both); the shape checks
+#                               stay on
+#    -DFFCL_INSTALL=OFF      no install rules (default: on when FFCL is the top-level project)
 #
-#  The `ffcl` target carries its usage requirements: a consumer that links it gets the include
-#  directory, C++17, OpenMP and the THREADS_ENABLED / VERBOSE definitions.
+#  The `ffcl` target (also `ffcl::ffcl`) carries its usage requirements: a consumer that links it, in the same
+#  build or through the installed package, gets the include directories, C++17, OpenMP and the
+#  THREADS_ENABLED / VERBOSE / FFCL_VALIDATE_INPUT definitions.
 # =============================================================================
 
 # --- build type -------------------------------------------------------------
@@ -52,12 +62,28 @@ endif()
 option(VERBOSE "Print the per-stage timings (tree build, MST, full pipeline)" OFF)
 option(THREADS_ENABLED "Parallelise the independent loops with OpenMP" OFF)
 option(FFCL_NATIVE_ARCH "Add -march=native: the binary then only runs on the CPU it was built for" OFF)
-option(FFCL_VALIDATE_INPUT "Reject non-finite sample and query coordinates with std::invalid_argument" ON)
+option(FFCL_VALIDATE_INPUT "Reject non-finite coordinates and integral distance overflow with std::invalid_argument" ON)
+# A project that adds FFCL with add_subdirectory or FetchContent does not install it unless it asks to.
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    set(FFCL_INSTALL_DEFAULT ON)
+else()
+    set(FFCL_INSTALL_DEFAULT OFF)
+endif()
+option(FFCL_INSTALL "Generate the install rules and the ffcl CMake package" ${FFCL_INSTALL_DEFAULT})
 set(FFCL_SANITIZE "" CACHE STRING "Sanitizers to build with, e.g. 'address,undefined'. Empty: none.")
-# The optimisation level of a Release build. -O3 is the default; -Ofast is what this project used to
-# ship and is kept reachable only so the cost of the change can be re-measured. Do not use -Ofast for a
-# deployment build: it turns off IEEE NaN and infinity semantics (see the comment below).
-set(FFCL_OPTIMIZATION_FLAGS "-O3" CACHE STRING "Optimisation flags for Release builds")
+# The optimisation level of a Release build. -O3 is the default (/O2 with MSVC); -Ofast is what this
+# project used to ship and is kept reachable only so the cost of the change can be re-measured. Do not
+# use -Ofast for a deployment build: it turns off IEEE NaN and infinity semantics (see the comment
+# below).
+if(MSVC)
+    set(FFCL_OPTIMIZATION_FLAGS "/O2" CACHE STRING "Optimisation flags for Release builds")
+else()
+    set(FFCL_OPTIMIZATION_FLAGS "-O3" CACHE STRING "Optimisation flags for Release builds")
+endif()
+
+# The install destinations (CMAKE_INSTALL_INCLUDEDIR and friends) are needed by the target's
+# INTERFACE_INCLUDE_DIRECTORIES, so they are set up before the target is defined.
+include(GNUInstallDirs)
 
 # --- compiler flags --------------------------------------------------------
 # Every build type gets the standard and OpenMP here, and this project's own targets get the warning
@@ -82,44 +108,94 @@ set(FFCL_OPTIMIZATION_FLAGS "-O3" CACHE STRING "Optimisation flags for Release b
 #
 # The warning set is applied per target, not with add_compile_options, so the fetched googletest is
 # compiled with its own flags and never with this project's -Werror.
-set(FFCL_WARNING_FLAGS
-    -Wall
-    -Wextra
-    -Werror
-    -Wpedantic
-    -Wfloat-equal
-    -Wshadow
-    -Wfatal-errors
-)
+#
+# MSVC takes the same set in its own spelling: /W4 is the closest to -Wall -Wextra, /WX is -Werror, and
+# /permissive- is the conformance mode the two-phase lookup and the SFINAE in the headers expect.
+# -Wfloat-equal and -Wshadow have no MSVC equivalent; C4456 to C4459 report shadowing at /W4.
+if(MSVC)
+    set(FFCL_WARNING_FLAGS /W4 /WX /permissive- /utf-8)
+    set(FFCL_STANDARD_FLAG /std:c++17)
+    # The OpenMP flag is set on the target instead, see below: it has to replace the /openmp the
+    # OpenMP::OpenMP_CXX target would add, not sit next to it.
+    set(FFCL_OPENMP_FLAG "")
+else()
+    set(FFCL_WARNING_FLAGS
+        -Wall
+        -Wextra
+        -Werror
+        -Wpedantic
+        -Wfloat-equal
+        -Wshadow
+        -Wfatal-errors
+    )
+    set(FFCL_STANDARD_FLAG -std=c++17)
+    set(FFCL_OPENMP_FLAG -fopenmp)
+endif()
 
 function(ffcl_target_warnings target)
     target_compile_options(${target} PRIVATE ${FFCL_WARNING_FLAGS})
 endfunction()
 
-if(CMAKE_BUILD_TYPE STREQUAL "Debug")
-    message("Building in Debug mode")
-    add_compile_options(-std=c++17 -g -pg -O0 -fopenmp)
-elseif(CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo" OR CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
-    message("Building in ${CMAKE_BUILD_TYPE} mode: the optimisation level comes from CMake")
-    add_compile_options(-std=c++17 -fopenmp)
+# -pg is gprof, which MSVC has no equivalent for and which is not part of a Debug build's contract; the
+# Debug build type is -O0 with debug info on both compilers.
+if(MSVC)
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+        message("Building in Debug mode")
+        set(FFCL_BUILD_TYPE_FLAGS /Od /Zi)
+    elseif(CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo" OR CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
+        message("Building in ${CMAKE_BUILD_TYPE} mode: the optimisation level comes from CMake")
+        set(FFCL_BUILD_TYPE_FLAGS "")
+    else()
+        message("Building in ${CMAKE_BUILD_TYPE} mode")
+        set(FFCL_BUILD_TYPE_FLAGS ${FFCL_OPTIMIZATION_FLAGS})
+    endif()
 else()
-    message("Building in ${CMAKE_BUILD_TYPE} mode")
-    add_compile_options(-std=c++17 ${FFCL_OPTIMIZATION_FLAGS} -fopenmp)
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+        message("Building in Debug mode")
+        # -pg is gprof; Apple's linker has no gprof runtime, so the flag is left out there
+        if(APPLE)
+            set(FFCL_BUILD_TYPE_FLAGS -g -O0)
+        else()
+            set(FFCL_BUILD_TYPE_FLAGS -g -pg -O0)
+        endif()
+    elseif(CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo" OR CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
+        message("Building in ${CMAKE_BUILD_TYPE} mode: the optimisation level comes from CMake")
+        set(FFCL_BUILD_TYPE_FLAGS "")
+    else()
+        message("Building in ${CMAKE_BUILD_TYPE} mode")
+        set(FFCL_BUILD_TYPE_FLAGS ${FFCL_OPTIMIZATION_FLAGS})
+    endif()
 endif()
+
+add_compile_options(${FFCL_STANDARD_FLAG} ${FFCL_OPENMP_FLAG} ${FFCL_BUILD_TYPE_FLAGS})
 
 find_package(OpenMP REQUIRED)
 
 if(FFCL_NATIVE_ARCH)
-    message("Building for the host CPU (-march=native): the binary will not run on a different CPU")
-    add_compile_options(-march=native)
+    if(MSVC)
+        message("Building for AVX2 (/arch:AVX2): the binary will not run on a CPU without it")
+        add_compile_options(/arch:AVX2)
+    else()
+        message("Building for the host CPU (-march=native): the binary will not run on a different CPU")
+        add_compile_options(-march=native)
+    endif()
 endif()
 
 if(FFCL_SANITIZE)
     message("Building with sanitizers: ${FFCL_SANITIZE}")
-    # -fno-sanitize-recover=all turns a UBSan report into an abort instead of a warning on stderr, so a
-    # sanitizer finding fails a test instead of scrolling past in the log.
-    add_compile_options(-fsanitize=${FFCL_SANITIZE} -fno-omit-frame-pointer -fno-sanitize-recover=all -g)
-    add_link_options(-fsanitize=${FFCL_SANITIZE})
+    if(MSVC)
+        # MSVC ships AddressSanitizer only, and it needs the debug info to symbolize a report
+        if(NOT FFCL_SANITIZE STREQUAL "address")
+            message(FATAL_ERROR "MSVC supports FFCL_SANITIZE=address only (got '${FFCL_SANITIZE}')")
+        endif()
+        add_compile_options(/fsanitize=address /Zi)
+        add_link_options(/fsanitize=address)
+    else()
+        # -fno-sanitize-recover=all turns a UBSan report into an abort instead of a warning on stderr, so a
+        # sanitizer finding fails a test instead of scrolling past in the log.
+        add_compile_options(-fsanitize=${FFCL_SANITIZE} -fno-omit-frame-pointer -fno-sanitize-recover=all -g)
+        add_link_options(-fsanitize=${FFCL_SANITIZE})
+    endif()
 endif()
 
 if(VERBOSE)
@@ -229,18 +305,32 @@ set(HEADER_FILES
     include/ffcl/datastruct/grid/GridIndexer.hpp
     include/ffcl/datastruct/grid/Constants.hpp
 
+    include/ffcl/range_image.hpp
+    include/ffcl/range_segmentation.hpp
+    include/ffcl/range_segmentation/RangeSegmentation.hpp
+    include/ffcl/datastruct/range_image/RangeImage.hpp
+    include/ffcl/datastruct/range_image/RangeGeometry.hpp
+    include/ffcl/datastruct/range_image/SensorGeometry.hpp
+    include/ffcl/datastruct/range_image/PinholeGeometry.hpp
+    include/ffcl/datastruct/range_image/PixelStencil.hpp
+    include/ffcl/datastruct/range_image/PixelNeighbourhood.hpp
+
     include/ffcl/common/Utils.hpp
     include/ffcl/common/Parallel.hpp
     include/ffcl/common/IteratorRange.hpp
     include/ffcl/common/Json.hpp
     include/ffcl/common/RapidJson.hpp
     include/ffcl/common/Timer.hpp
+    include/ffcl/common/Constraints.hpp
+    include/ffcl/common/Span.hpp
+    include/ffcl/common/Mdspan.hpp
     include/ffcl/common/algorithms/Sorting.hpp
     include/ffcl/common/algorithms/NthNearest.hpp
     include/ffcl/common/algorithms/RestartDriver.hpp
     include/ffcl/common/math/Arithmetic.hpp
     include/ffcl/common/math/Comparison.hpp
     include/ffcl/common/math/Infinity.hpp
+    include/ffcl/common/math/Finite.hpp
     include/ffcl/common/math/statistics/Statistics.hpp
     include/ffcl/common/math/heuristics/Distances.hpp
     include/ffcl/common/math/heuristics/SilhouetteMethod.hpp
@@ -257,11 +347,19 @@ set(SOURCE_FILES
     src/ffcl.cpp
 )
 
+include(GNUInstallDirs)
+
 add_library(${PROJECT_NAME} SHARED ${HEADER_FILES} ${SOURCE_FILES})
-# The usage requirements a consumer of the target inherits: the headers, C++17, OpenMP and the two
-# switches the headers test. There are no install() rules, so this reaches a consumer in the same CMake
-# build (add_subdirectory, FetchContent), not one that would find_package an installed copy.
-target_include_directories(${PROJECT_NAME} PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+# The name a consumer links, the same whether FFCL is a subdirectory of its build or an installed package.
+add_library(ffcl::ffcl ALIAS ${PROJECT_NAME})
+# The usage requirements a consumer of the target inherits, in the same build (add_subdirectory, FetchContent)
+# or through the installed package: the headers, C++17, OpenMP and the three switches the headers test. The
+# vendored rapidjson is installed next to the headers, under ffcl/third_party, so it never shadows a system
+# rapidjson.
+target_include_directories(${PROJECT_NAME} PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+                                                  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+target_include_directories(${PROJECT_NAME} SYSTEM
+                           PUBLIC $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/ffcl/third_party>)
 target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_17)
 target_compile_definitions(
     ${PROJECT_NAME}
@@ -269,8 +367,120 @@ target_compile_definitions(
            VERBOSE=${FFCL_VERBOSE_VALUE}
            FFCL_VALIDATE_INPUT=${FFCL_VALIDATE_INPUT_VALUE}
 )
-target_link_libraries(${PROJECT_NAME} PUBLIC OpenMP::OpenMP_CXX)
+if(MSVC)
+    # /openmp:llvm is the LLVM implementation MSVC ships and links the runtime itself. The plain /openmp
+    # of OpenMP::OpenMP_CXX stops at OpenMP 2.0, which has no collapse clause, and the transpose uses one;
+    # the two flags together are a command-line conflict MSVC resolves by dropping one of them.
+    target_compile_options(${PROJECT_NAME} PUBLIC /openmp:llvm)
+else()
+    target_link_libraries(${PROJECT_NAME} PUBLIC OpenMP::OpenMP_CXX)
+endif()
 ffcl_target_warnings(${PROJECT_NAME})
+
+# Every public header must compile on its own terms: without the configuration macros the ffcl target defines
+# (THREADS_ENABLED, VERBOSE, FFCL_VALIDATE_INPUT), with -Wundef and the project's warnings, with and without
+# OpenMP. A header that compares an undefined macro would otherwise break a -Wundef -Werror build of a project
+# that includes FFCL directly, and nothing else would notice: every other target gets the macros from the ffcl
+# target. The source including every header is generated at configure time, so a new header is checked as well;
+# configure_file only rewrites it when the list changes.
+file(GLOB_RECURSE FFCL_PUBLIC_HEADERS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/include" CONFIGURE_DEPENDS
+     "${CMAKE_CURRENT_SOURCE_DIR}/include/*.hpp")
+list(SORT FFCL_PUBLIC_HEADERS)
+set(FFCL_HEADER_CHECK_SOURCE "// Generated by CMakeLists.txt: every public header, without the configuration macros.\n")
+foreach(header ${FFCL_PUBLIC_HEADERS})
+    string(APPEND FFCL_HEADER_CHECK_SOURCE "#include \"${header}\"\n")
+endforeach()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/HeaderMacroCheck.cpp.in" "${FFCL_HEADER_CHECK_SOURCE}")
+configure_file("${CMAKE_CURRENT_BINARY_DIR}/HeaderMacroCheck.cpp.in" "${CMAKE_CURRENT_BINARY_DIR}/HeaderMacroCheck.cpp"
+               COPYONLY)
+
+foreach(variant serial openmp)
+    add_library(ffcl_header_macro_check_${variant} OBJECT "${CMAKE_CURRENT_BINARY_DIR}/HeaderMacroCheck.cpp")
+    target_include_directories(ffcl_header_macro_check_${variant} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    ffcl_target_warnings(ffcl_header_macro_check_${variant})
+    target_compile_options(ffcl_header_macro_check_${variant} PRIVATE -Wundef)
+endforeach()
+# The directory options add -fopenmp to every target; the serial check compiles without it, so _OPENMP is not
+# defined there.
+get_target_property(FFCL_SERIAL_CHECK_OPTIONS ffcl_header_macro_check_serial COMPILE_OPTIONS)
+list(REMOVE_ITEM FFCL_SERIAL_CHECK_OPTIONS -fopenmp)
+set_target_properties(ffcl_header_macro_check_serial PROPERTIES COMPILE_OPTIONS "${FFCL_SERIAL_CHECK_OPTIONS}")
+target_link_libraries(ffcl_header_macro_check_openmp PRIVATE OpenMP::OpenMP_CXX)
+
+# =============================================================================
+#  Install
+# =============================================================================
+# `cmake --install <build> --prefix <dir>` installs the headers, the vendored rapidjson (under
+# include/ffcl/third_party), the library and a CMake package. A consumer then writes
+#
+#     find_package(ffcl REQUIRED)
+#     target_link_libraries(my_target PRIVATE ffcl::ffcl)
+#
+# with <dir> in CMAKE_PREFIX_PATH. The package carries the usage requirements this build was configured with:
+# the include directories, C++17, OpenMP and the values of THREADS_ENABLED, VERBOSE and FFCL_VALIDATE_INPUT;
+# other values need another configure and install. The project has no version yet, so the package has no
+# version file and `find_package(ffcl <version>)` does not find it.
+
+
+# =============================================================================
+#  Install / export
+# =============================================================================
+# `cmake --install <build> --prefix <dir>` writes the headers, the vendored rapidjson under
+# include/ffcl/third_party, the library, the licence and a CMake package. A consumer then writes
+# `find_package(ffcl CONFIG REQUIRED)` and links `ffcl::ffcl`, which carries the include path, C++17,
+# OpenMP and the THREADS_ENABLED / VERBOSE / FFCL_VALIDATE_INPUT values of the installed build.
+#
+# The headers go in with install(DIRECTORY) rather than a header FILE_SET: a FILE_SET needs CMake 3.23,
+# and Ubuntu 22.04 (ROS 2 Humble) ships 3.22.1, the oldest CMake this project is built with. The floor
+# stays at 3.14.
+#
+# Off by default when FFCL is a subproject, so a FetchContent consumer installs its own tree and not
+# FFCL's too.
+
+add_library(${PROJECT_NAME}::${PROJECT_NAME} ALIAS ${PROJECT_NAME})
+
+include(CMakePackageConfigHelpers)
+
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    set(FFCL_INSTALL_DEFAULT ON)
+else()
+    set(FFCL_INSTALL_DEFAULT OFF)
+endif()
+option(FFCL_INSTALL "Generate the install and export rules" ${FFCL_INSTALL_DEFAULT})
+
+if(FFCL_INSTALL)
+    set(FFCL_CMAKE_INSTALL_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/ffcl)
+
+    install(
+        TARGETS ${PROJECT_NAME}
+        EXPORT ffclTargets
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
+    # include/ffcl.hpp and include/ffcl/ in one rule; rapidjson is part of include/ffcl/third_party.
+    # rapidjson's own .clang-format is a build-tree detail, not a header.
+    install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} PATTERN ".clang-format" EXCLUDE)
+    install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DOCDIR})
+
+    install(EXPORT ffclTargets NAMESPACE ffcl:: DESTINATION ${FFCL_CMAKE_INSTALL_DIR})
+
+    configure_package_config_file(
+        cmake/ffclConfig.cmake.in
+        ${CMAKE_CURRENT_BINARY_DIR}/ffclConfig.cmake
+        INSTALL_DESTINATION ${FFCL_CMAKE_INSTALL_DIR}
+    )
+    write_basic_package_version_file(
+        ${CMAKE_CURRENT_BINARY_DIR}/ffclConfigVersion.cmake
+        VERSION ${PROJECT_VERSION}
+        COMPATIBILITY SameMajorVersion
+    )
+    install(
+        FILES ${CMAKE_CURRENT_BINARY_DIR}/ffclConfig.cmake
+              ${CMAKE_CURRENT_BINARY_DIR}/ffclConfigVersion.cmake
+        DESTINATION ${FFCL_CMAKE_INSTALL_DIR}
+    )
+endif()
 
 # =============================================================================
 #  Test
@@ -326,6 +536,7 @@ if(MODE STREQUAL "gtest")
         test/src/common/math/linear_algebra/TransposeTest.cpp
         test/src/common/math/linear_algebra/TranslationTest.cpp
         test/src/common/math/random/DistributionsTest.cpp
+        test/src/common/math/random/EngineTest.cpp
         test/src/common/math/random/SamplingTest.cpp
         test/src/common/math/random/VosesAliasMethodTest.cpp
         test/src/common/math/statistics/StatisticsTest.cpp
@@ -399,11 +610,16 @@ if(MODE STREQUAL "gtest")
 
     # The non-finite check has to hold under -ffast-math, which folds std::isfinite away: this test is
     # built with it, whatever the build type.
-    target_compile_options(FiniteFastMathTest PRIVATE -O3 -ffast-math)
-    target_compile_options(RangeImageFastMathTest PRIVATE -O3 -ffast-math)
+    if(MSVC)
+        target_compile_options(FiniteFastMathTest PRIVATE /O2 /fp:fast)
+        target_compile_options(RangeImageFastMathTest PRIVATE /O2 /fp:fast)
+    else()
+        target_compile_options(FiniteFastMathTest PRIVATE -O3 -ffast-math)
+        target_compile_options(RangeImageFastMathTest PRIVATE -O3 -ffast-math)
+    endif()
 
     set_tests_properties(
-        SortingTest NthNearestTest RadixSortTest DistributionsTest SamplingTest VosesAliasMethodTest
+        SortingTest NthNearestTest RadixSortTest DistributionsTest EngineTest SamplingTest VosesAliasMethodTest
         PROPERTIES LABELS "utilities"
     )
     set_tests_properties(
@@ -437,6 +653,23 @@ if(MODE STREQUAL "gtest")
         RangeSegmentationTest
         PROPERTIES LABELS "clustering"
     )
+
+    # The installed package works on its own: install this build into a scratch prefix, then configure, build
+    # and run test/install, a project that only knows find_package(ffcl). The compiler, the standard library
+    # flags and the sanitizers of this build are passed on, so the consumer links against the library it gets.
+    if(FFCL_INSTALL)
+        add_test(NAME InstallTest
+                 COMMAND "${CMAKE_COMMAND}"
+                         "-DFFCL_BUILD_DIR=${CMAKE_BINARY_DIR}"
+                         "-DFFCL_SCRATCH_DIR=${CMAKE_BINARY_DIR}/install_test"
+                         "-DFFCL_CONSUMER_DIR=${CMAKE_CURRENT_SOURCE_DIR}/test/install"
+                         "-DFFCL_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+                         "-DFFCL_CXX_FLAGS=${CMAKE_CXX_FLAGS}"
+                         "-DFFCL_EXE_LINKER_FLAGS=${CMAKE_EXE_LINKER_FLAGS}"
+                         "-DFFCL_SANITIZE=${FFCL_SANITIZE}"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/test/install/RunInstallTest.cmake")
+        set_tests_properties(InstallTest PROPERTIES LABELS "install")
+    endif()
 endif()
 
 # =============================================================================
