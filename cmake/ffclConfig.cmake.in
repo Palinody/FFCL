@@ -3,14 +3,27 @@
 @PACKAGE_INIT@
 
 # The exported target links OpenMP::OpenMP_CXX (or, with MSVC, carries /openmp:llvm itself), so the
-# consumer's CMake has to provide OpenMP.
+# consumer's CMake has to provide OpenMP. The flags of the imported target then reach the consumer's
+# compile line, which is how OpenMP and the THREADS_ENABLED / VERBOSE / FFCL_VALIDATE_INPUT values of
+# the installed build get there.
 include(CMakeFindDependencyMacro)
-find_dependency(OpenMP)
 
-include("${CMAKE_CURRENT_LIST_DIR}/ffclTargets.cmake")
+# Homebrew's libomp is keg-only, so a consumer's find_package(OpenMP) cannot see it without the prefix.
+# Point CMake at it before the dependency search on Apple.
+if(APPLE AND NOT DEFINED OpenMP_CXX_FLAGS)
+    execute_process(
+        COMMAND brew --prefix libomp
+        OUTPUT_VARIABLE _ffcl_libomp_prefix
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+    )
+    if(_ffcl_libomp_prefix)
+        set(OpenMP_CXX_FLAGS "-Xpreprocessor -fopenmp -I${_ffcl_libomp_prefix}/include")
+        set(OpenMP_CXX_LIB_NAMES "omp")
+        set(OpenMP_omp_LIBRARY "${_ffcl_libomp_prefix}/lib/libomp.dylib")
+    endif()
+endif()
 
-check_required_components(ffcl)
-include(CMakeFindDependencyMacro)
 find_dependency(OpenMP)
 
 include("${CMAKE_CURRENT_LIST_DIR}/ffclTargets.cmake")

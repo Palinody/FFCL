@@ -38,51 +38,46 @@ env:
 
 jobs:
   # -----------------------------------------------------------------------------------------------------------------
-  #  g++ 11, 13, 15 and 16 on the C++17 branch, plus the Debug, no-validation and install rows
+  #  g++ 15 and 16 on the C++23 branch, plus the Debug, no-validation and install rows. g++ 11 and 13
+  #  are left out: neither accepts the C++23 the headers need.
   # -----------------------------------------------------------------------------------------------------------------
   gcc:
     name: gcc / ${{ matrix.name }}
-    runs-on: ubuntu-24.04
-    container: ${{ matrix.image }}
+    runs-on: ${{ matrix.runner || 'ubuntu-24.04' }}
+    container: ${{ matrix.image || '' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: gcc-11
-            image: gcc:11
-            args: -DCMAKE_BUILD_TYPE=Release -DTHREADS_ENABLED=true
-          - name: gcc-13
-            image: gcc:13
-            args: -DCMAKE_BUILD_TYPE=Release -DTHREADS_ENABLED=true
-          - name: gcc-15
+          - name: gcc-15-rel
             image: gcc:15
             args: -DCMAKE_BUILD_TYPE=Release -DTHREADS_ENABLED=true
-          - name: gcc-16
+          - name: gcc-16-rel
             image: gcc:16
             args: -DCMAKE_BUILD_TYPE=Release -DTHREADS_ENABLED=true
             install-check: true
-          - name: gcc-16-debug
+          - name: gcc-16-dbg
             image: gcc:16
             args: -DCMAKE_BUILD_TYPE=Debug -DTHREADS_ENABLED=true
-          - name: gcc-16-novalidate
+          - name: gcc-16-noval
             image: gcc:16
             args: -DCMAKE_BUILD_TYPE=Release -DFFCL_VALIDATE_INPUT=OFF
     steps:
       - uses: actions/checkout@v4
 
       - name: Install the toolchain
-        run: ./ci/install-toolchain.sh g++
+        run: ./ci/install-toolchain.sh ${{ matrix.image == '' && 'g++-11' || 'g++' }}
 
       - uses: actions/cache@v4
         with:
           path: build-ci
-          key: ${{ runner.os }}-${{ matrix.name }}-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'test/**') }}
+          key: ${{ runner.os }}-v2-${{ matrix.name }}-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'test/**') }}
           restore-keys: |
-            ${{ runner.os }}-${{ matrix.name }}-
+            ${{ runner.os }}-v2-${{ matrix.name }}-
 
       - name: Configure
-        run: cmake -S . -B build-ci -G Ninja -DMODE=gtest -DCMAKE_CXX_COMPILER=g++ ${{ matrix.args }}
+        run: cmake -S . -B build-ci -G Ninja -DMODE=gtest -DCMAKE_CXX_COMPILER=${{ matrix.image == '' && 'g++-11' || 'g++' }} ${{ matrix.args }}
 
       - name: Build
         run: cmake --build build-ci
@@ -105,16 +100,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: clang-21
+          - name: clang-21-std
             libcxx: false
             args: -DCMAKE_BUILD_TYPE=Release -DTHREADS_ENABLED=true
             install-check: true
-          - name: clang-21-libcxx
+          - name: clang-21-cxx
             libcxx: true
             args: -DCMAKE_BUILD_TYPE=Release -DTHREADS_ENABLED=true -DCMAKE_CXX_FLAGS=-stdlib=libc++
-          - name: clang-21-asan-ubsan
-            libcxx: true
-            args: -DCMAKE_BUILD_TYPE=Release -DFFCL_SANITIZE=address,undefined -DCMAKE_CXX_FLAGS=-stdlib=libc++
+          - name: clang-21-asan
+            libcxx: false
+            args: -DCMAKE_BUILD_TYPE=Release -DFFCL_SANITIZE=address,undefined
     steps:
       - uses: actions/checkout@v4
 
@@ -124,9 +119,9 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: build-ci
-          key: ${{ runner.os }}-${{ matrix.name }}-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'test/**') }}
+          key: ${{ runner.os }}-v2-${{ matrix.name }}-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'test/**') }}
           restore-keys: |
-            ${{ runner.os }}-${{ matrix.name }}-
+            ${{ runner.os }}-v2-${{ matrix.name }}-
 
       - name: Configure
         run: >-
@@ -159,9 +154,9 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: build-check-*
-          key: ${{ runner.os }}-build-types-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'test/**') }}
+          key: ${{ runner.os }}-v2-build-types-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'test/**') }}
           restore-keys: |
-            ${{ runner.os }}-build-types-
+            ${{ runner.os }}-v2-build-types-
 
       - name: Configure, build and check every build type
         run: CXX=g++ ./scripts/check-build-types.sh
@@ -203,9 +198,9 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: fuzz/build
-          key: ${{ runner.os }}-fuzz-${{ hashFiles('CMakeLists.txt', 'include/**', 'fuzz/**') }}
+          key: ${{ runner.os }}-v2-fuzz-${{ hashFiles('CMakeLists.txt', 'include/**', 'fuzz/**') }}
           restore-keys: |
-            ${{ runner.os }}-fuzz-
+            ${{ runner.os }}-v2-fuzz-
 
       - name: Configure and build the fuzz target
         run: |

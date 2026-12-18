@@ -299,6 +299,12 @@ set(SOURCE_FILES
 include(GNUInstallDirs)
 
 add_library(${PROJECT_NAME} SHARED ${HEADER_FILES} ${SOURCE_FILES})
+if(MSVC)
+    # The library exports one symbol, and MSVC only writes an import library for a SHARED target when
+    # something is exported. Without this the DLL links but `ffcl.lib` never appears and every consumer
+    # fails with LNK1181.
+    set_target_properties(${PROJECT_NAME} PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+endif()
 set_target_properties(${PROJECT_NAME} PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR})
 target_include_directories(${PROJECT_NAME} PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
                                                  "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
@@ -317,7 +323,14 @@ target_include_directories(
 )
 # The name a consumer links, the same whether FFCL is a subdirectory of its build or an installed package.
 add_library(ffcl::ffcl ALIAS ${PROJECT_NAME})
-target_link_libraries(${PROJECT_NAME} PUBLIC OpenMP::OpenMP_CXX)
+if(MSVC)
+    # /openmp:llvm is the LLVM implementation MSVC ships and links the runtime itself. The plain /openmp of
+    # OpenMP::OpenMP_CXX stops at OpenMP 2.0, which has no collapse clause, and the transpose uses one; the
+    # two flags together are a command-line conflict MSVC resolves by dropping one of them.
+    target_compile_options(${PROJECT_NAME} PUBLIC /openmp:llvm)
+else()
+    target_link_libraries(${PROJECT_NAME} PUBLIC OpenMP::OpenMP_CXX)
+endif()
 target_compile_options(${PROJECT_NAME} PUBLIC ${FFCL_STANDARD_FLAGS})
 # Resolved to 1 or 0 here rather than left as a generator expression: the values are written verbatim into the
 # installed ffclTargets.cmake, where a `$<BOOL:...>` would only be evaluated again in the consumer's project.
@@ -369,7 +382,11 @@ foreach(variant serial openmp)
     add_library(ffcl_header_macro_check_${variant} OBJECT "${CMAKE_CURRENT_BINARY_DIR}/HeaderMacroCheck.cpp")
     target_include_directories(ffcl_header_macro_check_${variant} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
     target_include_directories(ffcl_header_macro_check_${variant} SYSTEM PRIVATE "${FFCL_RAPIDJSON_INCLUDE_DIR}")
-    target_compile_options(ffcl_header_macro_check_${variant} PRIVATE -std=c++${FFCL_CXX_STANDARD} -Wundef)
+    target_compile_options(ffcl_header_macro_check_${variant} PRIVATE ${FFCL_STANDARD_FLAGS})
+    # MSVC has no -Wundef equivalent; the check is a GCC and clang one.
+    if(NOT MSVC)
+        target_compile_options(ffcl_header_macro_check_${variant} PRIVATE -Wundef)
+    endif()
     ffcl_apply_build_flags(ffcl_header_macro_check_${variant})
 endforeach()
 target_link_libraries(ffcl_header_macro_check_openmp PRIVATE OpenMP::OpenMP_CXX)
