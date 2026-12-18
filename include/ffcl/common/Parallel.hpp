@@ -39,8 +39,10 @@ void parallel_for_indices(std::size_t count, [[maybe_unused]] std::size_t min_pa
 #if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(dynamic, 8) if (count >= min_parallel)
 #endif
-    for (std::size_t index = 0; index < count; ++index) {
-        body(index);
+    // MSVC's OpenMP requires a signed loop variable (C3016); the cast back is safe because index is
+    // non-negative and below count.
+    for (std::ptrdiff_t index = 0; index < static_cast<std::ptrdiff_t>(count); ++index) {
+        body(static_cast<std::size_t>(index));
     }
 }
 
@@ -53,8 +55,8 @@ auto parallel_sum_indices(std::size_t count, [[maybe_unused]] std::size_t min_pa
 #if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(dynamic, 8) reduction(+ : total) if (count >= min_parallel)
 #endif
-    for (std::size_t index = 0; index < count; ++index) {
-        total += body(index);
+    for (std::ptrdiff_t index = 0; index < static_cast<std::ptrdiff_t>(count); ++index) {
+        total += body(static_cast<std::size_t>(index));
     }
     return total;
 }

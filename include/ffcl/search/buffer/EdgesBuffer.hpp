@@ -248,7 +248,8 @@ void EdgesBuffer<QueryIndexer, ReferenceIndexer>::base_case(const QueryNodePtr& 
     // The feature count is fixed for the whole base case: a compile-time count is used as is, a run-time one is
     // dispatched on once here, and the candidate loop calls the unrolled distance of that dimension.
     const auto scan = [&]<std::size_t NFeatures>() {
-        const std::size_t n_features_value = NFeatures != dynamic_extent ? NFeatures : n_features;
+        // MSVC reports C4189 on the static-extent instantiations, where the value folds to a constant.
+        [[maybe_unused]] const std::size_t n_features_value = NFeatures != dynamic_extent ? NFeatures : n_features;
 
         const auto row_of = [&](const auto& samples, IndexType sample_index) {
             using ValueType = feature_type_t<std::remove_cvref_t<decltype(samples)>>;

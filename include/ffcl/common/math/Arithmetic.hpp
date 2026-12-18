@@ -16,7 +16,9 @@ namespace ffcl::common {
 template <typename T>
 requires std::is_arithmetic_v<T> constexpr T abs(const T& x) {
     if constexpr (std::is_integral_v<T>) {
-        return x < static_cast<T>(0) ? -x : x;
+        // `-x` on an unsigned T is a wrap, and MSVC warns C4146 about it even when the branch is
+        // unreachable; the subtraction is the same value without the warning.
+        return x < static_cast<T>(0) ? static_cast<T>(0) - x : x;
     } else {
         return std::fabs(x);
     }

@@ -162,7 +162,10 @@ class StaticBuffer {
     // recursive traversal its loop costs the 2- and 3-feature paths, which never call it, about 6% by register
     // pressure alone.
     template <typename Box>
-    [[gnu::noinline]] bool can_improve(const Box& box) const {
+#if defined(__GNUC__) || defined(__clang__)
+    [[gnu::noinline]]
+#endif
+    bool can_improve(const Box& box) const {
         if (!has_capacity()) {
             return false;
         }
@@ -254,7 +257,10 @@ class StaticBuffer {
     // becomes part of the recursion's frame and the traversal spills the leaf's span pointers around each insert
     // call. On the 1-feature radius row that cost 1% of the row.
     template <indices_span Indices, samples_view Samples>
-    [[gnu::noinline]] void scan_indices(const Indices& indices, const Samples& samples) {
+#if defined(__GNUC__) || defined(__clang__)
+    [[gnu::noinline]]
+#endif
+    void scan_indices(const Indices& indices, const Samples& samples) {
         assert(bound_.n_features() == n_features(samples));
 
         constexpr auto kStaticNFeatures =
