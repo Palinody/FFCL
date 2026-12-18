@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <numeric>  // std::iota
 #include <optional>
 #include <vector>
 
@@ -163,7 +164,7 @@ class Range2DBaseFixture : public ::testing::Test {
         const std::size_t n_samples = ffcl::common::get_n_samples(samples_first, samples_last, n_features);
 
         std::vector<std::size_t> indices(n_samples);
-        std::iota(indices.begin(), indices.end(), static_cast<DataType>(0));
+        std::iota(indices.begin(), indices.end(), std::size_t{0});
 
         std::shuffle(indices.begin(), indices.end(), std::mt19937{std::random_device{}()});
 

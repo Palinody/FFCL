@@ -168,7 +168,9 @@ void expect_matches_the_oracle() {
             SCOPED_TRACE("n_features " + std::to_string(n_features) + ", n_clusters " + std::to_string(n_clusters));
 
             constexpr std::size_t n_samples = 40;
-            const auto data = ffcl::oracle::lattice_samples<T>(n_samples, n_features, 7 * n_features + n_clusters);
+            const auto data = ffcl::oracle::lattice_samples<T>(n_samples,
+                                                               n_features,
+                                                               static_cast<std::uint32_t>(7 * n_features + n_clusters));
 
             auto labels = std::vector<std::size_t>(n_samples);
             for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {

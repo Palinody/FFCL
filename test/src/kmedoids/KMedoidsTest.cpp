@@ -946,7 +946,11 @@ template <typename T, template <typename> class Algorithm>
 void expect_local_optimum_on_tied_data(bool silhouette, const std::vector<TiedStart>& tied_starts) {
     for (std::size_t case_index = 0; case_index < tied_starts.size(); ++case_index) {
         const auto& tied = tied_starts[case_index];
-        const auto  data = std::vector<T>(tied.data.begin(), tied.data.end());
+        // `tied.data` is double; the vector is the algorithm's feature type, so the narrowing is explicit.
+        auto data = std::vector<T>(tied.data.size());
+        std::transform(tied.data.begin(), tied.data.end(), data.begin(), [](double value) {
+            return static_cast<T>(value);
+        });
         for (const bool precompute : {true, false}) {
             const auto label   = "case " + std::to_string(case_index) + ", precompute " + std::to_string(precompute);
             const auto medoids = fit_from<T, Algorithm>(data, tied.n_features, tied.start, precompute);

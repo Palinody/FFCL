@@ -118,8 +118,8 @@ TYPED_TEST(SortingTestFixture, PartitionAroundNTHRangeTest) {
 
                         // print only if this->is_pivot_faulty returned values (meaning that its not valid)
                         if (res.has_value()) {
-                            printf("n_samples: %ld, n_features: %ld\n", samples, features);
-                            printf("pivot_index: %ld, feature_index: %ld\n", pivot_index, feature_index);
+                            printf("n_samples: %zu, n_features: %zu\n", samples, features);
+                            printf("pivot_index: %zu, feature_index: %zu\n", pivot_index, feature_index);
 
                             const auto pivot_value = data[new_pivot_index * features + feature_index];
 

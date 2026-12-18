@@ -15,19 +15,19 @@
 
 #include "ffcl/common/Timer.hpp"
 
-template <typename DataType>
-class KDTreeAlgorithmsTestFixture : public Range2DBaseFixture<DataType> {
+template <typename SampleType>
+class KDTreeAlgorithmsTestFixture : public Range2DBaseFixture<SampleType> {
   public:
     void SetUp() override {
-        if constexpr (std::is_integral_v<DataType> && std::is_signed_v<DataType>) {
+        if constexpr (std::is_integral_v<SampleType> && std::is_signed_v<SampleType>) {
             lower_bound_ = -1;
             upper_bound_ = 1;
 
-        } else if constexpr (std::is_integral_v<DataType> && std::is_unsigned_v<DataType>) {
+        } else if constexpr (std::is_integral_v<SampleType> && std::is_unsigned_v<SampleType>) {
             lower_bound_ = 0;
             upper_bound_ = 1;
 
-        } else if constexpr (std::is_floating_point_v<DataType>) {
+        } else if constexpr (std::is_floating_point_v<SampleType>) {
             lower_bound_ = -1;
             upper_bound_ = 1;
         }
@@ -38,8 +38,8 @@ class KDTreeAlgorithmsTestFixture : public Range2DBaseFixture<DataType> {
     }
 
   protected:
-    DataType    lower_bound_;
-    DataType    upper_bound_;
+    SampleType  lower_bound_;
+    SampleType  upper_bound_;
     std::size_t min_n_samples_;
     std::size_t max_n_samples_;
     std::size_t n_features_;
@@ -232,7 +232,7 @@ TYPED_TEST(KDTreeAlgorithmsTestFixture, QuickselectMedianRangeTest) {
 
                     // print only if this->is_pivot_faulty returned values (meaning that its not valid)
                     if (res.has_value()) {
-                        printf("------\nShuffled dataset with pivot_index: %ld\n", kth_smallest_index);
+                        printf("------\nShuffled dataset with pivot_index: %zu\n", kth_smallest_index);
                         this->print_data(shuffled_ascending_elements_array, features);
 
                         printf("------\nPivot range:\n");
@@ -242,7 +242,7 @@ TYPED_TEST(KDTreeAlgorithmsTestFixture, QuickselectMedianRangeTest) {
                                             features),
                             features);
 
-                        printf("---\nRemapped dataset with pivot_index: %ld\n", kth_smallest_index);
+                        printf("---\nRemapped dataset with pivot_index: %zu\n", kth_smallest_index);
                         const auto remapped_shuffled_ascending_elements_array = ffcl::common::remap_ranges_from_indices(
                             std::vector(data_indices.begin(), data_indices.end()),
                             std::vector(shuffled_ascending_elements_array.begin(),
@@ -327,16 +327,16 @@ TYPED_TEST(KDTreeAlgorithmsTestFixture, PrintQuickselectMedianRangeTest) {
 // always cut the same axis. Invisible at leaf 40 (those nodes are leaves), but at leaf 1 it made the
 // median build 60 ms instead of 2 ms.
 TYPED_TEST(KDTreeAlgorithmsTestFixture, TwoSampleNodeSelectsItsOwnSpreadAxis) {
-    using DataType = TypeParam;
+    using SampleType = TypeParam;
 
     using IndicesIterator = typename std::vector<std::size_t>::iterator;
-    using SamplesIterator = typename std::vector<DataType>::iterator;
+    using SamplesIterator = typename std::vector<SampleType>::iterator;
     using BoundType       = ffcl::datastruct::bounds::AABBWithCentroid<
-        ffcl::datastruct::bounds::segment::LowerBoundAndUpperBound<DataType>>;
+        ffcl::datastruct::bounds::segment::LowerBoundAndUpperBound<SampleType>>;
 
     // The dataset is wide on the first axis and narrow on the second one, so a box built from the
     // whole dataset always answers 0.
-    auto samples = std::vector<DataType>{0, 0, 0, 1, 100, 0, 100, 1};
+    auto samples = std::vector<SampleType>{0, 0, 0, 1, 100, 0, 100, 1};
     // The node holds the two samples that differ on the second axis only, so its own box answers 1.
     auto indices = std::vector<std::size_t>{0, 1};
 
@@ -355,14 +355,14 @@ TYPED_TEST(KDTreeAlgorithmsTestFixture, TwoSampleNodeSelectsItsOwnSpreadAxis) {
 // Same for the masked overload: the mask restricts the answer to the masked features, but the box it
 // is derived from still has to be the node's own.
 TYPED_TEST(KDTreeAlgorithmsTestFixture, TwoSampleNodeSelectsItsOwnSpreadAxisWithAMask) {
-    using DataType = TypeParam;
+    using SampleType = TypeParam;
 
     using IndicesIterator = typename std::vector<std::size_t>::iterator;
-    using SamplesIterator = typename std::vector<DataType>::iterator;
+    using SamplesIterator = typename std::vector<SampleType>::iterator;
     using BoundType       = ffcl::datastruct::bounds::AABBWithCentroid<
-        ffcl::datastruct::bounds::segment::LowerBoundAndUpperBound<DataType>>;
+        ffcl::datastruct::bounds::segment::LowerBoundAndUpperBound<SampleType>>;
 
-    auto samples = std::vector<DataType>{0, 0, 0, 1, 100, 0, 100, 1};
+    auto samples = std::vector<SampleType>{0, 0, 0, 1, 100, 0, 100, 1};
     auto indices = std::vector<std::size_t>{0, 1};
     auto mask    = std::vector<std::size_t>{0, 1};
 

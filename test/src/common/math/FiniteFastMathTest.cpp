@@ -26,8 +26,10 @@ auto buffer_with(Bits bad_bits) -> std::vector<Float> {
     return data;
 }
 
-#if !defined(__FAST_MATH__)
-#error "FiniteFastMathTest must be built with -ffast-math"
+// The test is only meaningful under fast-math, which has to be on for it to prove anything. GCC and
+// clang define __FAST_MATH__ for -ffast-math; MSVC defines _M_FP_FAST for /fp:fast.
+#if !defined(__FAST_MATH__) && !defined(_M_FP_FAST)
+#error "FiniteFastMathTest must be built with -ffast-math (gcc, clang) or /fp:fast (MSVC)"
 #endif
 
 TEST(FiniteFastMathTest, FloatNaNAndInfinityInMemoryAreRejected) {

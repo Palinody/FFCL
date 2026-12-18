@@ -39,9 +39,9 @@ namespace {
 
 using dType = float;
 
-using IndicesIterator = std::vector<std::size_t>::iterator;
-using SamplesIterator = std::vector<dType>::iterator;
-using IndexerType     = ffcl::datastruct::KDTree<IndicesIterator, SamplesIterator>;
+using TestIndicesIterator = std::vector<std::size_t>::iterator;
+using TestSamplesIterator = std::vector<dType>::iterator;
+using IndexerType         = ffcl::datastruct::KDTree<TestIndicesIterator, TestSamplesIterator>;
 
 constexpr std::size_t kFeatures = 2;
 
@@ -85,9 +85,10 @@ auto run_knn(std::vector<dType>& data, std::size_t query_index, std::size_t k) -
     auto tree     = build_tree(data, indices);
     auto searcher = ffcl::search::SingleTreeTraverser<IndexerType>(std::move(tree));
 
-    auto buffer = searcher(ffcl::search::buffer::Unsorted<SamplesIterator>(searcher.features_range_first(query_index),
-                                                                           searcher.features_range_last(query_index),
-                                                                           k));
+    auto buffer =
+        searcher(ffcl::search::buffer::Unsorted<TestSamplesIterator>(searcher.features_range_first(query_index),
+                                                                     searcher.features_range_last(query_index),
+                                                                     k));
     return buffer.size();
 }
 
@@ -101,7 +102,7 @@ auto run_radius(std::vector<dType>& data, std::size_t query_index, dType radius)
                                                         radius);
     using BallType = decltype(ball_view);
 
-    auto buffer = searcher(ffcl::search::buffer::Unsorted<SamplesIterator, BallType>(std::move(ball_view)));
+    auto buffer = searcher(ffcl::search::buffer::Unsorted<TestSamplesIterator, BallType>(std::move(ball_view)));
     return buffer.size();
 }
 
@@ -381,7 +382,7 @@ TEST(DegenerateInputTest, NonFiniteDoubleCoordinatesAreRejectedByEveryEntryPoint
 #if FFCL_VALIDATE_INPUT != 1
     GTEST_SKIP() << "FFCL_VALIDATE_INPUT is off: non-finite input is a caller precondition";
 #endif
-    using DoubleIndexer = ffcl::datastruct::KDTree<IndicesIterator, std::vector<double>::iterator>;
+    using DoubleIndexer = ffcl::datastruct::KDTree<TestIndicesIterator, std::vector<double>::iterator>;
 
     const auto nan = std::numeric_limits<double>::quiet_NaN();
     const auto inf = std::numeric_limits<double>::infinity();
@@ -414,7 +415,7 @@ TEST(DegenerateInputTest, NonFiniteMatricesAndQueriesAreRejected) {
 #if FFCL_VALIDATE_INPUT != 1
     GTEST_SKIP() << "FFCL_VALIDATE_INPUT is off: non-finite input is a caller precondition";
 #endif
-    using MatrixType = ffcl::datastruct::PairwiseDistanceMatrix<SamplesIterator>;
+    using MatrixType = ffcl::datastruct::PairwiseDistanceMatrix<TestSamplesIterator>;
 
     for (auto data : {samples_with_nan(), samples_with_infinity()}) {
         EXPECT_THROW(MatrixType(data.begin(), data.end(), kFeatures), std::invalid_argument);
@@ -428,15 +429,15 @@ TEST(DegenerateInputTest, NonFiniteMatricesAndQueriesAreRejected) {
         auto query = std::vector<dType>{0.5f, bad};
 
         EXPECT_THROW(
-            searcher(ffcl::search::buffer::Unsorted<SamplesIterator>(query.begin(), query.end(), std::size_t{2})),
+            searcher(ffcl::search::buffer::Unsorted<TestSamplesIterator>(query.begin(), query.end(), std::size_t{2})),
             std::invalid_argument);
 
         auto ball_view = ffcl::datastruct::bounds::BallView(query.begin(), query.end(), 1.0f);
         using BallType = decltype(ball_view);
-        EXPECT_THROW(searcher(ffcl::search::buffer::Unsorted<SamplesIterator, BallType>(std::move(ball_view))),
+        EXPECT_THROW(searcher(ffcl::search::buffer::Unsorted<TestSamplesIterator, BallType>(std::move(ball_view))),
                      std::invalid_argument);
 
-        auto batch = std::vector<ffcl::search::buffer::Unsorted<SamplesIterator>>{};
+        auto batch = std::vector<ffcl::search::buffer::Unsorted<TestSamplesIterator>>{};
         batch.emplace_back(clean.begin(), clean.begin() + 2, std::size_t{2});
         batch.emplace_back(query.begin(), query.end(), std::size_t{2});
         EXPECT_THROW(searcher(std::move(batch)), std::invalid_argument);
@@ -452,8 +453,9 @@ TEST(DegenerateInputTest, NonFiniteMatricesAndQueriesAreRejected) {
         EXPECT_EQ(n_reported, 0u) << "a non-finite query reported neighbours before it was refused";
     }
     // a finite query still works
-    auto query  = std::vector<dType>{0.5f, 0.0f};
-    auto buffer = searcher(ffcl::search::buffer::Unsorted<SamplesIterator>(query.begin(), query.end(), std::size_t{2}));
+    auto query = std::vector<dType>{0.5f, 0.0f};
+    auto buffer =
+        searcher(ffcl::search::buffer::Unsorted<TestSamplesIterator>(query.begin(), query.end(), std::size_t{2}));
     EXPECT_EQ(buffer.size(), 2u);
 
     auto n_neighbours = std::size_t{0};
@@ -488,7 +490,7 @@ TEST(DegenerateInputTest, FiniteExtremesAreAccepted) {
 // root box in the constructor, not a per-distance check, and it is part of FFCL_VALIDATE_INPUT.
 TEST(DegenerateInputTest, IntegralTreesRejectSamplesWhoseSquaredDistancesOverflow) {
     using IntSamplesIterator = std::vector<int>::iterator;
-    using IntTree            = ffcl::datastruct::KDTree<IndicesIterator, IntSamplesIterator>;
+    using IntTree            = ffcl::datastruct::KDTree<TestIndicesIterator, IntSamplesIterator>;
 
     // Manhattan diameter 20000 + 26340 = 46340, the largest whose square fits in an int
     auto inside   = std::vector<int>{0, 0, 20000, 26340, 1, 1, 10000, 10000};
@@ -529,7 +531,7 @@ TEST(DegenerateInputTest, IntegralQueriesWhoseSquaredDistancesOverflowAreRejecte
     GTEST_SKIP() << "FFCL_VALIDATE_INPUT is off: the integral query range is a caller precondition";
 #endif
     using IntSamplesIterator = std::vector<int>::iterator;
-    using IntTree            = ffcl::datastruct::KDTree<IndicesIterator, IntSamplesIterator>;
+    using IntTree            = ffcl::datastruct::KDTree<TestIndicesIterator, IntSamplesIterator>;
     using IntBuffer          = ffcl::search::buffer::Unsorted<IntSamplesIterator>;
 
     // the box [0, 20000] x [0, 26340]: Manhattan diameter 46340, the largest whose square fits in an int
@@ -617,10 +619,10 @@ TEST(DegenerateInputTest, KMedoidsRejectsMoreMedoidsThanSamples) {
 // does not divide the range read a truncated or shifted sample set; every entry point that takes a range
 // rejects both, whatever FFCL_VALIDATE_INPUT is, because the check is about the shape and not the values.
 TEST(DegenerateInputTest, EveryRangeEntryPointRejectsAFeatureCountThatDoesNotDivideTheRange) {
-    using GridIndexerType = ffcl::datastruct::grid::GridIndexer<SamplesIterator>;
-    using SparseGridType  = ffcl::datastruct::grid::SparseGrid<SamplesIterator>;
-    using MatrixType      = ffcl::datastruct::PairwiseDistanceMatrix<SamplesIterator>;
-    using DynamicType     = ffcl::datastruct::PairwiseDistanceMatrixDynamic<SamplesIterator>;
+    using GridIndexerType = ffcl::datastruct::grid::GridIndexer<TestSamplesIterator>;
+    using SparseGridType  = ffcl::datastruct::grid::SparseGrid<TestSamplesIterator>;
+    using MatrixType      = ffcl::datastruct::PairwiseDistanceMatrix<TestSamplesIterator>;
+    using DynamicType     = ffcl::datastruct::PairwiseDistanceMatrixDynamic<TestSamplesIterator>;
 
     // six values: two samples of three features, three of two, but neither 0 nor 4 nor 5 features
     auto data   = std::vector<dType>{0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f};

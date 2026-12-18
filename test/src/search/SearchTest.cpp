@@ -29,7 +29,7 @@ using dType = float;
 
 namespace Fixture = ffcl::fixtures;
 
-using SamplesIterator = std::vector<dType>::iterator;
+using TestSamplesIterator = std::vector<dType>::iterator;
 
 // The fixture is two squares: (0,0) (1,0) (0,1) (.5,.5) and the same shape at (9,9).
 //
@@ -46,9 +46,10 @@ TEST(SearchTest, UniTreeKnnFindsTheNearestNeighbour) {
 
     constexpr std::size_t kQueryIndex = 0;
 
-    auto buffer = searcher(ffcl::search::buffer::Unsorted<SamplesIterator>(searcher.features_range_first(kQueryIndex),
-                                                                           searcher.features_range_last(kQueryIndex),
-                                                                           std::size_t{2}));
+    auto buffer =
+        searcher(ffcl::search::buffer::Unsorted<TestSamplesIterator>(searcher.features_range_first(kQueryIndex),
+                                                                     searcher.features_range_last(kQueryIndex),
+                                                                     std::size_t{2}));
 
     // the buffer holds the query itself (distance 0) and the nearest neighbour, which is the centre
     // of the square at distance sqrt(0.5) rather than a corner at distance 1
@@ -75,9 +76,9 @@ TEST(SearchTest, RadiusSearchOnlyReturnsSamplesInsideTheBall) {
                                                         searcher.features_range_last(kQueryIndex),
                                                         kRadius);
 
-    using BallViewType = ffcl::datastruct::bounds::BallView<SamplesIterator>;
+    using BallViewType = ffcl::datastruct::bounds::BallView<TestSamplesIterator>;
 
-    auto buffer = searcher(ffcl::search::buffer::Unsorted<SamplesIterator, BallViewType>(std::move(ball_view)));
+    auto buffer = searcher(ffcl::search::buffer::Unsorted<TestSamplesIterator, BallViewType>(std::move(ball_view)));
 
     // (0,0) itself, (1,0), (0,1) and (.5,.5): everything of the first square, nothing of the second
     EXPECT_EQ(buffer.size(), 4u);
@@ -105,10 +106,11 @@ TEST(SearchTest, WithMemoryBufferSkipsVisitedSamples) {
     // visit the query itself and its two nearest neighbours
     const auto visited = std::unordered_set<std::size_t>{0, 1, 2};
 
-    auto buffer = searcher(ffcl::search::buffer::WithMemory<SamplesIterator>(searcher.features_range_first(kQueryIndex),
-                                                                             searcher.features_range_last(kQueryIndex),
-                                                                             visited,
-                                                                             std::size_t{1}));
+    auto buffer =
+        searcher(ffcl::search::buffer::WithMemory<TestSamplesIterator>(searcher.features_range_first(kQueryIndex),
+                                                                       searcher.features_range_last(kQueryIndex),
+                                                                       visited,
+                                                                       std::size_t{1}));
 
     ASSERT_EQ(buffer.size(), 1u);
     EXPECT_EQ(visited.count(buffer.closest_index()), 0u) << "a visited sample was returned";
@@ -137,11 +139,11 @@ TEST(SearchTest, WithUnionFindBufferSkipsSameComponentSamples) {
     constexpr std::size_t kQueryIndex = 0;
 
     auto buffer =
-        searcher(ffcl::search::buffer::WithUnionFind<SamplesIterator>(searcher.features_range_first(kQueryIndex),
-                                                                      searcher.features_range_last(kQueryIndex),
-                                                                      union_find,
-                                                                      union_find.find(kQueryIndex),
-                                                                      std::size_t{1}));
+        searcher(ffcl::search::buffer::WithUnionFind<TestSamplesIterator>(searcher.features_range_first(kQueryIndex),
+                                                                          searcher.features_range_last(kQueryIndex),
+                                                                          union_find,
+                                                                          union_find.find(kQueryIndex),
+                                                                          std::size_t{1}));
 
     ASSERT_EQ(buffer.size(), 1u);
     EXPECT_GE(buffer.closest_index(), 4u) << "a sample of the query's own component was returned";
@@ -163,7 +165,7 @@ TEST(SearchTest, AQueryWithAnotherFeatureCountIsRejected) {
     auto one_feature    = std::vector<dType>{0};
     auto three_features = std::vector<dType>{0, 0, 0};
 
-    using Buffer = ffcl::search::buffer::Unsorted<SamplesIterator>;
+    using Buffer = ffcl::search::buffer::Unsorted<TestSamplesIterator>;
 
     EXPECT_THROW(searcher(Buffer(one_feature.begin(), one_feature.end(), std::size_t{1})), std::invalid_argument);
     EXPECT_THROW(searcher(Buffer(three_features.begin(), three_features.end(), std::size_t{1})), std::invalid_argument);
@@ -267,7 +269,7 @@ TEST(SearchTest, IntegerFeaturesAreRankedByTheSquaredManhattanDistance) {
     EXPECT_EQ(distances[2], 4);
 }
 
-// An unbounded (radius) buffer takes its capacity sentinel from `common::infinity<IndexType>()`. For
+// An unbounded (radius) buffer takes its capacity sentinel from `common::infinity<TestIndexType>()`. For
 // the integral index type that used to be 0, so the buffer accepted exactly one sample and every
 // radius query returned the query itself.
 TEST(SearchTest, IntegerFeaturesRadiusSearchKeepsEverySampleInsideTheBall) {
@@ -548,9 +550,9 @@ TEST(SearchTest, KnnWithKZeroReturnsNothing) {
     auto tree     = Fixture::make_kdtree(data, indices, n_features);
     auto searcher = ffcl::search::SingleTreeTraverser<decltype(tree)>(std::move(tree));
 
-    auto buffer = searcher(ffcl::search::buffer::Unsorted<SamplesIterator>(searcher.features_range_first(0),
-                                                                           searcher.features_range_last(0),
-                                                                           std::size_t{0}));
+    auto buffer = searcher(ffcl::search::buffer::Unsorted<TestSamplesIterator>(searcher.features_range_first(0),
+                                                                               searcher.features_range_last(0),
+                                                                               std::size_t{0}));
 
     EXPECT_EQ(buffer.size(), 0u) << "k = 0 returned " << buffer.size() << " samples";
 }
@@ -570,19 +572,19 @@ TEST(SearchTest, KnnOverDuplicatesReturnsKSamplesAtDistanceZero) {
                 Oracle::tree_options<dType>(Oracle::AxisPolicy::highest_variance, split, bucket_size));
             auto searcher = ffcl::search::SingleTreeTraverser<decltype(tree)>(std::move(tree));
 
-            auto buffer = searcher(ffcl::search::buffer::Unsorted<SamplesIterator>(searcher.features_range_first(5),
-                                                                                   searcher.features_range_last(5),
-                                                                                   std::size_t{20}));
+            auto buffer = searcher(ffcl::search::buffer::Unsorted<TestSamplesIterator>(searcher.features_range_first(5),
+                                                                                       searcher.features_range_last(5),
+                                                                                       std::size_t{20}));
 
             ASSERT_EQ(buffer.size(), 20u);
             for (const auto distance : buffer.distances()) {
                 EXPECT_EQ(distance, 0.0F);
             }
-            auto ball = ffcl::datastruct::bounds::BallView<SamplesIterator>(searcher.features_range_first(5),
-                                                                            searcher.features_range_last(5),
-                                                                            0.5F);
+            auto ball = ffcl::datastruct::bounds::BallView<TestSamplesIterator>(searcher.features_range_first(5),
+                                                                                searcher.features_range_last(5),
+                                                                                0.5F);
             auto radius_buffer =
-                searcher(ffcl::search::buffer::Unsorted<SamplesIterator, decltype(ball)>(std::move(ball)));
+                searcher(ffcl::search::buffer::Unsorted<TestSamplesIterator, decltype(ball)>(std::move(ball)));
 
             EXPECT_EQ(radius_buffer.size(), 40u);
         }
@@ -641,7 +643,7 @@ TEST(SearchTest, WithMemoryAndWithUnionFindMatchBruteForce) {
                         return distances;
                     };
                     {
-                        auto buffer = searcher(ffcl::search::buffer::WithMemory<SamplesIterator>(
+                        auto buffer = searcher(ffcl::search::buffer::WithMemory<TestSamplesIterator>(
                             searcher.features_range_first(query_index),
                             searcher.features_range_last(query_index),
                             visited,
@@ -657,7 +659,7 @@ TEST(SearchTest, WithMemoryAndWithUnionFindMatchBruteForce) {
                     {
                         const auto representative = union_find.find(query_index);
 
-                        auto buffer = searcher(ffcl::search::buffer::WithUnionFind<SamplesIterator>(
+                        auto buffer = searcher(ffcl::search::buffer::WithUnionFind<TestSamplesIterator>(
                             searcher.features_range_first(query_index),
                             searcher.features_range_last(query_index),
                             union_find,
