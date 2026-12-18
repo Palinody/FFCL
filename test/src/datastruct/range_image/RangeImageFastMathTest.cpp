@@ -24,8 +24,9 @@
 
 namespace {
 
-#if !defined(__FAST_MATH__)
-#error "RangeImageFastMathTest must be built with -ffast-math"
+// GCC and clang define __FAST_MATH__ for -ffast-math; MSVC defines _M_FP_FAST for /fp:fast.
+#if !defined(__FAST_MATH__) && !defined(_M_FP_FAST)
+#error "RangeImageFastMathTest must be built with -ffast-math (gcc, clang) or /fp:fast (MSVC)"
 #endif
 
 using ffcl::RangeSegmentation;
@@ -105,19 +106,23 @@ TEST(RangeImageFastMathTest, ANaNOptionIsRejected) {
     EXPECT_NO_THROW(segmentation.predict(image));
 }
 
-TEST(RangeImageFastMathTest, ANonFiniteSensorGeometryIsRejected) {
-    const auto nan      = buffer_with<double>(UINT64_C(0x7FF8000000000000));
-    const auto infinity = buffer_with<double>(UINT64_C(0x7FF0000000000000));
+// SensorGeometry checks its angles on the bits, as PinholeGeometry checks its intrinsics.
+TEST(RangeImageFastMathTest, NonFiniteSensorAnglesAreRejected) {
+    for (const std::uint64_t bad_bits : {UINT64_C(0x7FF8000000000000), UINT64_C(0x7FF0000000000000)}) {
+        const auto bad = buffer_with<double>(bad_bits)[1];
 
-    // the fields of view and the resolution
-    EXPECT_THROW((SensorGeometry{nan[1], 2.0 * kPi, 2.0 * kDegree}), std::invalid_argument);
-    EXPECT_THROW((SensorGeometry{4.0 * kDegree, nan[1], 2.0 * kDegree}), std::invalid_argument);
-    EXPECT_THROW((SensorGeometry{4.0 * kDegree, infinity[1], 2.0 * kDegree}), std::invalid_argument);
-    EXPECT_THROW((SensorGeometry{4.0 * kDegree, 2.0 * kPi, nan[1]}), std::invalid_argument);
-    // an elevation, in a ring table or as the top row
-    EXPECT_THROW((SensorGeometry{std::vector<double>{2.0 * kDegree, nan[1], -2.0 * kDegree}, 2.0 * kPi, 2.0 * kDegree}),
-                 std::invalid_argument);
-    EXPECT_THROW((SensorGeometry{4.0 * kDegree, 2.0 * kPi, 2.0 * kDegree, nan[1]}), std::invalid_argument);
+        EXPECT_THROW((SensorGeometry{bad, kPi, 1.0 * kDegree}), std::invalid_argument) << std::hex << bad_bits;
+        EXPECT_THROW((SensorGeometry{20.0 * kDegree, bad, 1.0 * kDegree}), std::invalid_argument)
+            << std::hex << bad_bits;
+        EXPECT_THROW((SensorGeometry{20.0 * kDegree, kPi, bad}), std::invalid_argument) << std::hex << bad_bits;
+        EXPECT_THROW((SensorGeometry{20.0 * kDegree, kPi, 1.0 * kDegree, bad}), std::invalid_argument)
+            << std::hex << bad_bits;
+        EXPECT_THROW((SensorGeometry{std::vector<double>{0.0, bad}, kPi, 1.0 * kDegree}), std::invalid_argument)
+            << std::hex << bad_bits;
+        EXPECT_THROW(SensorGeometry::full_turn(std::vector<double>{bad, 0.0}, 1.0 * kDegree), std::invalid_argument)
+            << std::hex << bad_bits;
+        EXPECT_THROW(SensorGeometry::full_turn(20.0 * kDegree, bad), std::invalid_argument) << std::hex << bad_bits;
+    }
 }
 
 }  // namespace

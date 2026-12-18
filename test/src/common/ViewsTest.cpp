@@ -39,27 +39,27 @@ const std::vector<float> kData = {
     2.0f,  //
 };
 
-constexpr std::size_t kNSamples  = 5;
-constexpr std::size_t kNFeatures = 3;
+constexpr std::size_t kNSamples     = 5;
+constexpr std::size_t kTestFeatures = 3;
 
 using DynamicView = ffcl::SamplesView<const float>;
-using FeatureView = ffcl::SamplesView<const float, ffcl::dynamic_extent, kNFeatures>;
-using StaticView  = ffcl::SamplesView<const float, kNSamples, kNFeatures>;
+using FeatureView = ffcl::SamplesView<const float, ffcl::dynamic_extent, kTestFeatures>;
+using StaticView  = ffcl::SamplesView<const float, kNSamples, kTestFeatures>;
 
 // The three configurations are all samples views, and their static extents say what they fix.
 static_assert(ffcl::samples_view<DynamicView> && ffcl::samples_view<FeatureView> && ffcl::samples_view<StaticView>);
 static_assert(ffcl::static_n_features_v<DynamicView> == ffcl::dynamic_extent);
-static_assert(ffcl::static_n_features_v<FeatureView> == kNFeatures);
+static_assert(ffcl::static_n_features_v<FeatureView> == kTestFeatures);
 static_assert(ffcl::static_n_samples_v<StaticView> == kNSamples);
 
 // A row of a view with a static feature count is a span of exactly that many values.
-static_assert(std::same_as<ffcl::row_span_t<FeatureView>, std::span<const float, kNFeatures>>);
-static_assert(std::same_as<ffcl::row_span_t<StaticView>, std::span<const float, kNFeatures>>);
+static_assert(std::same_as<ffcl::row_span_t<FeatureView>, std::span<const float, kTestFeatures>>);
+static_assert(std::same_as<ffcl::row_span_t<StaticView>, std::span<const float, kTestFeatures>>);
 static_assert(std::same_as<ffcl::row_span_t<DynamicView>, std::span<const float>>);
 
 // The static feature count reaches the distance kernel: the span's extent picks the unrolled kernel.
 static_assert(ffcl::common::math::heuristics::features_range<ffcl::row_span_t<FeatureView>>);
-static_assert(ffcl::row_span_t<FeatureView>::extent == kNFeatures);
+static_assert(ffcl::row_span_t<FeatureView>::extent == kTestFeatures);
 
 // A column-major or rank-3 view is rejected at the interface, not at run time.
 static_assert(!ffcl::samples_view<ffcl::mdspan<const float, ffcl::dextents<std::size_t, 2>, ffcl::layout_left>>);
@@ -104,20 +104,20 @@ auto knn_flat(const Samples& samples, std::size_t k) {
 }  // namespace
 
 TEST(ViewsTest, RowCarriesTheStaticFeatureCount) {
-    const auto dynamic = ffcl::make_samples_view(kData, kNFeatures);
-    const auto feature = ffcl::make_samples_view<kNFeatures>(kData);
-    const auto fixed   = ffcl::make_samples_view<kNSamples, kNFeatures>(kData);
+    const auto dynamic = ffcl::make_samples_view(kData, kTestFeatures);
+    const auto feature = ffcl::make_samples_view<kTestFeatures>(kData);
+    const auto fixed   = ffcl::make_samples_view<kNSamples, kTestFeatures>(kData);
 
     for (std::size_t sample_index = 0; sample_index < kNSamples; ++sample_index) {
         const auto dynamic_row = ffcl::row(dynamic, sample_index);
         const auto feature_row = ffcl::row(feature, sample_index);
         const auto fixed_row   = ffcl::row(fixed, sample_index);
 
-        ASSERT_EQ(dynamic_row.size(), kNFeatures);
-        ASSERT_EQ(feature_row.size(), kNFeatures);
-        ASSERT_EQ(fixed_row.size(), kNFeatures);
+        ASSERT_EQ(dynamic_row.size(), kTestFeatures);
+        ASSERT_EQ(feature_row.size(), kTestFeatures);
+        ASSERT_EQ(fixed_row.size(), kTestFeatures);
 
-        for (std::size_t feature_index = 0; feature_index < kNFeatures; ++feature_index) {
+        for (std::size_t feature_index = 0; feature_index < kTestFeatures; ++feature_index) {
             EXPECT_EQ(dynamic_row[feature_index], feature_row[feature_index]);
             EXPECT_EQ(dynamic_row[feature_index], fixed_row[feature_index]);
             EXPECT_EQ(ffcl::element(dynamic, sample_index, feature_index), feature_row[feature_index]);
@@ -126,9 +126,9 @@ TEST(ViewsTest, RowCarriesTheStaticFeatureCount) {
 }
 
 TEST(ViewsTest, TreeBuildAndKnnAgreeAcrossExtents) {
-    const auto dynamic = ffcl::make_samples_view(kData, kNFeatures);
-    const auto feature = ffcl::make_samples_view<kNFeatures>(kData);
-    const auto fixed   = ffcl::make_samples_view<kNSamples, kNFeatures>(kData);
+    const auto dynamic = ffcl::make_samples_view(kData, kTestFeatures);
+    const auto feature = ffcl::make_samples_view<kTestFeatures>(kData);
+    const auto fixed   = ffcl::make_samples_view<kNSamples, kTestFeatures>(kData);
 
     const auto dynamic_result = knn_flat(dynamic, 2);
     const auto feature_result = knn_flat(feature, 2);
@@ -144,9 +144,9 @@ TEST(ViewsTest, TreeBuildAndKnnAgreeAcrossExtents) {
 }
 
 TEST(ViewsTest, TreeLayoutAgreesAcrossExtents) {
-    const auto dynamic = ffcl::make_samples_view(kData, kNFeatures);
-    const auto feature = ffcl::make_samples_view<kNFeatures>(kData);
-    const auto fixed   = ffcl::make_samples_view<kNSamples, kNFeatures>(kData);
+    const auto dynamic = ffcl::make_samples_view(kData, kTestFeatures);
+    const auto feature = ffcl::make_samples_view<kTestFeatures>(kData);
+    const auto fixed   = ffcl::make_samples_view<kNSamples, kTestFeatures>(kData);
 
     auto dynamic_indices = std::vector<std::size_t>(kNSamples);
     auto feature_indices = std::vector<std::size_t>(kNSamples);
@@ -164,7 +164,7 @@ TEST(ViewsTest, TreeLayoutAgreesAcrossExtents) {
     EXPECT_EQ(dynamic_tree.n_nodes(), feature_tree.n_nodes());
     EXPECT_EQ(dynamic_tree.n_nodes(), fixed_tree.n_nodes());
 
-    for (std::size_t feature_index = 0; feature_index < kNFeatures; ++feature_index) {
+    for (std::size_t feature_index = 0; feature_index < kTestFeatures; ++feature_index) {
         EXPECT_EQ(dynamic_tree.bound()[feature_index].lower_bound(), feature_tree.bound()[feature_index].lower_bound());
         EXPECT_EQ(dynamic_tree.bound()[feature_index].lower_bound(), fixed_tree.bound()[feature_index].lower_bound());
         EXPECT_EQ(dynamic_tree.bound()[feature_index].upper_bound(), feature_tree.bound()[feature_index].upper_bound());
@@ -175,8 +175,8 @@ TEST(ViewsTest, TreeLayoutAgreesAcrossExtents) {
 TEST(ViewsTest, DispatchChoosesTheSameKernel) {
     // A static feature count does nothing at run time: the helper calls the function with that count.
     auto static_count = std::size_t{0};
-    ffcl::dispatch_n_features<kNFeatures>(kNFeatures, [&]<std::size_t NFeatures>() { static_count = NFeatures; });
-    EXPECT_EQ(static_count, kNFeatures);
+    ffcl::dispatch_n_features<kTestFeatures>(kTestFeatures, [&]<std::size_t NFeatures>() { static_count = NFeatures; });
+    EXPECT_EQ(static_count, kTestFeatures);
 
     // A run-time count is dispatched through the comparison chain, and a count the chain covers is chosen.
     for (std::size_t n_features = 1; n_features <= 16; ++n_features) {

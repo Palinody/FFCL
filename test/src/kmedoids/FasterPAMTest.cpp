@@ -327,7 +327,9 @@ void expect_local_optimum_on_tied_data(bool silhouette, const std::vector<TiedSt
     for (std::size_t case_index = 0; case_index < tied_starts.size(); ++case_index) {
         const auto& [values, n_features, start] = tied_starts[case_index];
 
-        const auto data = std::vector<T>(values.begin(), values.end());
+        // `values` is double; the vector is the algorithm's feature type, so the narrowing is explicit.
+        auto data = std::vector<T>(values.size());
+        std::transform(values.begin(), values.end(), data.begin(), [](double value) { return static_cast<T>(value); });
         for (const bool precompute : {true, false}) {
             const auto label   = "case " + std::to_string(case_index) + ", precompute " + std::to_string(precompute);
             const auto medoids = fit_from<T, Algorithm>(data, n_features, start, precompute);

@@ -19,7 +19,7 @@ namespace {
 
 namespace fixtures = ffcl::fixtures;
 
-using DataType = float;
+using SampleType = float;
 
 constexpr std::size_t kSampleCount = 8;  // fixtures::two_blobs() has 8 samples
 constexpr std::size_t kFeatures    = 2;

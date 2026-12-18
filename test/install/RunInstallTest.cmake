@@ -33,8 +33,19 @@ run_step("configuring the consumer"
          "-DCMAKE_CXX_FLAGS=${cxx_flags}"
          "-DCMAKE_EXE_LINKER_FLAGS=${linker_flags}"
          -DCMAKE_BUILD_TYPE=Release)
-run_step("building the consumer" "${CMAKE_COMMAND}" --build "${consumer_build}")
-run_step("running the consumer" "${consumer_build}/ffcl_install_consumer")
+# A multi-configuration generator (Visual Studio, Xcode) puts the executable in a per-configuration
+# subdirectory. `CMAKE_GENERATOR` is not set in `cmake -P` script mode, so the layout is discovered from
+# the build directory rather than assumed.
+run_step("building the consumer" "${CMAKE_COMMAND}" --build "${consumer_build}" --config Release)
+
+file(GLOB_RECURSE consumer_candidates "${consumer_build}/*ffcl_install_consumer*")
+list(FILTER consumer_candidates EXCLUDE REGEX "\\.(pdb|ilk|lib|exp)$")
+list(LENGTH consumer_candidates n_candidates)
+if(n_candidates EQUAL 0)
+    message(FATAL_ERROR "InstallTest: the consumer executable was not produced in ${consumer_build}")
+endif()
+list(GET consumer_candidates 0 consumer_exe)
+run_step("running the consumer" "${consumer_exe}")
 
 # the build tree must not leak into the package: every path the installed targets name is under the prefix
 file(GLOB targets_files "${prefix}/*/cmake/ffcl/ffclTargets*.cmake")
