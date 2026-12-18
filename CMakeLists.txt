@@ -117,7 +117,6 @@ if(MSVC)
     set(FFCL_STANDARD_FLAG /std:c++17)
     # The OpenMP flag is set on the target instead, see below: it has to replace the /openmp the
     # OpenMP::OpenMP_CXX target would add, not sit next to it.
-    set(FFCL_OPENMP_FLAG "")
 else()
     set(FFCL_WARNING_FLAGS
         -Wall
@@ -129,7 +128,12 @@ else()
         -Wfatal-errors
     )
     set(FFCL_STANDARD_FLAG -std=c++17)
-    set(FFCL_OPENMP_FLAG -fopenmp)
+    # g++ 13 reports false positives in SmallVector::grow through the inlined buffer update: -Warray-bounds
+    # on the copy source, then -Wstringop-overflow on the same memmove once the first is silenced. g++ 11,
+    # 15 and 16 and both clangs are clean, so the suppressions are scoped to that version.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 14)
+        list(APPEND FFCL_WARNING_FLAGS -Wno-array-bounds -Wno-stringop-overflow)
+    endif()
 endif()
 
 function(ffcl_target_warnings target)
@@ -167,7 +171,7 @@ else()
     endif()
 endif()
 
-add_compile_options(${FFCL_STANDARD_FLAG} ${FFCL_OPENMP_FLAG} ${FFCL_BUILD_TYPE_FLAGS})
+add_compile_options(${FFCL_STANDARD_FLAG} ${FFCL_BUILD_TYPE_FLAGS})
 
 find_package(OpenMP REQUIRED)
 
@@ -350,6 +354,12 @@ set(SOURCE_FILES
 include(GNUInstallDirs)
 
 add_library(${PROJECT_NAME} SHARED ${HEADER_FILES} ${SOURCE_FILES})
+if(MSVC)
+    # The library exports one symbol, and MSVC only writes an import library for a SHARED target when
+    # something is exported. Without this the DLL links but `ffcl.lib` never appears and every consumer
+    # fails with LNK1181.
+    set_target_properties(${PROJECT_NAME} PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+endif()
 # The name a consumer links, the same whether FFCL is a subdirectory of its build or an installed package.
 add_library(ffcl::ffcl ALIAS ${PROJECT_NAME})
 # The usage requirements a consumer of the target inherits, in the same build (add_subdirectory, FetchContent)
@@ -398,13 +408,14 @@ foreach(variant serial openmp)
     add_library(ffcl_header_macro_check_${variant} OBJECT "${CMAKE_CURRENT_BINARY_DIR}/HeaderMacroCheck.cpp")
     target_include_directories(ffcl_header_macro_check_${variant} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
     ffcl_target_warnings(ffcl_header_macro_check_${variant})
-    target_compile_options(ffcl_header_macro_check_${variant} PRIVATE -Wundef)
+    target_compile_options(ffcl_header_macro_check_${variant} PRIVATE ${FFCL_STANDARD_FLAG})
+    # MSVC has no -Wundef equivalent; the check is a GCC and clang one.
+    if(NOT MSVC)
+        target_compile_options(ffcl_header_macro_check_${variant} PRIVATE -Wundef)
+    endif()
 endforeach()
-# The directory options add -fopenmp to every target; the serial check compiles without it, so _OPENMP is not
-# defined there.
-get_target_property(FFCL_SERIAL_CHECK_OPTIONS ffcl_header_macro_check_serial COMPILE_OPTIONS)
-list(REMOVE_ITEM FFCL_SERIAL_CHECK_OPTIONS -fopenmp)
-set_target_properties(ffcl_header_macro_check_serial PROPERTIES COMPILE_OPTIONS "${FFCL_SERIAL_CHECK_OPTIONS}")
+# Only the openmp variant links OpenMP, so _OPENMP is defined there and not in the serial one. The flag comes
+# from the imported target rather than a raw -fopenmp, which is what every compiler spells its own way.
 target_link_libraries(ffcl_header_macro_check_openmp PRIVATE OpenMP::OpenMP_CXX)
 
 # =============================================================================

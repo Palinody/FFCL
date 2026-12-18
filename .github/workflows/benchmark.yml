@@ -106,20 +106,20 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - name: Install the toolchain
-        if: runner.os == 'Linux'
-        run: |
-          ./ci/install-toolchain.sh g++
-          apt-get install -y --no-install-recommends $PYTHON_PACKAGES
-      - name: Install libomp
-        if: runner.os == 'macOS'
-        run: brew install libomp
-
       - name: Check out the head
         uses: actions/checkout@v4
         with:
           path: head
           fetch-depth: 0
+      - name: Install the toolchain
+        if: runner.os == 'Linux'
+        working-directory: head
+        run: |
+          ./ci/install-toolchain.sh g++
+          sudo apt-get install -y --no-install-recommends $PYTHON_PACKAGES
+      - name: Install libomp
+        if: runner.os == 'macOS'
+        run: brew install libomp
       - name: Resolve the base revision
         id: base
         run: |
@@ -419,6 +419,7 @@ jobs:
           ./benchmark_references/scripts/install_references.sh --only "$LIBS" -j "$(nproc)"
 
       - name: Configure and build the reference adapters
+        shell: bash
         env:
           LIBS: ${{ steps.select.outputs.libs }}
         run: |
