@@ -233,7 +233,10 @@ class StaticBuffer {
     // inlined into the recursive traversal its loop costs the 2- and 3-feature paths, which never call
     // it, about 6% by register pressure alone.
     template <typename Box>
-    [[gnu::noinline]] bool can_improve(const Box& box) const {
+#if defined(__GNUC__) || defined(__clang__)
+    [[gnu::noinline]]
+#endif
+    bool can_improve(const Box& box) const {
         // a capacity of zero keeps nothing, so no box can improve it
         if (empty() && !remaining_capacity()) {
             return false;

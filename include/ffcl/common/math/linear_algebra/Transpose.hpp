@@ -49,16 +49,26 @@ auto transpose_parallel_openmp(const SamplesIterator& samples_range_first,
 
     static constexpr std::size_t block_size = 64;
 
+    // The block grid is flattened into one index so the loop can be parallelised without `collapse`,
+    // which MSVC's LLVM OpenMP miscompiles here (C1001) and its OpenMP 2.0 does not have at all.
+    const std::size_t n_sample_blocks  = (n_samples + block_size - 1) / block_size;
+    const std::size_t n_feature_blocks = (n_features + block_size - 1) / block_size;
+    const std::size_t n_blocks         = n_sample_blocks * n_feature_blocks;
+
 #if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
-#pragma omp parallel for collapse(2)
+#pragma omp parallel for schedule(dynamic, 4)
 #endif
-    for (std::size_t sample_index = 0; sample_index < n_samples; sample_index += block_size) {
-        for (std::size_t feature_index = 0; feature_index < n_features; feature_index += block_size) {
-            // transpose the block
-            for (std::size_t i = sample_index; i < sample_index + block_size && i < n_samples; ++i) {
-                for (std::size_t j = feature_index; j < feature_index + block_size && j < n_features; ++j) {
-                    transposed[j * n_samples + i] = samples_range_first[i * n_features + j];
-                }
+    // MSVC's OpenMP requires a signed loop variable (C3016).
+    for (std::ptrdiff_t block_index = 0; block_index < static_cast<std::ptrdiff_t>(n_blocks); ++block_index) {
+        const auto block         = static_cast<std::size_t>(block_index);
+        const auto sample_index  = (block / n_feature_blocks) * block_size;
+        const auto feature_index = (block % n_feature_blocks) * block_size;
+        const auto sample_end    = std::min(sample_index + block_size, n_samples);
+        const auto feature_end   = std::min(feature_index + block_size, n_features);
+
+        for (std::size_t i = sample_index; i < sample_end; ++i) {
+            for (std::size_t j = feature_index; j < feature_end; ++j) {
+                transposed[j * n_samples + i] = samples_range_first[i * n_features + j];
             }
         }
     }

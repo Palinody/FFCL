@@ -42,7 +42,7 @@ void parallel_for_indices(std::size_t count, std::size_t min_parallel, Body body
 #if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(dynamic, 8) if (count >= min_parallel)
 #endif
-    for (std::size_t index = 0; index < count; ++index) {
+    for (std::ptrdiff_t index = 0; index < static_cast<std::ptrdiff_t>(count); ++index) {
         body(index);
     }
 }
@@ -56,7 +56,7 @@ auto parallel_sum_indices(std::size_t count, std::size_t min_parallel, Value ini
 #if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(dynamic, 8) reduction(+ : total) if (count >= min_parallel)
 #endif
-    for (std::size_t index = 0; index < count; ++index) {
+    for (std::ptrdiff_t index = 0; index < static_cast<std::ptrdiff_t>(count); ++index) {
         total += body(index);
     }
     return total;

@@ -21,9 +21,13 @@
 //    deduced, so a condition on the class parameter alone is hooked through a defaulted parameter of the
 //    member (`typename E = Extents`) to keep it inside SFINAE.
 
+// MSVC ships a <mdspan> header that warns STL4038 ("available only with C++23 or later") when it is
+// included below C++23, so only include it where the standard actually provides the header.
+#if defined(__cplusplus) && __cplusplus >= 202302L
 #if defined(__has_include)
 #if __has_include(<mdspan>)
 #include <mdspan>
+#endif
 #endif
 #endif
 
