@@ -24,8 +24,9 @@
 
 namespace {
 
-#if !defined(__FAST_MATH__)
-#error "RangeImageFastMathTest must be built with -ffast-math"
+// GCC and clang define __FAST_MATH__ for -ffast-math; MSVC defines _M_FP_FAST for /fp:fast.
+#if !defined(__FAST_MATH__) && !defined(_M_FP_FAST)
+#error "RangeImageFastMathTest must be built with -ffast-math (gcc, clang) or /fp:fast (MSVC)"
 #endif
 
 using ffcl::RangeSegmentation;

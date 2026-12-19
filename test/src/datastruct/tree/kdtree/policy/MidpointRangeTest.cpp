@@ -10,10 +10,10 @@
 
 namespace {
 
-using IndicesIterator = std::vector<std::size_t>::iterator;
-using SamplesIterator = std::vector<float>::iterator;
+using TestIndicesIterator = std::vector<std::size_t>::iterator;
+using TestSamplesIterator = std::vector<float>::iterator;
 
-using MidpointRule = ffcl::datastruct::kdtree::policy::MidpointRange<IndicesIterator, SamplesIterator>;
+using MidpointRule = ffcl::datastruct::kdtree::policy::MidpointRange<TestIndicesIterator, TestSamplesIterator>;
 
 // The contract the build relies on: the pivot is the last element of the left range, so it stays owned by
 // the left child and the leaves still cover every sample exactly once; every value on the right is

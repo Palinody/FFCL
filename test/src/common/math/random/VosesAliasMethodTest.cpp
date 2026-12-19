@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <array>
+#include <cstddef>
+
 #include "ffcl/common/math/random/VosesAliasMethod.hpp"
 
 namespace {

@@ -582,7 +582,9 @@ TEST(RangeSegmentationTest, SmallerIndexAndLabelTypesAgree) {
     const auto wide = RangeSegmentation<float, std::size_t, std::uint32_t>{geometry}.predict(
         ffcl::datastruct::make_range_image_view(ranges.begin(), ranges.end(), geometry.n_columns()));
     const auto narrow = RangeSegmentation<float, std::uint16_t, std::uint16_t>{geometry}.predict(
-        ffcl::datastruct::make_range_image_view<std::uint16_t>(ranges.begin(), ranges.end(), geometry.n_columns()));
+        ffcl::datastruct::make_range_image_view<std::uint16_t>(ranges.begin(),
+                                                               ranges.end(),
+                                                               static_cast<std::uint16_t>(geometry.n_columns())));
 
     ASSERT_EQ(wide.size(), narrow.size());
     for (std::size_t pixel = 0; pixel < wide.size(); ++pixel) {

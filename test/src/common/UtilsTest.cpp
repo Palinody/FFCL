@@ -203,7 +203,7 @@ TEST(CommonUtilsTest, GetOneSampleTest) {
     std::vector<int> data{1};
     std::size_t      n_features = 1;
 
-    printf("Distance: %ld\n", std::distance(data.begin(), data.end()));
+    printf("Distance: %lld\n", static_cast<long long>(std::distance(data.begin(), data.end())));
 
     std::size_t n_samples = ffcl::common::get_n_samples(data.begin(), data.end(), n_features);
     ASSERT_EQ(n_samples, 1);

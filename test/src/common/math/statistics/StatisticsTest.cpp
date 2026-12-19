@@ -10,19 +10,19 @@
 #include <type_traits>
 #include <vector>
 
-template <typename DataType>
-class MathStatisticsTestFixture : public Range2DBaseFixture<DataType> {
+template <typename SampleType>
+class MathStatisticsTestFixture : public Range2DBaseFixture<SampleType> {
   public:
     void SetUp() override {
-        if constexpr (std::is_integral_v<DataType> && std::is_signed_v<DataType>) {
+        if constexpr (std::is_integral_v<SampleType> && std::is_signed_v<SampleType>) {
             lower_bound_ = -10;
             upper_bound_ = 10;
 
-        } else if constexpr (std::is_integral_v<DataType> && std::is_unsigned_v<DataType>) {
+        } else if constexpr (std::is_integral_v<SampleType> && std::is_unsigned_v<SampleType>) {
             lower_bound_ = 0;
             upper_bound_ = 10;
 
-        } else if constexpr (std::is_floating_point_v<DataType>) {
+        } else if constexpr (std::is_floating_point_v<SampleType>) {
             lower_bound_ = -1;
             upper_bound_ = 1;
         }
@@ -33,8 +33,8 @@ class MathStatisticsTestFixture : public Range2DBaseFixture<DataType> {
     }
 
   protected:
-    DataType    lower_bound_;
-    DataType    upper_bound_;
+    SampleType  lower_bound_;
+    SampleType  upper_bound_;
     std::size_t n_samples_;
     std::size_t n_features_;
     std::size_t n_tests_;
@@ -44,11 +44,11 @@ using DataTypes = ::testing::Types<float, double>;
 TYPED_TEST_SUITE(MathStatisticsTestFixture, DataTypes, );
 
 TYPED_TEST(MathStatisticsTestFixture, ComputeMeanPerFeature) {
-    using DataType = TypeParam;
+    using SampleType = TypeParam;
 
-    const std::vector<DataType>  data          = {1, 2, 3, 4, 5, 6, 7, 8, 9};
-    const std::vector<DataType>  expected_mean = {4, 5, 6};
-    static constexpr std::size_t n_features    = 3;
+    const std::vector<SampleType> data          = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+    const std::vector<SampleType> expected_mean = {4, 5, 6};
+    static constexpr std::size_t  n_features    = 3;
 
     const auto result = ffcl::common::math::statistics::compute_mean_per_feature(data.begin(), data.end(), n_features);
 
@@ -58,11 +58,11 @@ TYPED_TEST(MathStatisticsTestFixture, ComputeMeanPerFeature) {
 }
 
 TYPED_TEST(MathStatisticsTestFixture, ComputeVariancePerFeature) {
-    using DataType = TypeParam;
+    using SampleType = TypeParam;
 
-    const std::vector<DataType>  data              = {1, 2, 3, 4, 5, 6, 7, 8, 9};
-    const std::vector<DataType>  expected_variance = {9, 9, 9};
-    static constexpr std::size_t n_features        = 3;
+    const std::vector<SampleType> data              = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+    const std::vector<SampleType> expected_variance = {9, 9, 9};
+    static constexpr std::size_t  n_features        = 3;
 
     const auto result =
         ffcl::common::math::statistics::compute_variance_per_feature(data.begin(), data.end(), n_features);
@@ -74,16 +74,16 @@ TYPED_TEST(MathStatisticsTestFixture, ComputeVariancePerFeature) {
 }
 
 TYPED_TEST(MathStatisticsTestFixture, ComputeVariance) {
-    using DataType = TypeParam;
+    using SampleType = TypeParam;
 
-    const std::vector<DataType> data              = {1, 2, 3, 4, 5, 6, 7, 8, 9};
-    const DataType              expected_variance = 7.5;
+    const std::vector<SampleType> data              = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+    const SampleType              expected_variance = 7.5;
 
     const auto result1 = ffcl::common::math::statistics::compute_variance_per_feature(data.begin(), data.end(), 1)[0];
     const auto result2 = ffcl::common::math::statistics::compute_variance(data.begin(), data.end());
 
-    EXPECT_DOUBLE_EQ(result1, static_cast<DataType>(expected_variance));
-    EXPECT_DOUBLE_EQ(result2, static_cast<DataType>(expected_variance));
+    EXPECT_DOUBLE_EQ(result1, static_cast<SampleType>(expected_variance));
+    EXPECT_DOUBLE_EQ(result2, static_cast<SampleType>(expected_variance));
 }
 
 TYPED_TEST(MathStatisticsTestFixture, ArgmaxVariancePerFeature) {
@@ -109,11 +109,11 @@ TYPED_TEST(MathStatisticsTestFixture, ArgmaxVariancePerFeature) {
 // was used. The first sample here sits exactly on the mean of the first masked feature and above it on
 // the second one, so reading it three times makes the second feature look like the wider one.
 TYPED_TEST(MathStatisticsTestFixture, MaskedVarianceReadsEveryIndexedSample) {
-    using DataType = TypeParam;
+    using SampleType = TypeParam;
 
     // feature 0: 5, -10, 20 (mean 5, variance 225)
     // feature 1: 9,   5,  5 (mean 19/3, variance 16/3)
-    const auto data    = std::vector<DataType>{5, 9, -10, 5, 20, 5};
+    const auto data    = std::vector<SampleType>{5, 9, -10, 5, 20, 5};
     auto       indices = std::vector<std::size_t>{0, 1, 2};
     auto       mask    = std::vector<std::size_t>{0, 1};
 
@@ -141,13 +141,13 @@ TYPED_TEST(MathStatisticsTestFixture, MaskedVarianceReadsEveryIndexedSample) {
 // The three forms of every statistic - over the whole array, over a range of indices and over a range of
 // indices with a feature mask - are one implementation now, so they have to agree exactly.
 TYPED_TEST(MathStatisticsTestFixture, TheThreeSelectionFormsAgree) {
-    using DataType = TypeParam;
+    using SampleType = TypeParam;
 
-    const auto data    = std::vector<DataType>{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    const auto data    = std::vector<SampleType>{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
     const auto indices = std::vector<std::size_t>{0, 1, 2, 3, 4, 5};
 
     // the first six samples of the array, i.e. the same selection the index range covers
-    const auto subset     = std::vector<DataType>(data.begin(), data.begin() + 12);
+    const auto subset     = std::vector<SampleType>(data.begin(), data.begin() + 12);
     const auto full_mask  = std::vector<std::size_t>{0, 1};
     const auto n_features = std::size_t{2};
 
@@ -203,10 +203,10 @@ TYPED_TEST(MathStatisticsTestFixture, TheThreeSelectionFormsAgree) {
 // Under a mask the largest-variance choice returns the feature the mask selects, not the position in the
 // mask.
 TYPED_TEST(MathStatisticsTestFixture, MaskedArgmaxReturnsTheFeatureNotTheMaskPosition) {
-    using DataType = TypeParam;
+    using SampleType = TypeParam;
 
     // feature 0 is constant, feature 1 spreads, feature 2 spreads more
-    const auto data    = std::vector<DataType>{1, 0, 0, 1, 10, 100, 1, 20, 200};
+    const auto data    = std::vector<SampleType>{1, 0, 0, 1, 10, 100, 1, 20, 200};
     auto       indices = std::vector<std::size_t>{0, 1, 2};
     // the mask lists feature 2 first and feature 1 second, so the widest is at mask position 0
     auto mask = std::vector<std::size_t>{2, 1};

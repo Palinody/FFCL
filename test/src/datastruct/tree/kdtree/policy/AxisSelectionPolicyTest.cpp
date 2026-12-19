@@ -43,14 +43,14 @@ TYPED_TEST_SUITE(AxisSelectionPolicyTestFixture, DataTypes, );
 
 namespace {
 
-using SegmentType = ffcl::datastruct::bounds::segment::LowerBoundAndUpperBound<float>;
-using BoundType   = ffcl::datastruct::bounds::AABBWithCentroid<SegmentType>;
+using TestSegmentType = ffcl::datastruct::bounds::segment::LowerBoundAndUpperBound<float>;
+using TestBoundType   = ffcl::datastruct::bounds::AABBWithCentroid<TestSegmentType>;
 
 // A box of three features with the given extents.
-auto make_bound(float first_extent, float second_extent, float third_extent) -> BoundType {
-    return BoundType{std::vector<SegmentType>{SegmentType{0.0F, first_extent},
-                                              SegmentType{0.0F, second_extent},
-                                              SegmentType{0.0F, third_extent}}};
+auto make_bound(float first_extent, float second_extent, float third_extent) -> TestBoundType {
+    return TestBoundType{std::vector<TestSegmentType>{TestSegmentType{0.0F, first_extent},
+                                                      TestSegmentType{0.0F, second_extent},
+                                                      TestSegmentType{0.0F, third_extent}}};
 }
 
 }  // namespace
@@ -83,7 +83,7 @@ TEST(AxisSelectionPolicyTest, LongestAxisOfAFlatBoxStaysInsideTheMask) {
 // The policy forwards its mask to the algorithm and keeps the setters it inherits from the shared base.
 TEST(AxisSelectionPolicyTest, MaximumSpreadHonoursTheMask) {
     using PolicyType = ffcl::datastruct::kdtree::policy::
-        MaximumSpreadBuild<std::vector<std::size_t>::iterator, std::vector<float>::iterator, BoundType>;
+        MaximumSpreadBuild<std::vector<std::size_t>::iterator, std::vector<float>::iterator, TestBoundType>;
 
     auto policy = PolicyType{};
     policy.feature_mask(std::vector<std::size_t>{2});
@@ -109,13 +109,13 @@ TEST(AxisSelectionPolicyTest, SingleSampleAxisIsDrawnFromTheMask) {
         const auto feature_index =
             ffcl::datastruct::kdtree::algorithms::select_largest_variance_axis<std::vector<std::size_t>::iterator,
                                                                                std::vector<float>::iterator,
-                                                                               BoundType>(indices.begin(),
-                                                                                          indices.end(),
-                                                                                          samples.begin(),
-                                                                                          samples.end(),
-                                                                                          /*n_features=*/3,
-                                                                                          0.1,
-                                                                                          mask);
+                                                                               TestBoundType>(indices.begin(),
+                                                                                              indices.end(),
+                                                                                              samples.begin(),
+                                                                                              samples.end(),
+                                                                                              /*n_features=*/3,
+                                                                                              0.1,
+                                                                                              mask);
 
         EXPECT_EQ(feature_index, 2u) << "the only masked feature has to be chosen";
     }
@@ -124,7 +124,7 @@ TEST(AxisSelectionPolicyTest, SingleSampleAxisIsDrawnFromTheMask) {
 // The cycling policy walks the mask in order and wraps around.
 TEST(AxisSelectionPolicyTest, CycleThroughAxesFollowsTheMask) {
     using PolicyType = ffcl::datastruct::kdtree::policy::
-        CycleThroughAxesBuild<std::vector<std::size_t>::iterator, std::vector<float>::iterator, BoundType>;
+        CycleThroughAxesBuild<std::vector<std::size_t>::iterator, std::vector<float>::iterator, TestBoundType>;
 
     auto policy = PolicyType{};
     policy.feature_mask(std::vector<std::size_t>{1, 2});
@@ -147,7 +147,7 @@ TEST(AxisSelectionPolicyTest, CycleThroughAxesFollowsTheMask) {
 // shared base provides.
 TEST(AxisSelectionPolicyTest, HighestVarianceHonoursTheMask) {
     using PolicyType = ffcl::datastruct::kdtree::policy::
-        HighestVarianceBuild<std::vector<std::size_t>::iterator, std::vector<float>::iterator, BoundType>;
+        HighestVarianceBuild<std::vector<std::size_t>::iterator, std::vector<float>::iterator, TestBoundType>;
 
     // four samples, feature 0 constant, feature 1 and 2 spread; feature 2 spreads most
     auto samples = std::vector<float>{0.0F, 0.0F, 0.0F, 1.0F, 1.0F, 10.0F, 2.0F, 2.0F, 20.0F, 3.0F, 3.0F, 30.0F};
