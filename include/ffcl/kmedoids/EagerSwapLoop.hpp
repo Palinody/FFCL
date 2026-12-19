@@ -108,8 +108,11 @@ auto eager_swap_loop(std::size_t     n_samples,
 #if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(static)
 #endif
-            for (std::size_t batch_index = 0; batch_index < batch_count; ++batch_index) {
-                results[batch_index] = evaluate(candidates[batch_index]);
+            // MSVC's OpenMP requires a signed loop variable (C3016).
+            for (std::ptrdiff_t batch_index = 0; batch_index < static_cast<std::ptrdiff_t>(batch_count);
+                 ++batch_index) {
+                results[static_cast<std::size_t>(batch_index)] =
+                    evaluate(candidates[static_cast<std::size_t>(batch_index)]);
             }
         }
 

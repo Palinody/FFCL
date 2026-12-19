@@ -107,8 +107,10 @@ auto run_restarts(const std::size_t     n_candidates,
 #if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for
 #endif
-        for (std::size_t index = 0; index < n_candidates; ++index) {
-            run_candidate(index);
+        // MSVC's OpenMP requires a signed loop variable (C3016); index is non-negative and below
+        // n_candidates, so the cast back is safe.
+        for (std::ptrdiff_t index = 0; index < static_cast<std::ptrdiff_t>(n_candidates); ++index) {
+            run_candidate(static_cast<std::size_t>(index));
         }
     }
 

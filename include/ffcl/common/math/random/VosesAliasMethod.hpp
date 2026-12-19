@@ -7,6 +7,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <numeric>  // std::accumulate
 #include <stdexcept>
 #include <vector>
 
@@ -16,8 +17,7 @@ namespace ffcl::common::math::random {
 
 template <typename Weight = float>
 class VosesAliasMethod {
-    static_assert(std::is_trivially_copyable_v<Weight> && std::is_trivially_default_constructible_v<Weight>,
-                  "Weight must be trivial.");
+    static_assert(std::is_trivial_v<Weight>, "Weight must be trivial.");
 
   public:
     using FloatType = std::conditional_t<std::is_floating_point<Weight>::value, Weight, float>;

@@ -5,6 +5,13 @@
 // Both trees build the same thing: one JSON object written to a file. Only the contents of the object differ, so
 // the caller fills it in through a callback.
 
+// rapidjson's internal/stack.h uses ssize_t, which MSVC does not define. It is the signed counterpart of
+// size_t, and SSIZE_T is the same type on Windows.
+#if defined(_MSC_VER)
+#include <BaseTsd.h>
+using ssize_t = SSIZE_T;
+#endif
+
 #include "rapidjson/document.h"
 #include "rapidjson/ostreamwrapper.h"
 #include "rapidjson/stringbuffer.h"

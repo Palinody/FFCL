@@ -297,9 +297,10 @@ void CellAdjacency::collect_pairs(const Grid&       grid,
 #if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(dynamic, 8) if (count >= n_threads && grid.size() >= kMinParallelSamples)
 #endif
-    for (std::size_t index = 0; index < count; ++index) {
+    // MSVC's OpenMP requires a signed loop variable (C3016).
+    for (std::ptrdiff_t index = 0; index < static_cast<std::ptrdiff_t>(count); ++index) {
         auto& cell_pairs = thread_cell_pairs[common::thread_index()];
-        body(index, cell_pairs);
+        body(static_cast<std::size_t>(index), cell_pairs);
     }
 
     auto total_pairs = std::size_t{0};

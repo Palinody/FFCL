@@ -110,7 +110,7 @@ std::size_t select_largest_variance_axis(const Indices&               indices,
     const std::size_t n_features_value = n_features(samples);
 
     // the number of samples drawn, as a fraction of the node
-    const std::size_t n_choices = n_samples_rate * n_node_samples;
+    const std::size_t n_choices = static_cast<std::size_t>(n_samples_rate * static_cast<double>(n_node_samples));
 
     // the variance is estimated from the draws only when there are more than two of them
     if (n_choices > 2 && feature_mask.empty()) {
