@@ -85,6 +85,8 @@ jobs:
     # it is advisory until it has passed once. It is not dropped: aarch64 is the audit's untested
     # platform and this is the run that closes it.
     continue-on-error: ${{ matrix.soft }}
+    # `skip` rows are listed so the matrix documents them, but do not run.
+    if: ${{ !matrix.skip }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -98,28 +100,38 @@ jobs:
             arch: arm64-linux
             container: gcc:16
             soft: true
+          # macOS is left out of the benchmark matrix. The base side is an older commit, and before
+          # v0.1.1 the build hardcoded a raw -fopenmp that Apple clang rejects, so the ratio would
+          # compare a working head against a base that cannot build. Correctness on arm64 macOS is
+          # covered by ci.yml.
           - os: macos-latest
             arch: arm64-macos
             container: ""
             soft: false
+            skip: true
     permissions:
       contents: read
       pull-requests: write
     steps:
-      - name: Install the toolchain
-        if: runner.os == 'Linux'
-        run: |
-          ./ci/install-toolchain.sh g++
-          apt-get install -y --no-install-recommends $PYTHON_PACKAGES
-      - name: Install libomp
-        if: runner.os == 'macOS'
-        run: brew install libomp
-
       - name: Check out the head
         uses: actions/checkout@v4
         with:
           path: head
           fetch-depth: 0
+      - name: Install the toolchain
+        if: runner.os == 'Linux'
+        working-directory: head
+        run: |
+          ./ci/install-toolchain.sh g++
+          # The gcc image runs as root and ships no sudo; a bare runner needs it.
+          if command -v sudo >/dev/null 2>&1; then
+              sudo apt-get install -y --no-install-recommends $PYTHON_PACKAGES
+          else
+              apt-get install -y --no-install-recommends $PYTHON_PACKAGES
+          fi
+      - name: Install libomp
+        if: runner.os == 'macOS'
+        run: brew install libomp
       - name: Resolve the base revision
         id: base
         run: |
@@ -181,14 +193,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: base/benchmark/build
-          key: bench-${{ matrix.arch }}-base-${{ hashFiles('base/include/**', 'base/src/**', 'base/benchmark/**', 'base/CMakeLists.txt', 'base/cmake/**') }}
-          restore-keys: bench-${{ matrix.arch }}-base-
+          key: bench-${{ matrix.arch }}-ninja-base-${{ hashFiles('base/include/**', 'base/src/**', 'base/benchmark/**', 'base/CMakeLists.txt', 'base/cmake/**') }}
+          restore-keys: bench-${{ matrix.arch }}-ninja-base-
       - name: Cache the head build
         uses: actions/cache@v4
         with:
           path: head/benchmark/build
-          key: bench-${{ matrix.arch }}-head-${{ hashFiles('head/include/**', 'head/src/**', 'head/benchmark/**', 'head/CMakeLists.txt', 'head/cmake/**') }}
-          restore-keys: bench-${{ matrix.arch }}-head-
+          key: bench-${{ matrix.arch }}-ninja-head-${{ hashFiles('head/include/**', 'head/src/**', 'head/benchmark/**', 'head/CMakeLists.txt', 'head/cmake/**') }}
+          restore-keys: bench-${{ matrix.arch }}-ninja-head-
 
       # The two sides are built with the same compiler and the same flags, or the ratio measures the
       # toolchain instead of the code. macOS keeps its own clang and takes libomp from Homebrew.
@@ -419,6 +431,7 @@ jobs:
           ./benchmark_references/scripts/install_references.sh --only "$LIBS" -j "$(nproc)"
 
       - name: Configure and build the reference adapters
+        shell: bash
         env:
           LIBS: ${{ steps.select.outputs.libs }}
         run: |
