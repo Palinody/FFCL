@@ -31,10 +31,12 @@
 #                         (references, ArborX excluded), not from a runner.
 #
 # A note on the cron. GitHub only fires `schedule` for the workflow on the repository's default branch,
-# so the nightly below runs for `main` today and is inert on `ffcl-gcc16` until that branch is the
-# default one. The pull request trigger is not affected: it uses the workflow from the pull request
-# itself, so every pull request against this branch is benchmarked. The gap is a regression merged
-# without a pull request, which the next pull request's base-against-head run still catches.
+# so the nightly here runs for `main`. `ffcl-gcc16` carries the same workflow but its cron is inert
+# until that branch becomes the default; its pull requests are benchmarked normally.
+#
+# The Linux rows run in the official `gcc:16` container on `ubuntu-24.04`, the same image the
+# correctness matrix uses, so the benchmark and the tests build with one compiler. macOS uses the
+# Xcode clang and libc++ with libomp from Homebrew, like the macOS correctness job.
 #
 # Nothing here fails the pull request on a regression. A four-vCPU shared runner cannot be a gate: the
 # report is the deliverable, and a cell above 1.05x is flagged, not enforced.
@@ -58,9 +60,9 @@ permissions:
   contents: read
 
 env:
-  APT_PACKAGES: >-
-    g++-16 gcc-16 cmake ninja-build git ca-certificates python3 python3-numpy python3-sklearn
-    python3-pandas
+  # The dataset generator needs numpy, scikit-learn and pandas; the compiler and the build tools come
+  # from the gcc:16 image through ci/install-toolchain.sh.
+  PYTHON_PACKAGES: python3-numpy python3-sklearn python3-pandas
   # The CI matrix: three dimensions, one and six threads (clamped at run time), 10 000 samples plus
   # the 5 000 the quadratic rows are capped at. Small enough for four vCPUs, wide enough that a change
   # to one kernel shows up somewhere.
@@ -83,44 +85,53 @@ jobs:
     # it is advisory until it has passed once. It is not dropped: aarch64 is the audit's untested
     # platform and this is the run that closes it.
     continue-on-error: ${{ matrix.soft }}
+    # `skip` rows are listed so the matrix documents them, but do not run.
+    if: ${{ !matrix.skip }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             arch: x86_64-linux
-            container: ubuntu:26.04
+            container: gcc:16
             soft: false
           - os: ubuntu-24.04-arm
             arch: arm64-linux
-            container: ubuntu:26.04
+            container: gcc:16
             soft: true
+          # macOS is left out of the benchmark matrix. The base side is an older commit, and before
+          # v0.1.1 the build hardcoded a raw -fopenmp that Apple clang rejects, so the ratio would
+          # compare a working head against a base that cannot build. Correctness on arm64 macOS is
+          # covered by ci.yml.
           - os: macos-latest
             arch: arm64-macos
             container: ""
             soft: false
+            skip: true
     permissions:
       contents: read
       pull-requests: write
     steps:
-      - name: Bootstrap
-        if: runner.os == 'Linux'
-        run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
-      - name: Install the toolchain
-        if: runner.os == 'Linux'
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends $APT_PACKAGES
-      - name: Install libomp
-        if: runner.os == 'macOS'
-        run: brew install libomp
-
       - name: Check out the head
         uses: actions/checkout@v4
         with:
           path: head
           fetch-depth: 0
+      - name: Install the toolchain
+        if: runner.os == 'Linux'
+        working-directory: head
+        run: |
+          ./ci/install-toolchain.sh g++
+          # The gcc image runs as root and ships no sudo; a bare runner needs it.
+          if command -v sudo >/dev/null 2>&1; then
+              sudo apt-get install -y --no-install-recommends $PYTHON_PACKAGES
+          else
+              apt-get install -y --no-install-recommends $PYTHON_PACKAGES
+          fi
+      - name: Install libomp
+        if: runner.os == 'macOS'
+        run: brew install libomp
       - name: Resolve the base revision
         id: base
         run: |
@@ -182,14 +193,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: base/benchmark/build
-          key: bench-${{ matrix.arch }}-base-${{ hashFiles('base/include/**', 'base/src/**', 'base/benchmark/**', 'base/CMakeLists.txt', 'base/cmake/**') }}
-          restore-keys: bench-${{ matrix.arch }}-base-
+          key: bench-${{ matrix.arch }}-ninja-base-${{ hashFiles('base/include/**', 'base/src/**', 'base/benchmark/**', 'base/CMakeLists.txt', 'base/cmake/**') }}
+          restore-keys: bench-${{ matrix.arch }}-ninja-base-
       - name: Cache the head build
         uses: actions/cache@v4
         with:
           path: head/benchmark/build
-          key: bench-${{ matrix.arch }}-head-${{ hashFiles('head/include/**', 'head/src/**', 'head/benchmark/**', 'head/CMakeLists.txt', 'head/cmake/**') }}
-          restore-keys: bench-${{ matrix.arch }}-head-
+          key: bench-${{ matrix.arch }}-ninja-head-${{ hashFiles('head/include/**', 'head/src/**', 'head/benchmark/**', 'head/CMakeLists.txt', 'head/cmake/**') }}
+          restore-keys: bench-${{ matrix.arch }}-ninja-head-
 
       # The two sides are built with the same compiler and the same flags, or the ratio measures the
       # toolchain instead of the code. macOS keeps its own clang and takes libomp from Homebrew.
@@ -197,7 +208,7 @@ jobs:
         run: |
           extra=""
           if [ "$RUNNER_OS" = "Linux" ]; then
-            export CXX=g++-16 CC=gcc-16
+            export CXX=g++ CC=gcc
           else
             extra="-DOpenMP_ROOT=$(brew --prefix libomp)"
           fi
@@ -209,7 +220,7 @@ jobs:
         run: |
           extra=""
           if [ "$RUNNER_OS" = "Linux" ]; then
-            export CXX=g++-16 CC=gcc-16
+            export CXX=g++ CC=gcc
           else
             extra="-DOpenMP_ROOT=$(brew --prefix libomp)"
           fi
@@ -300,8 +311,8 @@ jobs:
   #      beats the individual `bench:<library>` labels, and those beat the paths.
   benchmark-references:
     name: references
-    runs-on: ubuntu-latest
-    container: ubuntu:26.04
+    runs-on: ubuntu-24.04
+    container: gcc:16
     timeout-minutes: 90
     if: >-
       github.event_name == 'schedule' ||
@@ -312,16 +323,14 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - name: Bootstrap
-        run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - name: Install the toolchain
         run: |
-          apt-get update
-          apt-get install -y --no-install-recommends $APT_PACKAGES \
-            g++ libflann-dev liblz4-dev libarmadillo-dev libensmallen-dev libblas-dev liblapack-dev \
+          ./ci/install-toolchain.sh g++
+          apt-get install -y --no-install-recommends $PYTHON_PACKAGES \
+            libflann-dev liblz4-dev libarmadillo-dev libensmallen-dev libblas-dev liblapack-dev \
             python3-venv
 
       - name: Choose the libraries
@@ -422,6 +431,7 @@ jobs:
           ./benchmark_references/scripts/install_references.sh --only "$LIBS" -j "$(nproc)"
 
       - name: Configure and build the reference adapters
+        shell: bash
         env:
           LIBS: ${{ steps.select.outputs.libs }}
         run: |
@@ -441,7 +451,7 @@ jobs:
 
       - name: Configure and build the FFCL benchmark
         run: |
-          export CXX=g++-16 CC=gcc-16
+          export CXX=g++ CC=gcc
           cmake -S . -B benchmark/build -G Ninja -DMODE=benchmark -DCMAKE_BUILD_TYPE=Release \
             -DTHREADS_ENABLED=true -DFFCL_NATIVE_ARCH=ON
           cmake --build benchmark/build -j "$(nproc)"
