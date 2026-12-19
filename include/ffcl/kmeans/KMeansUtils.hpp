@@ -300,7 +300,7 @@ void assign_samples(const SamplesIterator&                                      
 #if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(static) if (n_samples >= kMinParallelSamples)
 #endif
-    for (std::size_t chunk = 0; chunk < cluster_sums.n_chunks(); ++chunk) {
+    for (std::ptrdiff_t chunk = 0; chunk < static_cast<std::ptrdiff_t>(cluster_sums.n_chunks()); ++chunk) {
         // hoisted: the chunk bounds are a division by the chunk count, and the inner loop would pay it per
         // sample
         const auto chunk_begin = cluster_sums.chunk_begin(chunk);
@@ -345,7 +345,7 @@ std::vector<std::size_t> samples_to_nearest_centroid_indices(
 #if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(static) if (n_samples >= kMinParallelSamples)
 #endif
-    for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
+    for (std::ptrdiff_t sample_index = 0; sample_index < static_cast<std::ptrdiff_t>(n_samples); ++sample_index) {
         const auto sample_first = samples_range_first + static_cast<std::ptrdiff_t>(sample_index * n_features);
 
         nearest_centroid_indices[sample_index] =
@@ -376,7 +376,7 @@ std::vector<typename std::iterator_traits<SamplesIterator>::value_type> samples_
 #if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(static) if (n_samples >= kMinParallelSamples)
 #endif
-    for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
+    for (std::ptrdiff_t sample_index = 0; sample_index < static_cast<std::ptrdiff_t>(n_samples); ++sample_index) {
         const auto sample_first = samples_range_first + static_cast<std::ptrdiff_t>(sample_index * n_features);
 
         nearest_centroid_distances[sample_index] =

@@ -7,6 +7,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <numeric>  // std::accumulate
 #include <stdexcept>
 #include <vector>
 

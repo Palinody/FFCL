@@ -290,7 +290,7 @@ void CellAdjacency<Grid>::collect_pairs(const GridType&   grid,
 #if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(dynamic, 8) if (count >= n_threads && grid.size() >= min_parallel_samples)
 #endif
-    for (std::size_t task_index = 0; task_index < count; ++task_index) {
+    for (std::ptrdiff_t task_index = 0; task_index < static_cast<std::ptrdiff_t>(count); ++task_index) {
         auto& pairs = thread_pairs[common::thread_index()];
         body(task_index, pairs);
     }

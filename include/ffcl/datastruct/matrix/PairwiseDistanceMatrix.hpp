@@ -119,11 +119,11 @@ auto PairwiseDistanceMatrix<SamplesIterator>::compute_pairwise_distances(const S
 #if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(dynamic, 1)
 #endif
-    for (std::size_t row_block = 0; row_block < n_blocks; ++row_block) {
-        const std::size_t row_begin = row_block * kBlockSize;
+    for (std::ptrdiff_t row_block = 0; row_block < static_cast<std::ptrdiff_t>(n_blocks); ++row_block) {
+        const std::size_t row_begin = static_cast<std::size_t>(row_block) * kBlockSize;
         const std::size_t row_end   = std::min(n_samples, row_begin + kBlockSize);
 
-        for (std::size_t column_block = 0; column_block <= row_block; ++column_block) {
+        for (std::size_t column_block = 0; column_block <= static_cast<std::size_t>(row_block); ++column_block) {
             const std::size_t column_begin = column_block * kBlockSize;
             const std::size_t column_end   = std::min(n_samples, column_begin + kBlockSize);
 

@@ -193,7 +193,7 @@ void Hamerly<SamplesIterator>::swap_bounds() {
 #if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(static) if (n_samples >= kmeans::utils::kMinParallelSamples)
 #endif
-    for (std::size_t chunk = 0; chunk < cluster_deltas.n_chunks(); ++chunk) {
+    for (std::ptrdiff_t chunk = 0; chunk < static_cast<std::ptrdiff_t>(cluster_deltas.n_chunks()); ++chunk) {
         // hoisted: the chunk bounds are a division by the chunk count, and the inner loop would pay it per
         // sample
         const auto chunk_begin = cluster_deltas.chunk_begin(chunk);
@@ -365,7 +365,7 @@ void Hamerly<SamplesIterator>::update_bounds() {
 #if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(static) if (n_samples >= kmeans::utils::kMinParallelSamples)
 #endif
-    for (std::size_t sample_index = 0; sample_index < n_samples; ++sample_index) {
+    for (std::ptrdiff_t sample_index = 0; sample_index < static_cast<std::ptrdiff_t>(n_samples); ++sample_index) {
         const auto assigned_centroid_index = samples_to_nearest_centroid_indices[sample_index];
         // move the upper bound by the same distance its assigned centroid has moved
         samples_to_nearest_centroid_distances[sample_index] += centroid_velocities[assigned_centroid_index];

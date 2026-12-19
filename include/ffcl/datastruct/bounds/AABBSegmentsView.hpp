@@ -54,9 +54,10 @@ class AABBSegmentsView {
         return segments_[feature_index].upper_bound();
     }
 
-    // Length of the box diagonal.
+    // Length of the box diagonal. `box_diameter` takes the square root, so the value is truncated to the
+    // feature type here; an integral box reports whole units.
     auto diameter() const -> ValueType {
-        return box_diameter(*this);
+        return static_cast<ValueType>(box_diameter(*this));
     }
 
     // Squared distance between the two boxes: zero where they overlap on a feature, the squared gap

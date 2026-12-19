@@ -116,7 +116,7 @@ std::size_t select_largest_variance_axis(const IndicesIterator&          indices
     const std::size_t n_samples = std::distance(indices_range_first, indices_range_last);
 
     // set the number of samples as a fraction of the input
-    const std::size_t n_choices = n_samples_rate * n_samples;
+    const std::size_t n_choices = static_cast<std::size_t>(n_samples_rate * static_cast<double>(n_samples));
 
     // select the axis based on variance only if the number of selected samples is greater than 2
     if (n_choices > 2 && feature_mask.empty()) {

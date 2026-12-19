@@ -88,7 +88,7 @@ auto make_static_core_distances(const Traverser& traverser, const typename Trave
 #if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(dynamic, 64)
 #endif
-    for (std::size_t query_index = 0; query_index < n_queries; ++query_index) {
+    for (std::ptrdiff_t query_index = 0; query_index < static_cast<std::ptrdiff_t>(n_queries); ++query_index) {
         const auto sample_index = static_cast<std::size_t>(index_range[query_index]);
 
         auto nn_buffer_query = search::buffer::Unsorted(traverser.features_range_first(sample_index),
@@ -155,7 +155,7 @@ auto make_squared_core_distance_neighborhood(const Traverser&                   
 #if defined(_OPENMP) && defined(THREADS_ENABLED) && THREADS_ENABLED == true
 #pragma omp parallel for schedule(dynamic, 64)
 #endif
-    for (std::size_t query_position = 0; query_position < n_queries; ++query_position) {
+    for (std::ptrdiff_t query_position = 0; query_position < static_cast<std::ptrdiff_t>(n_queries); ++query_position) {
         const auto sample_index = static_cast<std::size_t>(index_range[query_position]);
 
         auto buffer = search::buffer::Unsorted(traverser.features_range_first(sample_index),

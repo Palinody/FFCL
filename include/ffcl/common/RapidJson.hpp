@@ -13,6 +13,13 @@
 #pragma GCC system_header
 #endif
 
+// rapidjson's internal/stack.h uses ssize_t, which MSVC does not define. It is the signed counterpart of
+// size_t and SSIZE_T is the same type on Windows.
+#if defined(_MSC_VER)
+#include <BaseTsd.h>
+using ssize_t = SSIZE_T;
+#endif
+
 #include "ffcl/third_party/rapidjson/document.h"
 #include "ffcl/third_party/rapidjson/istreamwrapper.h"
 #include "ffcl/third_party/rapidjson/ostreamwrapper.h"
