@@ -11,11 +11,11 @@
 #include <span>
 #include <vector>
 
-template <typename DataType>
-class KDTreeAlgorithmsTestFixture : public Range2DBaseFixture<DataType> {
+template <typename SampleType>
+class KDTreeAlgorithmsTestFixture : public Range2DBaseFixture<SampleType> {
   public:
     void SetUp() override {
-        if constexpr (std::is_unsigned_v<DataType>) {
+        if constexpr (std::is_unsigned_v<SampleType>) {
             lower_bound_ = 0;
             upper_bound_ = 1;
         } else {
@@ -29,8 +29,8 @@ class KDTreeAlgorithmsTestFixture : public Range2DBaseFixture<DataType> {
     }
 
   protected:
-    DataType    lower_bound_;
-    DataType    upper_bound_;
+    SampleType  lower_bound_;
+    SampleType  upper_bound_;
     std::size_t min_n_samples_;
     std::size_t max_n_samples_;
     std::size_t n_features_;
@@ -141,10 +141,10 @@ TYPED_TEST(KDTreeAlgorithmsTestFixture, MidpointSplitKeepsTheConvention) {
 
 // A node holding exactly two samples picks its split axis from its own two samples, not from the whole dataset.
 TYPED_TEST(KDTreeAlgorithmsTestFixture, TwoSampleNodeSelectsItsOwnSpreadAxis) {
-    using DataType = TypeParam;
+    using SampleType = TypeParam;
 
     // wide on the first axis, narrow on the second: a box of the whole dataset would answer 0
-    const auto samples = std::vector<DataType>{0, 0, 0, 1, 100, 0, 100, 1};
+    const auto samples = std::vector<SampleType>{0, 0, 0, 1, 100, 0, 100, 1};
     // the node holds the two samples that differ on the second axis only
     const auto indices = std::vector<std::size_t>{0, 1};
     const auto mask    = std::vector<std::size_t>{0, 1};

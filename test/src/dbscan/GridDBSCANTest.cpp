@@ -375,7 +375,7 @@ TEST(GridDBSCANTest, SpecialisedClassesAreUsableDirectly) {
 
         const auto tree = TreeOf<std::remove_cvref_t<decltype(samples)>>(std::span<std::size_t>(indices), samples);
         const auto tree_dbscan = ffcl::dbscan::TreeDBSCAN<TreeOf<std::remove_cvref_t<decltype(samples)>>>(
-            ffcl::dbscan::TreeOptions<float>().radius(radius).min_samples(3));
+            ffcl::dbscan::TreeOptions<float>().radius(static_cast<float>(radius)).min_samples(3));
 
         EXPECT_EQ(tree_dbscan.predict(tree), expected) << "TreeDBSCAN, " << n_features << " features";
 
@@ -383,7 +383,7 @@ TEST(GridDBSCANTest, SpecialisedClassesAreUsableDirectly) {
             using Grid = GridOf<std::remove_cvref_t<decltype(samples)>>;
 
             auto grid = Grid();
-            ASSERT_TRUE(grid.build(samples, typename Grid::Options().radius(radius)));
+            ASSERT_TRUE(grid.build(samples, typename Grid::Options().radius(static_cast<float>(radius))));
 
             const auto grid_dbscan = ffcl::dbscan::GridDBSCAN<Grid>(ffcl::dbscan::GridOptions().min_samples(3));
 

@@ -8,19 +8,19 @@
 
 #include <vector>
 
-template <typename DataType>
-class TransposeTestFixture : public Range2DBaseFixture<DataType> {
+template <typename SampleType>
+class TransposeTestFixture : public Range2DBaseFixture<SampleType> {
   public:
     void SetUp() override {
-        if constexpr (std::is_integral_v<DataType> && std::is_signed_v<DataType>) {
+        if constexpr (std::is_integral_v<SampleType> && std::is_signed_v<SampleType>) {
             lower_bound_ = -10;
             upper_bound_ = 10;
 
-        } else if constexpr (std::is_integral_v<DataType> && std::is_unsigned_v<DataType>) {
+        } else if constexpr (std::is_integral_v<SampleType> && std::is_unsigned_v<SampleType>) {
             lower_bound_ = 0;
             upper_bound_ = 10;
 
-        } else if constexpr (std::is_floating_point_v<DataType>) {
+        } else if constexpr (std::is_floating_point_v<SampleType>) {
             lower_bound_ = -1;
             upper_bound_ = 1;
         }
@@ -31,8 +31,8 @@ class TransposeTestFixture : public Range2DBaseFixture<DataType> {
     }
 
   protected:
-    DataType    lower_bound_;
-    DataType    upper_bound_;
+    SampleType  lower_bound_;
+    SampleType  upper_bound_;
     std::size_t n_samples_;
     std::size_t n_features_;
     std::size_t n_tests_;

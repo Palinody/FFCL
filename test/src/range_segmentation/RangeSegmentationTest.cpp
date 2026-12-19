@@ -47,7 +47,10 @@ std::size_t allocation_limit = std::numeric_limits<std::size_t>::max();
 
 }  // namespace
 
-[[gnu::noinline]] void* operator new(std::size_t size) {
+#if defined(__GNUC__) || defined(__clang__)
+[[gnu::noinline]]
+#endif
+void* operator new(std::size_t size) {
     if (size <= allocation_limit) {
         if (void* memory_ptr = std::malloc(size == 0 ? 1 : size)) {
             return memory_ptr;
@@ -56,39 +59,66 @@ std::size_t allocation_limit = std::numeric_limits<std::size_t>::max();
     throw std::bad_alloc();
 }
 
-[[gnu::noinline]] void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+[[gnu::noinline]]
+#endif
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
     return size <= allocation_limit ? std::malloc(size == 0 ? 1 : size) : nullptr;
 }
 
-[[gnu::noinline]] void* operator new[](std::size_t size) {
+#if defined(__GNUC__) || defined(__clang__)
+[[gnu::noinline]]
+#endif
+void* operator new[](std::size_t size) {
     return operator new(size);
 }
 
-[[gnu::noinline]] void* operator new[](std::size_t size, const std::nothrow_t& tag) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+[[gnu::noinline]]
+#endif
+void* operator new[](std::size_t size, const std::nothrow_t& tag) noexcept {
     return operator new(size, tag);
 }
 
-[[gnu::noinline]] void operator delete(void* memory_ptr) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+[[gnu::noinline]]
+#endif
+void operator delete(void* memory_ptr) noexcept {
     std::free(memory_ptr);
 }
 
-[[gnu::noinline]] void operator delete(void* memory_ptr, std::size_t) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+[[gnu::noinline]]
+#endif
+void operator delete(void* memory_ptr, std::size_t) noexcept {
     std::free(memory_ptr);
 }
 
-[[gnu::noinline]] void operator delete(void* memory_ptr, const std::nothrow_t&) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+[[gnu::noinline]]
+#endif
+void operator delete(void* memory_ptr, const std::nothrow_t&) noexcept {
     std::free(memory_ptr);
 }
 
-[[gnu::noinline]] void operator delete[](void* memory_ptr) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+[[gnu::noinline]]
+#endif
+void operator delete[](void* memory_ptr) noexcept {
     std::free(memory_ptr);
 }
 
-[[gnu::noinline]] void operator delete[](void* memory_ptr, std::size_t) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+[[gnu::noinline]]
+#endif
+void operator delete[](void* memory_ptr, std::size_t) noexcept {
     std::free(memory_ptr);
 }
 
-[[gnu::noinline]] void operator delete[](void* memory_ptr, const std::nothrow_t&) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+[[gnu::noinline]]
+#endif
+void operator delete[](void* memory_ptr, const std::nothrow_t&) noexcept {
     std::free(memory_ptr);
 }
 
@@ -610,7 +640,9 @@ TEST(RangeSegmentationTest, SmallerIndexAndLabelTypesAgree) {
     const auto wide = RangeSegmentation<float, std::size_t, std::uint32_t>{geometry}.predict(
         ffcl::datastruct::make_range_image_view(ranges.begin(), ranges.end(), geometry.n_columns()));
     const auto narrow = RangeSegmentation<float, std::uint16_t, std::uint16_t>{geometry}.predict(
-        ffcl::datastruct::make_range_image_view<std::uint16_t>(ranges.begin(), ranges.end(), geometry.n_columns()));
+        ffcl::datastruct::make_range_image_view<std::uint16_t>(ranges.begin(),
+                                                               ranges.end(),
+                                                               static_cast<std::uint16_t>(geometry.n_columns())));
 
     ASSERT_EQ(wide.size(), narrow.size());
     for (std::size_t pixel = 0; pixel < wide.size(); ++pixel) {

@@ -11,20 +11,20 @@
 
 namespace {
 
-using SegmentType = ffcl::datastruct::bounds::Segment<float>;
-using BoundType   = ffcl::datastruct::bounds::Box<float>;
-using IndicesType = std::span<std::size_t>;
-using SamplesType = ffcl::SamplesView<float>;
+using TestSegmentType = ffcl::datastruct::bounds::Segment<float>;
+using TestBoundType   = ffcl::datastruct::bounds::Box<float>;
+using IndicesType     = std::span<std::size_t>;
+using SamplesType     = ffcl::SamplesView<float>;
 
 auto mask_of(std::initializer_list<std::size_t> features) -> std::vector<std::size_t> {
     return std::vector<std::size_t>(features);
 }
 
 // A box of three features with the given extents.
-auto make_bound(float first_extent, float second_extent, float third_extent) -> BoundType {
-    return BoundType{SegmentType{0.0F, first_extent},
-                     SegmentType{0.0F, second_extent},
-                     SegmentType{0.0F, third_extent}};
+auto make_bound(float first_extent, float second_extent, float third_extent) -> TestBoundType {
+    return TestBoundType{TestSegmentType{0.0F, first_extent},
+                         TestSegmentType{0.0F, second_extent},
+                         TestSegmentType{0.0F, third_extent}};
 }
 
 }  // namespace
@@ -56,7 +56,7 @@ TEST(AxisSelectionPolicyTest, LongestAxisOfAFlatBoxStaysInsideTheMask) {
 
 // The policy forwards its mask to the algorithm and keeps the setters it inherits from the shared base.
 TEST(AxisSelectionPolicyTest, MaximumSpreadHonoursTheMask) {
-    using PolicyType = ffcl::datastruct::kdtree::policy::MaximumSpreadBuild<IndicesType, SamplesType, BoundType>;
+    using PolicyType = ffcl::datastruct::kdtree::policy::MaximumSpreadBuild<IndicesType, SamplesType, TestBoundType>;
 
     auto policy = PolicyType{};
     policy.feature_mask(std::vector<std::size_t>{2});
@@ -91,7 +91,7 @@ TEST(AxisSelectionPolicyTest, SingleSampleAxisIsDrawnFromTheMask) {
 
 // The cycling policy walks the mask in order and wraps around.
 TEST(AxisSelectionPolicyTest, CycleThroughAxesFollowsTheMask) {
-    using PolicyType = ffcl::datastruct::kdtree::policy::CycleThroughAxesBuild<IndicesType, SamplesType, BoundType>;
+    using PolicyType = ffcl::datastruct::kdtree::policy::CycleThroughAxesBuild<IndicesType, SamplesType, TestBoundType>;
 
     auto policy = PolicyType{};
     policy.feature_mask(std::vector<std::size_t>{1, 2});
@@ -113,7 +113,7 @@ TEST(AxisSelectionPolicyTest, CycleThroughAxesFollowsTheMask) {
 // The highest-variance policy picks the widest feature of the mask, and the mask setters are the ones the
 // shared base provides.
 TEST(AxisSelectionPolicyTest, HighestVarianceHonoursTheMask) {
-    using PolicyType = ffcl::datastruct::kdtree::policy::HighestVarianceBuild<IndicesType, SamplesType, BoundType>;
+    using PolicyType = ffcl::datastruct::kdtree::policy::HighestVarianceBuild<IndicesType, SamplesType, TestBoundType>;
 
     // four samples, feature 0 constant, feature 1 and 2 spread; feature 2 spreads most
     auto samples = std::vector<float>{0.0F, 0.0F, 0.0F, 1.0F, 1.0F, 10.0F, 2.0F, 2.0F, 20.0F, 3.0F, 3.0F, 30.0F};

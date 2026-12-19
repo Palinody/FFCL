@@ -17,10 +17,10 @@ namespace {
 
 namespace fixtures = ffcl::fixtures;
 
-using ValueType = float;
-using IndexType = std::size_t;
+using TestValueType = float;
+using TestIndexType = std::size_t;
 
-using SingleLinkageClusterTreeType = ffcl::datastruct::SingleLinkageClusterTree<IndexType, ValueType>;
+using SingleLinkageClusterTreeType = ffcl::datastruct::SingleLinkageClusterTree<TestIndexType, TestValueType>;
 
 using Options = SingleLinkageClusterTreeType::Options;
 
@@ -107,19 +107,19 @@ TEST(SingleLinkageClusterTreeTest, ClustersAreNumberedFromOneByTheirSmallestSamp
     auto tree = SingleLinkageClusterTreeType(fixtures::two_pairs_mst());
 
     tree.set_options(Options().cut_level(1.0F));
-    EXPECT_EQ(tree.predict(), (std::vector<IndexType>{1, 1, 2, 2}));
+    EXPECT_EQ(tree.predict(), (std::vector<TestIndexType>{1, 1, 2, 2}));
 
     // below every merge, every sample is its own cluster
     tree.set_options(Options().cut_level(0.5F));
-    EXPECT_EQ(tree.predict(), (std::vector<IndexType>{1, 2, 3, 4}));
+    EXPECT_EQ(tree.predict(), (std::vector<TestIndexType>{1, 2, 3, 4}));
 
     tree.set_options(Options());
-    EXPECT_EQ(tree.predict(), (std::vector<IndexType>{1, 1, 1, 1}));
+    EXPECT_EQ(tree.predict(), (std::vector<TestIndexType>{1, 1, 1, 1}));
 
     // a cluster below min_cluster_size is noise; the others keep consecutive labels
     auto lopsided = SingleLinkageClusterTreeType(fixtures::lopsided_mst());
     lopsided.set_options(Options().cut_level(1.5F).min_cluster_size(3));
-    EXPECT_EQ(lopsided.predict(), (std::vector<IndexType>{1, 1, 1, 0, 0}));
+    EXPECT_EQ(lopsided.predict(), (std::vector<TestIndexType>{1, 1, 1, 0, 0}));
 }
 
 // The options can be handed to the constructor or set afterwards; both must give the same tree.

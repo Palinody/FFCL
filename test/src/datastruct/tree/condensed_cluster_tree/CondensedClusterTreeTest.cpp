@@ -13,21 +13,21 @@ namespace {
 
 namespace fixtures = ffcl::fixtures;
 
-using ValueType = float;
-using IndexType = std::size_t;
+using TestValueType = float;
+using TestIndexType = std::size_t;
 
-using SingleLinkageClusterTreeType = ffcl::datastruct::SingleLinkageClusterTree<IndexType, ValueType>;
+using SingleLinkageClusterTreeType = ffcl::datastruct::SingleLinkageClusterTree<TestIndexType, TestValueType>;
 
 // The condensed tree is built from a single linkage tree; the single linkage options do not change
 // its shape, so they are left at their defaults here.
-auto make_condensed_tree(const fixtures::MSTType&                                                     mst,
-                         const ffcl::datastruct::CondensedClusterTree<IndexType, ValueType>::Options& options) {
+auto make_condensed_tree(const fixtures::MSTType&                                                             mst,
+                         const ffcl::datastruct::CondensedClusterTree<TestIndexType, TestValueType>::Options& options) {
     auto single_linkage_tree = SingleLinkageClusterTreeType(mst);
 
-    return ffcl::datastruct::CondensedClusterTree<IndexType, ValueType>(single_linkage_tree.root(), options);
+    return ffcl::datastruct::CondensedClusterTree<TestIndexType, TestValueType>(single_linkage_tree.root(), options);
 }
 
-using CondensedOptions = ffcl::datastruct::CondensedClusterTree<IndexType, ValueType>::Options;
+using CondensedOptions = ffcl::datastruct::CondensedClusterTree<TestIndexType, TestValueType>::Options;
 
 // Both sides of the bridge hold enough samples to be their own cluster, so the bridge is a real split
 // and the two pairs are separated. Labels start at 1; 0 means noise.
@@ -40,8 +40,8 @@ TEST(CondensedClusterTreeTest, TwoSeparatedPairsBecomeTwoClusters) {
     EXPECT_EQ(labels[0], labels[1]);
     EXPECT_EQ(labels[2], labels[3]);
     EXPECT_NE(labels[0], labels[2]);
-    EXPECT_EQ(fixtures::count_clusters(labels, IndexType{0}), 2u);
-    EXPECT_EQ(fixtures::count_clusters(labels, IndexType{0}) * 2, labels.size()) << "no sample is left as noise";
+    EXPECT_EQ(fixtures::count_clusters(labels, TestIndexType{0}), 2u);
+    EXPECT_EQ(fixtures::count_clusters(labels, TestIndexType{0}) * 2, labels.size()) << "no sample is left as noise";
 }
 
 // Raising the minimum cluster size above both sides leaves no split candidate, so the branch
@@ -54,7 +54,7 @@ TEST(CondensedClusterTreeTest, NoSplitCandidateCollapsesToASingleCluster) {
 
     ASSERT_EQ(labels.size(), 4u);
     EXPECT_EQ(fixtures::count_distinct_labels(labels), 1u);
-    EXPECT_EQ(fixtures::count_clusters(labels, IndexType{0}), 1u);
+    EXPECT_EQ(fixtures::count_clusters(labels, TestIndexType{0}), 1u);
 }
 
 // `return_leaf_nodes` stops the build from running the stability selection. The condensed tree that
@@ -78,7 +78,7 @@ TEST(CondensedClusterTreeTest, MinClusterSizeDecidesWhichSidesBecomeClusters) {
     const auto small_minimum_labels = small_minimum.predict();
 
     ASSERT_EQ(small_minimum_labels.size(), 5u);
-    EXPECT_EQ(fixtures::count_clusters(small_minimum_labels, IndexType{0}), 2u);
+    EXPECT_EQ(fixtures::count_clusters(small_minimum_labels, TestIndexType{0}), 2u);
     EXPECT_EQ(small_minimum_labels[0], small_minimum_labels[1]);
     EXPECT_EQ(small_minimum_labels[1], small_minimum_labels[2]);
     EXPECT_EQ(small_minimum_labels[3], small_minimum_labels[4]) << "the 2-sample side is its own cluster";
@@ -90,7 +90,7 @@ TEST(CondensedClusterTreeTest, MinClusterSizeDecidesWhichSidesBecomeClusters) {
     const auto large_minimum_labels = large_minimum.predict();
 
     ASSERT_EQ(large_minimum_labels.size(), 5u);
-    EXPECT_EQ(fixtures::count_clusters(large_minimum_labels, IndexType{0}), 1u)
+    EXPECT_EQ(fixtures::count_clusters(large_minimum_labels, TestIndexType{0}), 1u)
         << "the 2-sample side is below the minimum and no longer splits";
 }
 
@@ -103,12 +103,12 @@ TEST(CondensedClusterTreeTest, SingleRootClusterExcludesTheRuntsThatFellOutOfIt)
     const auto labels = tree.predict();
 
     ASSERT_EQ(labels.size(), 12u);
-    EXPECT_EQ(fixtures::count_clusters(labels, IndexType{0}), 1u);
+    EXPECT_EQ(fixtures::count_clusters(labels, TestIndexType{0}), 1u);
     for (std::size_t sample = 0; sample < 10; ++sample) {
-        EXPECT_NE(labels[sample], IndexType{0}) << "sample " << sample;
+        EXPECT_NE(labels[sample], TestIndexType{0}) << "sample " << sample;
     }
-    EXPECT_EQ(labels[10], IndexType{0}) << "the first runt left the root before it split";
-    EXPECT_EQ(labels[11], IndexType{0}) << "the second runt left the root before it split";
+    EXPECT_EQ(labels[10], TestIndexType{0}) << "the first runt left the root before it split";
+    EXPECT_EQ(labels[11], TestIndexType{0}) << "the second runt left the root before it split";
 }
 
 // The same tree without `allow_single_cluster`: the root is not a cluster, so the two groups it splits
@@ -119,12 +119,12 @@ TEST(CondensedClusterTreeTest, SingleRootClusterIsNotReturnedWhenItIsNotAllowed)
     const auto labels = tree.predict();
 
     ASSERT_EQ(labels.size(), 12u);
-    EXPECT_EQ(fixtures::count_clusters(labels, IndexType{0}), 2u);
+    EXPECT_EQ(fixtures::count_clusters(labels, TestIndexType{0}), 2u);
     EXPECT_EQ(labels[0], labels[8]) << "the runt that joined the left group is in its cluster";
     EXPECT_EQ(labels[4], labels[9]) << "the runt that joined the right group is in its cluster";
     EXPECT_NE(labels[3], labels[4]);
-    EXPECT_EQ(labels[10], IndexType{0});
-    EXPECT_EQ(labels[11], IndexType{0});
+    EXPECT_EQ(labels[10], TestIndexType{0});
+    EXPECT_EQ(labels[11], TestIndexType{0});
 }
 
 // The reference implementation labels a sample of a single root cluster when it left the root at the root's last
@@ -149,7 +149,7 @@ TEST(CondensedClusterTreeTest, SingleRootClusterKeepsTheRuntsOfItsLastLambdaValu
         auto tree = make_condensed_tree(fixtures::make_mst(edges),
                                         CondensedOptions().min_cluster_size(3).allow_single_cluster(true));
 
-        EXPECT_EQ(tree.predict(), (std::vector<IndexType>{0, 1, 1, 1, 1, 1, 1, 1, 1}));
+        EXPECT_EQ(tree.predict(), (std::vector<TestIndexType>{0, 1, 1, 1, 1, 1, 1, 1, 1}));
     } while (std::ranges::next_permutation(tied_edges).found);
 }
 

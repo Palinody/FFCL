@@ -9,8 +9,8 @@
 #include <span>
 #include <vector>
 
-template <typename DataType>
-class SplittingRulePolicyTestFixture : public Range2DBaseFixture<DataType> {};
+template <typename SampleType>
+class SplittingRulePolicyTestFixture : public Range2DBaseFixture<SampleType> {};
 
 using DataTypes = ::testing::Types<int, float, double>;
 TYPED_TEST_SUITE(SplittingRulePolicyTestFixture, DataTypes);
@@ -18,9 +18,9 @@ TYPED_TEST_SUITE(SplittingRulePolicyTestFixture, DataTypes);
 // Both rules, called through the policy base the tree holds, split every node size into a non-empty left side
 // that ends with the pivot and a right side, together covering the node.
 TYPED_TEST(SplittingRulePolicyTestFixture, BothRulesSplitThroughTheBase) {
-    using DataType    = TypeParam;
+    using SampleType  = TypeParam;
     using IndicesType = std::span<std::size_t>;
-    using SamplesType = ffcl::SamplesView<const DataType, ffcl::dynamic_extent, 2>;
+    using SamplesType = ffcl::SamplesView<const SampleType, ffcl::dynamic_extent, 2>;
     using PolicyType  = ffcl::datastruct::kdtree::policy::SplittingRulePolicy<IndicesType, SamplesType>;
 
     const auto rules = std::vector<std::shared_ptr<PolicyType>>{
@@ -28,7 +28,7 @@ TYPED_TEST(SplittingRulePolicyTestFixture, BothRulesSplitThroughTheBase) {
         std::make_shared<ffcl::datastruct::kdtree::policy::MidpointRange<IndicesType, SamplesType>>()};
 
     for (std::size_t n_samples = 1; n_samples <= 12; ++n_samples) {
-        const auto data    = this->generate_random_uniform_vector(n_samples, 2, DataType{-5}, DataType{5});
+        const auto data    = this->generate_random_uniform_vector(n_samples, 2, SampleType{-5}, SampleType{5});
         const auto samples = ffcl::make_samples_view<2>(data);
 
         for (const auto& rule : rules) {

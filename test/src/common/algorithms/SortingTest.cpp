@@ -16,19 +16,19 @@
 #include <iostream>
 #include <random>
 
-template <typename DataType>
-class SortingTestFixture : public Range2DBaseFixture<DataType> {
+template <typename SampleType>
+class SortingTestFixture : public Range2DBaseFixture<SampleType> {
   public:
     void SetUp() override {
-        if constexpr (std::is_integral_v<DataType> && std::is_signed_v<DataType>) {
+        if constexpr (std::is_integral_v<SampleType> && std::is_signed_v<SampleType>) {
             lower_bound_ = -1;
             upper_bound_ = 1;
 
-        } else if constexpr (std::is_integral_v<DataType> && std::is_unsigned_v<DataType>) {
+        } else if constexpr (std::is_integral_v<SampleType> && std::is_unsigned_v<SampleType>) {
             lower_bound_ = 0;
             upper_bound_ = 1;
 
-        } else if constexpr (std::is_floating_point_v<DataType>) {
+        } else if constexpr (std::is_floating_point_v<SampleType>) {
             lower_bound_ = -1;
             upper_bound_ = 1;
         }
@@ -39,8 +39,8 @@ class SortingTestFixture : public Range2DBaseFixture<DataType> {
     }
 
   protected:
-    DataType    lower_bound_;
-    DataType    upper_bound_;
+    SampleType  lower_bound_;
+    SampleType  upper_bound_;
     std::size_t min_n_samples_;
     std::size_t max_n_samples_;
     std::size_t n_features_;
@@ -53,9 +53,11 @@ TYPED_TEST_SUITE(SortingTestFixture, DataTypes);
 namespace {
 
 // The rows of `data` (row-major, `n_features` columns) in the order `indices` lists them.
-template <typename DataType>
-auto rows_in_order(const std::vector<DataType>& data, const std::vector<std::size_t>& indices, std::size_t n_features) {
-    auto ordered = std::vector<DataType>();
+template <typename SampleType>
+auto rows_in_order(const std::vector<SampleType>&  data,
+                   const std::vector<std::size_t>& indices,
+                   std::size_t                     n_features) {
+    auto ordered = std::vector<SampleType>();
     ordered.reserve(data.size());
     for (const auto index : indices) {
         ordered.insert(ordered.end(), data.begin() + index * n_features, data.begin() + (index + 1) * n_features);
@@ -63,9 +65,9 @@ auto rows_in_order(const std::vector<DataType>& data, const std::vector<std::siz
     return ordered;
 }
 
-template <typename DataType>
-auto row_of(const std::vector<DataType>& data, std::size_t row, std::size_t n_features) {
-    return std::vector<DataType>(data.begin() + row * n_features, data.begin() + (row + 1) * n_features);
+template <typename SampleType>
+auto row_of(const std::vector<SampleType>& data, std::size_t row, std::size_t n_features) {
+    return std::vector<SampleType>(data.begin() + row * n_features, data.begin() + (row + 1) * n_features);
 }
 
 }  // namespace
