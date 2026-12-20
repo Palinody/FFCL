@@ -55,10 +55,10 @@ ELEOBERT_REF=b3a5ed5e9ffee748408c8a71b45f2720c48018b2        # eleobert/dbscan
 # The names --only accepts, in the order the report's columns use.
 ALL_LIBRARIES="pico arborx pdbscan wangyiqiu mlpack sklearn clustering eleobert nanoflann flann"
 
-# FLANN and armadillo are linked; ensmallen is the header mlpack needs and lz4 is FLANN's. Only the
-# adapters that need them are installed.
+# FLANN and armadillo are linked; ensmallen and cereal are the headers mlpack needs and lz4 is
+# FLANN's. Only the adapters that need them are installed.
 APT_PACKAGES_FLANN="libflann-dev liblz4-dev libblas-dev liblapack-dev"
-APT_PACKAGES_MLPACK="libarmadillo-dev libensmallen-dev libblas-dev liblapack-dev"
+APT_PACKAGES_MLPACK="libarmadillo-dev libensmallen-dev libcereal-dev libblas-dev liblapack-dev"
 
 # wanted <library>: is it in the --only selection? Empty selection means everything.
 wanted() {
@@ -381,7 +381,7 @@ main() {
     fi
 
     # mlpack 4 is header-only: the adapter compiles it straight from the clone against the system
-    # armadillo and ensmallen. pdbscan, wangyiqiu hdbscan, clustering and eleobert ship their sources
+    # armadillo, ensmallen and cereal. pdbscan, wangyiqiu hdbscan, clustering and eleobert ship their sources
     # and are compiled by the reference project too; wangyiqiu hdbscan needs its parlay submodule and
     # clustering needs citor beside it.
     step "libraries compiled by the reference project, cloned only"
