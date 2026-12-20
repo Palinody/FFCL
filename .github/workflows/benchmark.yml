@@ -470,7 +470,7 @@ jobs:
       # restore-keys picking the newest older one: the store is a cache, not a database, and on a pull
       # request it is scoped to that pull request, which is the comparison a reviewer wants anyway.
       - name: Restore the previous ratios
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: benchmark_references/bin/results/ci
           key: refs-results-${{ github.run_id }}
@@ -519,7 +519,7 @@ jobs:
           cat "$RUNNER_TEMP/report.md" >>"$GITHUB_STEP_SUMMARY"
 
       - name: Store the ratios for the next run
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         if: always()
         with:
           path: benchmark_references/bin/results/ci
