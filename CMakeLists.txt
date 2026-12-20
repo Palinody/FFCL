@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.14)
 
 # The version is what `find_package(ffcl 0.1)` checks against; bump it at a release. The package had no
 # version until the install rules needed one.
-project(ffcl VERSION 0.1.0 LANGUAGES CXX)
+project(ffcl VERSION 0.1.1 LANGUAGES CXX)
 
 # =============================================================================
 #  FFCL

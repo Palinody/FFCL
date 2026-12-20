@@ -322,7 +322,7 @@ target_link_libraries(app PRIVATE ffcl::ffcl)
 The install tree holds the headers (the vendored rapidjson under `include/ffcl/third_party`, so an
 installed FFCL never shadows a system rapidjson), the shared library, the licence and the CMake
 package in `lib/cmake/ffcl`, with a version file so a consumer can ask for a minimum version. The
-package version is `0.1.0` until the project declares a release; bump `project(ffcl VERSION ...)`. The
+package version is `0.1.1`; bump `project(ffcl VERSION ...)` when releasing. The
 rules are generated only when FFCL is the top-level project, so an `add_subdirectory` consumer does not
 install FFCL's tree with its own; `-DFFCL_INSTALL=OFF` turns them off explicitly.
 `scripts/check-install.sh` installs into a scratch prefix and builds a project that only knows
@@ -1087,8 +1087,8 @@ Two lines are released, and a tag names the one it belongs to:
 
 | branch | tag | `project(ffcl VERSION ...)` |
 | --- | --- | --- |
-| `main` (C++17) | `v0.1.0` | `0.1.0` |
-| `ffcl-gcc16` (C++23) | `v0.1.0-cxx23` | `0.1.0` |
+| `main` (C++17) | `v0.1.1` | `0.1.1` |
+| `ffcl-gcc16` (C++23) | `v0.1.1-cxx23` | `0.1.1` |
 
 The version is the same on both because the feature set is: the algorithms, the API shape and the
 results match, and only the standard and the spellings of the views differ. The `-cxx23` suffix marks
@@ -1098,9 +1098,9 @@ Tag from the branch, never from a merge commit, and never move a published tag: 
 `find_package(ffcl 0.1)` has already cached the version file. Tag wrong and cut the next patch instead.
 
 ```sh
-git switch main      && git tag -a v0.1.0        -m "C++17 line, v0.1.0"
-git switch ffcl-gcc16 && git tag -a v0.1.0-cxx23 -m "C++23 line, v0.1.0"
-git push origin v0.1.0 v0.1.0-cxx23
+git switch main      && git tag -a v0.1.1        -m "C++17 line, v0.1.1"
+git switch ffcl-gcc16 && git tag -a v0.1.1-cxx23 -m "C++23 line, v0.1.1"
+git push origin v0.1.1 v0.1.1-cxx23
 ```
 
 `project(ffcl VERSION ...)` in `CMakeLists.txt` is what `find_package(ffcl <version>)` checks, so bump it
