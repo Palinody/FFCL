@@ -51,9 +51,26 @@ on:
     # Nightly, so a regression that slipped through a pull request is caught within a day. The run
     # compares the default branch against itself as it stood 24 hours earlier.
     - cron: "17 4 * * *"
+  # Manual run from the Actions tab ("Run workflow"). Always runs the FFCL job; the reference job is
+  # on by default and can be turned off for a quick FFCL-only check.
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "Base revision to compare against (default: this branch 24 hours ago)"
+        required: false
+        default: ""
+      references:
+        description: "Also run the reference-library comparison"
+        type: boolean
+        default: true
+      libraries:
+        description: "Reference libraries to run, comma-separated (empty = all)"
+        required: false
+        default: ""
 
 concurrency:
-  group: benchmark-${{ github.ref }}
+  # The event name is in the group so a manual run on main does not cancel the nightly it overlaps.
+  group: benchmark-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 permissions:
@@ -134,12 +151,17 @@ jobs:
         run: brew install libomp
       - name: Resolve the base revision
         id: base
+        env:
+          BASE_INPUT: ${{ inputs.base }}
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             echo "ref=${{ github.event.pull_request.base.sha }}" >>"$GITHUB_OUTPUT"
+          elif [ -n "$BASE_INPUT" ]; then
+            echo "ref=$BASE_INPUT" >>"$GITHUB_OUTPUT"
           else
-            # Nightly: the default branch as it stood a day ago, so the run covers everything that
-            # landed since the last one. A repository younger than a day falls back to the parent.
+            # Nightly (and a manual run with no base): the branch as it stood a day ago, so the run
+            # covers everything that landed since the last one. A branch younger than a day falls
+            # back to the parent.
             sha="$(git -C head rev-list -1 --before='24 hours ago' HEAD || true)"
             [ -n "$sha" ] || sha="$(git -C head rev-parse HEAD~1)"
             echo "ref=$sha" >>"$GITHUB_OUTPUT"
@@ -316,6 +338,7 @@ jobs:
     timeout-minutes: 90
     if: >-
       github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.references) ||
       (github.event_name == 'pull_request' &&
        contains(github.event.pull_request.labels.*.name, 'performance') &&
        !contains(github.event.pull_request.labels.*.name, 'bench:none'))
@@ -338,6 +361,7 @@ jobs:
         env:
           LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          DISPATCH_LIBS: ${{ inputs.libraries }}
         run: |
           all="arborx pico flann nanoflann pdbscan wangyiqiu clustering eleobert mlpack sklearn"
 
@@ -388,8 +412,18 @@ jobs:
           by_label="$(printf '%s\n' $by_label | sort -u | paste -sd, -)"
 
           selected="${by_label:-$by_path}"
+          if [ -n "$DISPATCH_LIBS" ]; then
+            for lib in $(printf '%s' "$DISPATCH_LIBS" | tr ',' ' '); do
+              case " $all " in
+                *" $lib "*) ;;
+                *) echo "unknown reference library: $lib (expected one of: $all)" >&2; exit 1 ;;
+              esac
+            done
+            selected="$(printf '%s' "$DISPATCH_LIBS" | tr ',' ' ' | xargs)"
+          fi
           echo "path filter:  ${by_path:-none}"
           echo "labels:       ${by_label:-none}"
+          echo "dispatch:     ${DISPATCH_LIBS:-none}"
           echo "selected:     ${selected:-none}"
           echo "libs=$selected" >>"$GITHUB_OUTPUT"
           echo "hash=$(printf '%s' "$selected" | sha256sum | cut -c1-12)" >>"$GITHUB_OUTPUT"
@@ -470,7 +504,7 @@ jobs:
       # restore-keys picking the newest older one: the store is a cache, not a database, and on a pull
       # request it is scoped to that pull request, which is the comparison a reviewer wants anyway.
       - name: Restore the previous ratios
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: benchmark_references/bin/results/ci
           key: refs-results-${{ github.run_id }}
@@ -519,7 +553,7 @@ jobs:
           cat "$RUNNER_TEMP/report.md" >>"$GITHUB_STEP_SUMMARY"
 
       - name: Store the ratios for the next run
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         if: always()
         with:
           path: benchmark_references/bin/results/ci
