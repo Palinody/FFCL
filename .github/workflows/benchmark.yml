@@ -207,6 +207,11 @@ jobs:
           else
             extra="-DOpenMP_ROOT=$(brew --prefix libomp)"
           fi
+          # A restored cache can carry a tree from another generator; CMake refuses to reuse it.
+          if [ -f base/benchmark/build/CMakeCache.txt ] &&
+             ! grep -q '^CMAKE_GENERATOR:INTERNAL=Ninja$' base/benchmark/build/CMakeCache.txt; then
+            rm -rf base/benchmark/build
+          fi
           cmake -S base -B base/benchmark/build -G Ninja -DMODE=benchmark -DCMAKE_BUILD_TYPE=Release \
             -DTHREADS_ENABLED=true -DFFCL_NATIVE_ARCH=ON $extra
           cmake --build base/benchmark/build -j "$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
@@ -218,6 +223,10 @@ jobs:
             export CXX=g++ CC=gcc
           else
             extra="-DOpenMP_ROOT=$(brew --prefix libomp)"
+          fi
+          if [ -f head/benchmark/build/CMakeCache.txt ] &&
+             ! grep -q '^CMAKE_GENERATOR:INTERNAL=Ninja$' head/benchmark/build/CMakeCache.txt; then
+            rm -rf head/benchmark/build
           fi
           cmake -S head -B head/benchmark/build -G Ninja -DMODE=benchmark -DCMAKE_BUILD_TYPE=Release \
             -DTHREADS_ENABLED=true -DFFCL_NATIVE_ARCH=ON $extra
@@ -441,12 +450,22 @@ jobs:
               *) flags="$flags -DREFBENCH_${library^^}=OFF" ;;
             esac
           done
+          # A restored cache can carry a tree from another generator (the reference build directory is
+          # cached across runs); CMake refuses to reuse it, so drop it and reconfigure.
+          if [ -f benchmark_references/build/CMakeCache.txt ] &&
+             ! grep -q '^CMAKE_GENERATOR:INTERNAL=Ninja$' benchmark_references/build/CMakeCache.txt; then
+            rm -rf benchmark_references/build
+          fi
           cmake -S benchmark_references -B benchmark_references/build -G Ninja $flags
           cmake --build benchmark_references/build -j "$(nproc)"
 
       - name: Configure and build the FFCL benchmark
         run: |
           export CXX=g++ CC=gcc
+          if [ -f benchmark/build/CMakeCache.txt ] &&
+             ! grep -q '^CMAKE_GENERATOR:INTERNAL=Ninja$' benchmark/build/CMakeCache.txt; then
+            rm -rf benchmark/build
+          fi
           cmake -S . -B benchmark/build -G Ninja -DMODE=benchmark -DCMAKE_BUILD_TYPE=Release \
             -DTHREADS_ENABLED=true -DFFCL_NATIVE_ARCH=ON
           cmake --build benchmark/build -j "$(nproc)"
