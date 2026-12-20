@@ -1087,8 +1087,8 @@ Two lines are released, and a tag names the one it belongs to:
 
 | branch | tag | `project(ffcl VERSION ...)` |
 | --- | --- | --- |
-| `main` (C++17) | `v0.1.0` | `0.1.0` |
-| `ffcl-gcc16` (C++23) | `v0.1.0-cxx23` | `0.1.0` |
+| `main` (C++17) | `v0.1.1` | `0.1.1` |
+| `ffcl-gcc16` (C++23) | `v0.1.1-cxx23` | `0.1.1` |
 
 The version is the same on both because the feature set is: the algorithms, the API shape and the
 results match, and only the standard and the spellings of the views differ. The `-cxx23` suffix marks
@@ -1099,8 +1099,8 @@ Tag from the branch, never from a merge commit, and never move a published tag: 
 
 ```sh
 git switch main       && git tag -a v0.1.0        -m "C++17 line, v0.1.0"
-git switch ffcl-gcc16 && git tag -a v0.1.0-cxx23 -m "C++23 line, v0.1.0"
-git push origin v0.1.0 v0.1.0-cxx23
+git switch ffcl-gcc16 && git tag -a v0.1.1-cxx23 -m "C++23 line, v0.1.1"
+git push origin v0.1.1 v0.1.1-cxx23
 ```
 
 `project(ffcl VERSION ...)` in `CMakeLists.txt` is what `find_package(ffcl <version>)` checks, so bump it
