@@ -85,8 +85,6 @@ jobs:
     # it is advisory until it has passed once. It is not dropped: aarch64 is the audit's untested
     # platform and this is the run that closes it.
     continue-on-error: ${{ matrix.soft }}
-    # `skip` rows are listed so the matrix documents them, but do not run.
-    if: ${{ !matrix.skip }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -104,11 +102,8 @@ jobs:
           # v0.1.1 the build hardcoded a raw -fopenmp that Apple clang rejects, so the ratio would
           # compare a working head against a base that cannot build. Correctness on arm64 macOS is
           # covered by ci.yml.
-          - os: macos-latest
-            arch: arm64-macos
-            container: ""
-            soft: false
-            skip: true
+          # (A `skip: true` row cannot be filtered with a job-level `if`: that `if` is evaluated
+          # before the matrix expands, so `matrix` is not in scope there.)
     permissions:
       contents: read
       pull-requests: write
