@@ -114,7 +114,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Check out the head
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           path: head
           fetch-depth: 0
@@ -145,7 +145,7 @@ jobs:
             echo "ref=$sha" >>"$GITHUB_OUTPUT"
           fi
       - name: Check out the base
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           path: base
           ref: ${{ steps.base.outputs.ref }}
@@ -190,13 +190,13 @@ jobs:
       # never reused across a change to that side's sources; the restore key picks the newest older
       # cache and lets CMake work out what actually changed.
       - name: Cache the base build
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: base/benchmark/build
           key: bench-${{ matrix.arch }}-ninja-base-${{ hashFiles('base/include/**', 'base/src/**', 'base/benchmark/**', 'base/CMakeLists.txt', 'base/cmake/**') }}
           restore-keys: bench-${{ matrix.arch }}-ninja-base-
       - name: Cache the head build
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: head/benchmark/build
           key: bench-${{ matrix.arch }}-ninja-head-${{ hashFiles('head/include/**', 'head/src/**', 'head/benchmark/**', 'head/CMakeLists.txt', 'head/cmake/**') }}
@@ -268,7 +268,7 @@ jobs:
         if: >-
           always() && github.event_name == 'pull_request' &&
           github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         env:
           REPORT: ${{ runner.temp }}/report.md
           MARKER: "<!-- ffcl-benchmark:${{ matrix.arch }} -->"
@@ -323,7 +323,7 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
       - name: Install the toolchain
@@ -399,7 +399,7 @@ jobs:
       # it is the only thing that can invalidate a clone. The selection is part of the key too, so a
       # KMeans-only run does not evict the ArborX cache.
       - name: Cache the reference libraries
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             benchmark_references/ArborX
@@ -529,7 +529,7 @@ jobs:
         if: >-
           always() && github.event_name == 'pull_request' &&
           github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         env:
           REPORT: ${{ runner.temp }}/report.md
           MARKER: "<!-- refs-benchmark -->"
