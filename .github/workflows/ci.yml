@@ -64,12 +64,12 @@ jobs:
             image: gcc:16
             args: -DCMAKE_BUILD_TYPE=Release -DFFCL_VALIDATE_INPUT=OFF
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install the toolchain
         run: ./ci/install-toolchain.sh ${{ matrix.image == '' && 'g++-11' || 'g++' }}
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: build-ci
           key: ${{ runner.os }}-v2-${{ matrix.name }}-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'test/**') }}
@@ -111,12 +111,12 @@ jobs:
             libcxx: false
             args: -DCMAKE_BUILD_TYPE=Release -DFFCL_SANITIZE=address,undefined
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install the toolchain
         run: ./ci/install-toolchain.sh clang++-21 ${{ matrix.libcxx && 'libcxx' || '' }}
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: build-ci
           key: ${{ runner.os }}-v2-${{ matrix.name }}-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'test/**') }}
@@ -146,12 +146,12 @@ jobs:
     container: gcc:16
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install the toolchain
         run: ./ci/install-toolchain.sh g++
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: build-check-*
           key: ${{ runner.os }}-v2-build-types-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'test/**') }}
@@ -169,7 +169,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install clang-format 23
         run: |
@@ -190,12 +190,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install the toolchain
         run: ./ci/install-toolchain.sh clang++-21
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: fuzz/build
           key: ${{ runner.os }}-v2-fuzz-${{ hashFiles('CMakeLists.txt', 'include/**', 'fuzz/**') }}
@@ -224,13 +224,13 @@ jobs:
       matrix:
         build_type: [Release, Debug]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # The Xcode clang has no OpenMP runtime of its own; Homebrew's libomp is the one it can use.
       - name: Install libomp
         run: brew install libomp
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: build-ci
           key: ${{ runner.os }}-macos-${{ matrix.build_type }}-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'test/**') }}
@@ -260,11 +260,11 @@ jobs:
     continue-on-error: true
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: ilammy/msvc-dev-cmd@v1
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: build-ci
           key: ${{ runner.os }}-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'test/**') }}
