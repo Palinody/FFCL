@@ -357,7 +357,8 @@ jobs:
         run: |
           ./ci/install-toolchain.sh g++
           apt-get install -y --no-install-recommends $PYTHON_PACKAGES \
-            libflann-dev liblz4-dev libarmadillo-dev libensmallen-dev libblas-dev liblapack-dev \
+            libflann-dev liblz4-dev libarmadillo-dev libensmallen-dev libcereal-dev \
+            libblas-dev liblapack-dev \
             python3-venv
 
       - name: Choose the libraries
